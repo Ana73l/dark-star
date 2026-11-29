@@ -1,346 +1,376 @@
 # @dark-star/threads
 
-Tiny worker RPC + thread pool for running functions in Web Workers and Node worker_threads.
+`@dark-star/threads` runs exposed functions on a dedicated worker or a worker pool.
 
-Highlights:
-- Expose worker functions and call them like local async methods
-- Single worker (`ThreadHandle`) and pooled workers (`ThreadPool`)
-- Transfer lists for zero-copy request payloads and responses
-- Errors propagate with message/name/stack
+- **Typed async calls.** Expose functions with `expose()` and call them through `.api`.
+- **Cross-runtime pools.** Run independent jobs in parallel in browsers, Deno, and Node.js.
+- **Transfers and disposal.** Transfer buffers in either direction and release workers with `using` or `dispose()`.
 
-## Table of Contents
+For direct control over worker messages, see [`@dark-star/web-worker`](https://github.com/Ana73l/dark-star/blob/master/packages/web-worker/README.md).
 
-- [Why / When to use](#why--when-to-use)
+## Table of contents
+
 - [Installation](#installation)
-- [Runtime support](#runtime-support)
-- [Quick Start](#quick-start)
-  - [Single worker](#single-worker)
-  - [Thread pool](#thread-pool)
-- [Docs](#docs)
-- [Core concepts](#core-concepts)
-- [API reference](#api-reference)
-- [Transfer lists](#transfer-lists)
-- [Error handling](#error-handling)
-- [Runtime notes](#runtime-notes)
-- [FAQ](#faq)
-- [Related packages](#related-packages)
-- [Development](#development)
-- [Security](#security)
-- [License](#license)
-
-## Why / When to use
-
-Workers solve the "main thread is blocked" problem, but raw worker APIs are low-level:
-manual request tracking, custom message formats, and error handling in every file.
-
-This library wraps that plumbing into a small, predictable RPC layer:
-
-- A single call style from the main thread (`thread.api.method(...)`)
-- A single declaration style in the worker (`expose({ ... })`)
-- A pool for parallelizing independent work without hand-rolled schedulers
-
-Use it for CPU-bound tasks, large array processing, parsing, or any workload
-that benefits from off-thread execution.
-
-Non-goals:
-- Not a distributed compute system
-- Not a cross-machine job scheduler
-- Not a security boundary (workers run your code)
+- [Examples](#examples)
+    - [Call a dedicated worker](#call-a-dedicated-worker)
+    - [Distribute tiles across a pool](#distribute-tiles-across-a-pool)
+    - [Transfer an audio buffer](#transfer-an-audio-buffer)
+- [API](#api)
+    - [Exposing worker methods](#exposing-worker-methods)
+    - [Worker source and options](#worker-source-and-options)
+    - [ThreadHandle](#threadhandle)
+    - [ThreadPool](#threadpool)
+        - [Broadcast with `all()`](#broadcast-with-all)
+    - [Errors and cleanup](#errors-and-cleanup)
 
 ## Installation
 
-```bash
+```sh
+npm install @dark-star/threads
+```
+
+```sh
 pnpm add @dark-star/threads
 ```
-```bash
-npm i @dark-star/threads
-```
-```bash
-yarn add @dark-star/threads
-```
-```bash
-bun add @dark-star/threads
-```
 
-## Runtime support
+## Examples
 
-- Browser: Web Workers
-- Node.js: worker_threads
-- Deno: workers
-- Electron: browser or Node integration (depending on context)
+Point worker URLs at emitted `.mjs` files or at TypeScript entry points supported by the runtime or bundler.
 
-If the runtime has no worker API, worker creation fails fast.
+### Call a dedicated worker
 
-## Quick Start
+Generate a terrain tile on a worker. Each worker has its own elevation scale.
 
-### Single worker
+<details open>
+<summary>JavaScript</summary>
 
-`worker.ts`
-
-```ts
-import { expose } from '@dark-star/threads';
-
-const api = {
-	add: (a: number, b: number): number => a + b,
-	sub: (a: number, b: number): number => a - b
-};
-
-export default expose(api);
-```
-
-`main.ts`
-
-```ts
-import { ThreadHandle } from '@dark-star/threads';
-
-const thread = new ThreadHandle<typeof import('./worker').default>(
-	new URL('./worker.ts', import.meta.url),
-	{ type: 'module' }
-);
-
-const result = await thread.api.add(2, 3);
-thread.terminate();
-```
-
-`worker.js`
+**`terrain.worker.mjs`**
 
 ```js
 import { expose } from '@dark-star/threads';
 
-const api = {
-	add: (a, b) => {
-		return a + b;
-	},
-	sub: (a, b) => {
-		return a - b;
+class TerrainGenerator {
+	#elevationScale = 20;
+
+	setElevationScale(scale) {
+		this.#elevationScale = scale;
 	}
-};
 
-export default expose(api);
-```
+	buildTile(originX, originY, size) {
+		const heights = new Float32Array(size * size);
+		for (let index = 0; index < heights.length; index++) {
+			const x = (originX + (index % size)) / 64;
+			const y = (originY + Math.floor(index / size)) / 64;
+			heights[index] = this.#elevationScale * Math.sin(x) * Math.cos(y);
+		}
 
-`main.js`
-
-```js
-import { ThreadHandle } from '@dark-star/threads';
-
-const run = async () => {
-	const thread = new ThreadHandle(
-		new URL('./worker.js', import.meta.url),
-		{ type: 'module' }
-	);
-
-	const result = await thread.api.add(2, 3);
-	thread.terminate();
-};
-
-run();
-```
-
-### Thread pool
-
-```ts
-import { createThreadPool } from '@dark-star/threads';
-
-const pool = createThreadPool<typeof import('./worker').default>(
-	new URL('./worker.ts', import.meta.url),
-	{ type: 'module' },
-	{ threadCount: 4 }
-);
-
-const jobs = [];
-for (let i = 0; i < 10; i++) {
-	jobs.push(pool.api.add(i, i + 1));
+		return heights;
+	}
 }
 
-await Promise.all(jobs);
-await pool.waitForIdle();
-pool.terminate();
+export default expose(new TerrainGenerator());
 ```
+
+**`terrain.mjs`**
+
+```js
+import { ThreadHandle } from '@dark-star/threads';
+
+const thread = new ThreadHandle(new URL('./terrain.worker.mjs', import.meta.url));
+
+try {
+	const heights = await thread.api.buildTile(0, 0, 1024);
+	console.log(heights.length); // 1048576
+} finally {
+	thread.terminate();
+}
+```
+
+</details>
+
+<details>
+<summary>TypeScript</summary>
+
+**`terrain.worker.mts`**
+
+```ts
+import { expose } from '@dark-star/threads';
+
+class TerrainGenerator {
+	#elevationScale = 20;
+
+	public setElevationScale(scale: number): void {
+		this.#elevationScale = scale;
+	}
+
+	public buildTile(originX: number, originY: number, size: number): Float32Array {
+		const heights = new Float32Array(size * size);
+		for (let index = 0; index < heights.length; index++) {
+			const x = (originX + (index % size)) / 64;
+			const y = (originY + Math.floor(index / size)) / 64;
+			heights[index] = this.#elevationScale * Math.sin(x) * Math.cos(y);
+		}
+
+		return heights;
+	}
+}
+
+export default expose(new TerrainGenerator());
+```
+
+**`terrain.mts`**
+
+```ts
+import { ThreadHandle } from '@dark-star/threads';
+
+type TerrainApi = typeof import('./terrain.worker.mjs').default;
+const thread = new ThreadHandle<TerrainApi>(new URL('./terrain.worker.mjs', import.meta.url));
+
+try {
+	const heights = await thread.api.buildTile(0, 0, 1024);
+	console.log(heights.length); // 1048576
+} finally {
+	thread.terminate();
+}
+```
+
+</details>
+
+### Distribute tiles across a pool
+
+The pool reuses the terrain worker to build eight adjacent tiles. `all()` sets the elevation scale on every worker before the tiles are submitted.
+
+<details open>
+<summary>JavaScript</summary>
+
+**`terrain-pool.mjs`**
 
 ```js
 import { createThreadPool } from '@dark-star/threads';
 
-const run = async () => {
-	const pool = createThreadPool(
-		new URL('./worker.js', import.meta.url),
-		{ type: 'module' },
-		{ threadCount: 4 }
+const pool = createThreadPool(
+	new URL('./terrain.worker.mjs', import.meta.url),
+	{ name: 'terrain' },
+	{ threadCount: 4, respawn: false }
+);
+
+try {
+	await pool.all('setElevationScale', [32]);
+	const size = 512;
+	const tiles = await Promise.all(
+		Array.from({ length: 8 }, (_, column) => pool.api.buildTile(column * size, 0, size))
 	);
-
-	const jobs = [];
-	for (let i = 0; i < 10; i++) {
-		jobs.push(pool.api.add(i, i + 1));
-	}
-
-	await Promise.all(jobs);
-	await pool.waitForIdle();
+	console.log(tiles.length); // 8
+} finally {
 	pool.terminate();
+}
+```
+
+</details>
+
+<details>
+<summary>TypeScript</summary>
+
+**`terrain-pool.mts`**
+
+```ts
+import { createThreadPool } from '@dark-star/threads';
+
+type TerrainApi = typeof import('./terrain.worker.mjs').default;
+const pool = createThreadPool<TerrainApi>(
+	new URL('./terrain.worker.mjs', import.meta.url),
+	{ name: 'terrain' },
+	{ threadCount: 4, respawn: false }
+);
+
+try {
+	await pool.all('setElevationScale', [32]);
+	const size = 512;
+	const tiles = await Promise.all(
+		Array.from({ length: 8 }, (_, column) => pool.api.buildTile(column * size, 0, size))
+	);
+	console.log(tiles.length); // 8
+} finally {
+	pool.terminate();
+}
+```
+
+</details>
+
+### Transfer an audio buffer
+
+Normalize a recording so its loudest sample reaches full scale. `normalizeAudio()` transfers ownership of the input buffer and returns the normalized samples.
+
+<details open>
+<summary>JavaScript</summary>
+
+**`audio.worker.mjs`**
+
+```js
+import { expose, transfer } from '@dark-star/threads';
+
+export default expose({
+	normalize(samples) {
+		let peak = 0;
+		for (const sample of samples) {
+			peak = Math.max(peak, Math.abs(sample));
+		}
+
+		if (peak > 0) {
+			for (let index = 0; index < samples.length; index++) {
+				samples[index] /= peak;
+			}
+		}
+
+		return transfer(samples, [samples.buffer]);
+	}
+});
+```
+
+**`audio.mjs`**
+
+```js
+import { ThreadHandle } from '@dark-star/threads';
+
+export const normalizeAudio = async (samples) => {
+	const thread = new ThreadHandle(new URL('./audio.worker.mjs', import.meta.url));
+
+	try {
+		return await thread.call('normalize', [samples], [samples.buffer]);
+	} finally {
+		thread.terminate();
+	}
 };
-
-run();
 ```
 
-## Docs
+</details>
 
-See [`docs/Docs.md`](docs/Docs.md) for the full documentation index, manuals, and architecture notes.
+<details>
+<summary>TypeScript</summary>
 
-## Core concepts
-
-**Worker API exposure**  
-The worker receives `{ id, method, args }` requests and responds with
-`{ id, ok, value | error }`. Method names are matched by string keys.
-
-**ThreadHandle**  
-One worker. Calls are concurrent and resolved by request id. The `.api` proxy
-turns method calls into worker requests.
-
-**ThreadPool**  
-Many workers. Each worker processes one job at a time, with a FIFO queue for
-overflow. `all()` acts as a barrier: it waits for idle, dispatches to every
-worker, and blocks the queue until all calls complete.
-
-## API reference
-
-### `expose(api)`
-
-Registers a worker API and handles incoming requests.
-
-```ts
-export const expose: <T extends object>(api: T) => RemoveNeverKeys<PickFunctions<T>>;
-```
-
-Notes:
-- Supports sync and async handlers.
-- Prototype/class methods work (`this` is preserved).
-- Unknown methods return an error response.
-
-### `class ThreadHandle<TApi>`
-
-Represents a single worker. 
-
-```ts
-new ThreadHandle<TApi>(source: ThreadSource, options?: ThreadOptions)
-```
-
-Members:
-- `api`: proxy that maps `api.method(...args)` to worker calls
-- `call(method, args?, transfer?)`: explicit call by name
-- `terminate()`: terminates the worker and rejects pending calls
-- `dispose()` / `[Symbol.dispose]()` call `terminate()`
-- `onError(handler)`: subscribe to worker errors
-
-### `class ThreadPool<TApi>`
-
-Pool of workers with a FIFO queue.
-
-```ts
-new ThreadPool<TApi>(source: ThreadSource, options?: ThreadOptions, poolOptions?: ThreadPoolOptions)
-createThreadPool<TApi>(source, options?, poolOptions?)
-```
-
-Pool options:
-- `threadCount`: number of workers (default: 1)
-- `respawn`: restart workers on error (default: true)
-
-Members:
-- `api`: proxy that schedules calls on the pool
-- `call(method, args?, transfer?)`
-- `all(method, args?, transferLists?)`: barrier call across all workers
-- `waitForIdle()`: resolves when queue is empty and all workers are idle
-- `terminate()` / `dispose()` / `[Symbol.dispose]()`
-- `threads`, `busy`, `free`, `queueLength`
-
-### Message helpers
-
-The following are exported for custom integrations:
-
-- `ThreadRequest`, `ThreadResponse`
-- `isThreadRequest`, `isThreadResponse`
-- `serializeError`, `deserializeError`
-
-## Transfer lists
-
-For large buffers, pass transfer lists to avoid copies:
-
-```ts
-const buffer = new ArrayBuffer(1024);
-await thread.call('process', [buffer], [buffer]);
-```
-
-Transfers are also supported in responses. Use `transfer` in a worker handler:
+**`audio.worker.mts`**
 
 ```ts
 import { expose, transfer } from '@dark-star/threads';
 
-expose({
-	buildBuffer: () => {
-		const buffer = new ArrayBuffer(1024);
-		return transfer(buffer, [buffer]);
+export default expose({
+	normalize(samples: Float32Array<ArrayBuffer>) {
+		let peak = 0;
+		for (const sample of samples) {
+			peak = Math.max(peak, Math.abs(sample));
+		}
+
+		if (peak > 0) {
+			for (let index = 0; index < samples.length; index++) {
+				samples[index] /= peak;
+			}
+		}
+
+		return transfer(samples, [samples.buffer]);
 	}
 });
 ```
 
-Transferred buffers are detached on the sender side.
-
-## Error handling
-
-Errors thrown in a worker are serialized and rethrown on the main thread:
+**`audio.mts`**
 
 ```ts
-// worker.ts
-expose({
-	fail: () => {
-		throw new Error('boom');
+import { ThreadHandle } from '@dark-star/threads';
+
+export const normalizeAudio = async (samples: Float32Array<ArrayBuffer>) => {
+	const thread = new ThreadHandle(new URL('./audio.worker.mjs', import.meta.url));
+
+	try {
+		const normalized = await thread.call('normalize', [samples], [samples.buffer]);
+		return normalized as Float32Array<ArrayBuffer>;
+	} finally {
+		thread.terminate();
 	}
-});
-
-// main.ts
-await thread.api.fail(); // throws Error('boom')
+};
 ```
 
-Unknown method names also reject with an error.
+</details>
 
-## Runtime notes
+The transfer detaches the original buffer and its views. Use the returned array to access the samples.
 
-- Use `type: 'module'` for module workers.
-- When referencing a worker file in TS, use the compiled `.js` path in
-  production builds.
-- The runtime worker implementation comes from `@dark-star/web-worker`.
+## API
 
-## FAQ
+### Exposing worker methods
 
-**DataCloneError: Failed to execute 'postMessage'**  
-The payload includes a non-serializable value. Pass only structured-clone
-compatible data or use transferables.
-
-**Unknown method**  
-The worker did not expose that method name. Check the object passed to `expose`.
-
-**Thread terminated / Thread pool terminated**  
-Pending calls are rejected when a worker or pool is terminated.
-
-**How many threads should I use?**  
-In browsers, a common default is `navigator.hardwareConcurrency - 1`.
-In Node, match the number of physical cores minus one, then measure.
-
-## Related packages
-
-- [`@dark-star/web-worker`](../web-worker/README.md)
-- [`@dark-star/ecs`](../ecs/README.md)
-
-## Development
-
-```bash
-pnpm install
-pnpm exec vitest run packages/threads/tests
+```ts
+declare function expose<T extends object>(api: T): ExposedThreadApi<T>;
+declare function transfer<T>(value: T, transferList: readonly unknown[]): TransferableResult<T>;
 ```
 
-## Security
+- **Worker methods.** Call `expose()` with an object or class instance inside the worker. Class methods retain their `this` binding. The caller awaits both sync and async methods.
+- **TypeScript.** Use `export default expose(...)` in the worker and `typeof import('./worker.mjs').default` in the caller to derive its API type without a runtime import.
+- **Arguments.** Calls use structured cloning. Pass a transfer list to `call()` to move ownership of an argument buffer to the worker.
+- **Results.** Return `transfer(value, transferList)` to transfer objects back. The caller receives `value`. Use that value's type for the caller's `.api` method, or use `call()` and type the result as in the TypeScript audio example.
 
-Report security issues via GitHub Security Advisories if the repository
-has them enabled, or open a private issue with reproduction steps.
+### Worker source and options
 
-## License
+`ThreadSource` accepts a script location as a string, [`URL`](https://developer.mozilla.org/en-US/docs/Web/API/URL), or object with `toString()`. `ThreadOptions` uses the [web-worker options](https://github.com/Ana73l/dark-star/blob/master/packages/web-worker/README.md#worker-options). A pool uses the same source and options for each worker.
 
-Apache-2.0. See the repository root `LICENSE` file.
+### ThreadHandle
+
+```ts
+declare class ThreadHandle<TApi extends Record<string, unknown> = ThreadApi> {
+	constructor(source: ThreadSource, options?: ThreadOptions);
+}
+```
+
+A handle starts one worker and can have several calls in flight. Await calls in sequence when they depend on each other's results or changes to worker state.
+
+| Member                           | Description                                                                                                           |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `api`                            | Typed worker methods. Each call returns a promise for the method result.                                              |
+| `call(method, args?, transfer?)` | Calls a named method with an array of positional arguments and an optional transfer list. Returns `Promise<unknown>`. |
+| `onError(handler)`               | Registers a handler for worker runtime failures.                                                                      |
+| `terminate()` / `dispose()`      | Stops the worker and rejects outstanding calls.                                                                       |
+| `source` / `options`             | Read-only construction settings.                                                                                      |
+
+### ThreadPool
+
+```ts
+declare function createThreadPool<TApi extends Record<string, unknown>>(
+	source: ThreadSource,
+	options?: ThreadOptions,
+	poolOptions?: ThreadPoolOptions
+): ThreadPool<TApi>;
+```
+
+The `ThreadPool` constructor takes the same arguments. Each worker handles one call at a time. Queued calls start in submission order and can finish in a different order.
+
+| Pool option   | Default | Description                                                      |
+| ------------- | ------- | ---------------------------------------------------------------- |
+| `threadCount` | `1`     | Number of workers. Pass a positive integer.                      |
+| `respawn`     | `true`  | Controls [recovery after a worker failure](#errors-and-cleanup). |
+
+| Member                                   | Description                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------ |
+| `api` / `call(method, args?, transfer?)` | Same call interface as `ThreadHandle`. Each call runs on one available worker. |
+| `waitForIdle()`                          | Resolves when there are no active calls or queued jobs.                        |
+| `isIdle()` / `isBusy()`                  | Check whether the pool has active or queued work.                              |
+| `threads` / `busy` / `free`              | Total, active, and available worker counts.                                    |
+| `queueLength`                            | Number of calls waiting for a worker.                                          |
+| `isTerminated`                           | Whether the pool has stopped accepting calls.                                  |
+| `terminate()` / `dispose()`              | Stops all workers, rejects active and queued calls, and releases idle waiters. |
+
+#### Broadcast with `all()`
+
+```ts
+all(
+	method: string,
+	args?: unknown[] | ((workerIndex: number) => unknown[]),
+	transferLists?: ReadonlyArray<readonly unknown[] | undefined>
+): Promise<unknown[]>;
+```
+
+- **Scheduling.** `all()` waits for the pool to become idle, then calls the method on every worker. Queued calls resume once the broadcast settles.
+- **Arguments.** Pass one array for all workers or a function that receives each zero-based worker index. Optional transfer lists use the same indices.
+- **Results.** The promise resolves with results in worker order. If one call fails, `all()` rejects after the other calls settle.
+
+### Errors and cleanup
+
+- **Method errors.** A failed method call rejects with an `Error`. Its message, name, and stack come from the worker when available. The worker stays available for later calls.
+- **Worker failures.** Outstanding calls on the failed worker reject and `ThreadHandle.onError()` handlers run. A pool with `respawn: true` replaces the worker with a fresh instance. `respawn: false` shuts down the pool.
+- **Disposal.** Use `terminate()` or `dispose()` when finished. Both `ThreadHandle` and `ThreadPool` support `using` through `Symbol.dispose`.
