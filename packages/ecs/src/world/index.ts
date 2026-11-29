@@ -1,2 +1,5 @@
-export * from './world';
-export * from './world-builder';
+export { World } from './world';
+export type { SystemControls, WorldContext } from './world';
+export type { WorldSync } from './world-sync';
+export { createWorld, WorldBuilder } from './world-builder';
+

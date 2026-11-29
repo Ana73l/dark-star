@@ -1,0 +1,752 @@
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+
+import { f32 } from '@dark-star/schema';
+import { component, singleton } from '@dark-star/entities';
+
+import { event } from '../../src/event/event';
+import { EntityCommands } from '../../src/commands';
+import { system } from '../../src/system/system';
+import { Executor } from '../../src/system';
+import type { System } from '../../src/system';
+import { thread } from '../../src/threads/thread';
+import { createWorld } from '../../src/world/world-builder';
+import { MainWorld } from '../../src/world/main-world';
+import { World } from '../../src/world/world';
+import { resource } from '../../src/resource';
+import type { ResourceChanges, ResourceLifecycle } from '../../src/resource';
+import { read, write } from '../../src/access';
+import { query } from '../../src/query/query-builder';
+import { buildExecutionStages } from '../../src/system/system-schedule';
+import type { WorkerInitPayload, WorkerSyncPayload } from '../../src/worker/protocol/payloads';
+import { WorkerWorld } from '../../src/worker/worker-world';
+
+let lastPool: any = null;
+
+vi.mock('@dark-star/threads', () => {
+	class ThreadHandle {
+		public readonly source: any;
+		public readonly options: any;
+
+		constructor(source: any, options: any = {}) {
+			this.source = source;
+			this.options = options;
+		}
+
+		dispose(): void {
+		}
+	}
+
+	const createThreadPool = vi.fn((_source: any, _options: any, opts: { threadCount: number }) => {
+		const pool = {
+			threads: opts.threadCount,
+			dispose: vi.fn(),
+			all: vi.fn(async (method: string) => {
+				if (method === 'drainCommands') {
+					return [];
+				}
+				return new Array(opts.threadCount).fill(undefined);
+			}),
+			call: vi.fn()
+		};
+		lastPool = pool;
+		return pool;
+	});
+
+	return { ThreadHandle, createThreadPool };
+});
+
+class ResourceA {
+	static created = 0;
+	constructor() {
+		ResourceA.created++;
+	}
+}
+
+const Resource = resource(() => new ResourceA());
+
+describe('MainWorld', () => {
+	it('builds a single-threaded world with resources and events', async () => {
+		ResourceA.created = 0;
+		const Position = component({ x: f32 });
+		const Hit = event({ amount: f32 });
+
+		const world = await MainWorld.create({
+			components: [Position],
+			resources: [Resource],
+			events: [Hit]
+		});
+
+		expect(world.registry.getComponentId(Position)).not.toBe(0n);
+		const entity = world.registry.createEntity([Position]);
+		expect(world.registry.getEntityTable(entity)?.pages[0].buffer).toBeInstanceOf(ArrayBuffer);
+		const hits = world.events.resolve(Hit);
+		hits.emit();
+		const [[, arrays]] = hits;
+		expect(arrays.amount.buffer).toBeInstanceOf(ArrayBuffer);
+		expect(ResourceA.created).toBe(1);
+		expect(world.resources.get(Resource)).toBeInstanceOf(ResourceA);
+
+		await world.dispose();
+	});
+
+	it('requires bootstrap path for multithreaded worlds', async () => {
+		await expect(MainWorld.create({ threadCount: 2 })).rejects.toThrowError();
+	});
+
+	it('initializes resource and singleton dependencies before injecting the cached resource', async () => {
+		const Settings = singleton({ scale: f32 });
+		const Base = resource([read(Settings)], (settings) => settings.scale * 2, { mainThreadOnly: false });
+		const Derived = resource(
+			[Base, read(Settings)],
+			(base, settings) => ({ value: base + settings.scale }),
+			{ mainThreadOnly: false }
+		);
+		let value = 0;
+		const readDerived = system([read(Derived)], (derived) => {
+			value = derived.value;
+		});
+		const world = await createWorld()
+			.registerComponent(Settings, { scale: 7 })
+			.registerResource(Derived)
+			.registerResource(Base)
+			.registerSystem(readDerived)
+			.build();
+		try {
+			await world.tick();
+			expect(value).toBe(21);
+			expect(readDerived.canRunInWorker).toBe(true);
+			expect(system([read(Resource)], () => undefined).canRunInWorker).toBe(false);
+			expect(world.sync.hasPendingChanges()).toBe(false);
+		} finally {
+			await world.dispose();
+		}
+	});
+
+	it('creates every resource before running main initialization in dependency order', async () => {
+		const Settings = singleton({ scale: f32 });
+		const calls: string[] = [];
+		const Base = resource([read(Settings)], (settings) => {
+			calls.push(`create base with ${settings.scale}`);
+			return {
+				value: 0,
+				init() {
+					calls.push('init base');
+					this.value = settings.scale;
+				}
+			};
+		});
+		const Peer = resource(() => {
+			calls.push('create peer');
+			return 2;
+		});
+		const Derived = resource([Base, World], (base, world) => {
+			calls.push(`create derived with ${base.value}`);
+			return {
+				value: 0,
+				init() {
+					calls.push('init derived');
+					this.value = base.value * world.resources.get(Peer);
+				}
+			};
+		});
+		const world = await createWorld()
+			.registerComponent(Settings, { scale: 7 })
+			.registerResource(Derived)
+			.registerResource(Base)
+			.registerResource(Peer)
+			.build();
+
+		try {
+			expect(calls).toEqual(['create base with 7', 'create derived with 0', 'create peer', 'init base', 'init derived']);
+			expect(world.resources.get(Derived).value).toBe(14);
+			await world.tick();
+			expect(calls.filter((call) => call.startsWith('init'))).toEqual(['init base', 'init derived']);
+		} finally {
+			await world.dispose();
+		}
+	});
+
+	it('synchronizes resource changes to an existing worker binding without resending storage', async () => {
+		class Counter implements ResourceLifecycle, ResourceChanges<number> {
+			#pending = false;
+			public initialized = false;
+			constructor(public value: number) {}
+			init(): void {
+				this.initialized = true;
+				this.set(5);
+			}
+			set(value: number): void {
+				this.value = value;
+				this.#pending = true;
+			}
+			drainChanges(): number | undefined {
+				if (this.#pending) {
+					this.#pending = false;
+					return this.value;
+				}
+			}
+			applyChanges(value: number): void {
+				this.value = value;
+			}
+			dispose(): void {
+				this.value = 0;
+			}
+		}
+		const SharedCounter = resource(() => new Counter(0), { mainThreadOnly: false });
+		const Offset = singleton({ value: f32 });
+		const InitialCount = resource(
+			[SharedCounter, read(Offset)],
+			(counter, offset) => ({
+				value: counter.value + offset.value,
+				init() {
+					this.value = counter.value + offset.value;
+				}
+			}),
+			{ mainThreadOnly: false }
+		);
+		const Position = component({ x: f32 });
+		const reads: number[] = [];
+		const reader = system([read(SharedCounter)], (counter) => { reads.push(counter.value); });
+		const otherReader = system([read(SharedCounter)], () => undefined);
+		const writer = query().with(Position).select(Position)
+			.system([write(SharedCounter)], () => undefined).parallel();
+		expect(writer.isParallel).toBe(true);
+		expect(buildExecutionStages([reader, otherReader, writer])).toEqual([[0, 1], [2]]);
+
+		const descriptors = [Resource, InitialCount, SharedCounter];
+		const world = await MainWorld.create({
+			threadCount: 2,
+			bootstrapPath: 'worker-bootstrap.js',
+			components: [Offset],
+			singletons: new Map([[Offset, { value: 2 }]]),
+			resources: descriptors
+		});
+		const worker = new WorkerWorld([Offset], [reader], [], descriptors);
+		const mainBinding = world.resources.get(SharedCounter);
+		let workerBinding: Counter | undefined;
+		try {
+			expect(mainBinding.initialized).toBe(true);
+			expect(world.resources.get(InitialCount).value).toBe(7);
+			const init: WorkerInitPayload = lastPool.all.mock.calls.find((call: unknown[]) => call[0] === 'init')[1](0)[0];
+			expect(init.resourceCount).toBe(3);
+			expect(init.sync.resourceChanges).toEqual([{ id: 2, delta: 5 }]);
+			worker.syncComponentIds(init.componentIds);
+			for (const table of init.sync.createdTables ?? []) {
+				worker.tables.createTable(table);
+			}
+			for (const page of init.sync.createdTablePages ?? []) {
+				worker.tables.createPage(page);
+			}
+			for (const buffer of init.sync.createdEntityIndexPages ?? []) {
+				worker.registry.createEntityIndexPage(buffer);
+			}
+
+			worker.initializeResources(init.sync.resourceChanges);
+			workerBinding = worker.resources.get(SharedCounter);
+			expect(workerBinding).toBeInstanceOf(Counter);
+			expect(workerBinding).not.toBe(mainBinding);
+			expect(workerBinding.initialized).toBe(false);
+			expect(worker.resources.get(InitialCount).value).toBe(7);
+			expect(() => worker.resources.get(Resource)).toThrow('Resource is not initialized');
+			await worker.executor.runSystem(0);
+
+			mainBinding.set(20);
+			await world.tick();
+			const sync: WorkerSyncPayload = lastPool.all.mock.calls.find((call: unknown[]) => call[0] === 'sync')[1][0];
+			expect(sync).toEqual({ resourceChanges: [{ id: 2, delta: 20 }] });
+			worker.applyResourceChanges(sync.resourceChanges ?? []);
+			await worker.executor.runSystem(0);
+			expect(reads).toEqual([5, 20]);
+			expect(worker.resources.get(SharedCounter)).toBe(workerBinding);
+			const sent = lastPool.all.mock.calls.length;
+			await world.tick();
+			expect(lastPool.all.mock.calls.length).toBe(sent);
+		} finally {
+			worker.dispose();
+			await world.dispose();
+		}
+
+		expect(workerBinding?.value).toBe(0);
+		expect(mainBinding.value).toBe(0);
+		expect(lastPool.all).toHaveBeenCalledWith('dispose');
+	});
+
+	it('disposes created resources when init fails', async () => {
+		const calls: string[] = [];
+		const Base = resource(() => ({
+			init() {
+				calls.push('init base');
+				throw new Error('Resource init failed');
+			},
+			dispose() {
+				calls.push('dispose base');
+			}
+		}));
+		const Derived = resource([Base], () => ({
+			init() {
+				calls.push('init derived');
+			},
+			dispose() {
+				calls.push('dispose derived');
+			}
+		}));
+
+		await expect(createWorld().registerResource(Derived).registerResource(Base).build()).rejects.toThrow('Resource init failed');
+		expect(calls).toEqual(['init base', 'dispose derived', 'dispose base']);
+	});
+
+	it('disposes dependencies after their dependents even if a resource disposer fails', async () => {
+		const disposed: string[] = [];
+		const Base = resource(() => ({ [Symbol.dispose]: () => disposed.push('base') }));
+		const Derived = resource([Base], () => ({
+			dispose() {
+				disposed.push('derived');
+				throw new Error('Invalid resource');
+			}
+		}));
+		const world = await createWorld().registerResource(Derived).registerResource(Base).build();
+
+		await expect(world.dispose()).rejects.toThrow('Resource disposal failed');
+		expect(world.isDisposed).toBe(true);
+		expect(disposed).toEqual(['derived', 'base']);
+	});
+
+	it('rejects a shared resource that supplies only one change method at runtime', async () => {
+		const incomplete = resource((): unknown => ({ applyChanges() {} }), { mainThreadOnly: false });
+		await expect(createWorld().registerResource(incomplete).build()).rejects.toThrow(
+			'A shared resource may omit both change hooks. If it defines either one, both drainChanges() and applyChanges() are required.'
+		);
+	});
+
+	it('rejects main-only dependencies in shared factories at runtime', async () => {
+		const Shared = resource([Resource] as unknown as readonly [], () => ({}), { mainThreadOnly: false });
+
+		await expect(createWorld().registerResource(Resource).registerResource(Shared).build()).rejects.toThrow(
+			'Shared resources require worker-resolvable dependencies'
+		);
+	});
+
+	it('ignores bootstrap path when threadCount is 1', async () => {
+		const world = await MainWorld.create({ threadCount: 1, bootstrapPath: 'ignored' });
+		expect(world.threads.ecs).toBeNull();
+		await world.dispose();
+	});
+
+	it('uses a single thread when shared memory is unavailable', async () => {
+		lastPool = null;
+		const Position = component({ x: f32 });
+		const Hit = event({ amount: f32 });
+		let runs = 0;
+		const sys = system([], () => {
+			runs++;
+		});
+
+		vi.stubGlobal('SharedArrayBuffer', undefined);
+		try {
+			const world = await createWorld()
+				.useThreads(2, 'unused-worker-bootstrap.js')
+				.registerComponent(Position)
+				.registerEvent(Hit)
+				.registerSystem(sys)
+				.build();
+			try {
+				const entity = world.registry.createEntity([Position]);
+				expect(lastPool).toBeNull();
+				expect(world.threads.ecs).toBeNull();
+				expect(world.registry.getEntityTable(entity)?.pages[0].buffer).toBeInstanceOf(ArrayBuffer);
+				const hits = world.events.resolve(Hit);
+				hits.emit();
+				const [[, arrays]] = hits;
+				expect(arrays.amount.buffer).toBeInstanceOf(ArrayBuffer);
+				await world.tick(0);
+				expect(runs).toBe(1);
+			} finally {
+				await world.dispose();
+			}
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it('disposes idempotently', async () => {
+		const world = await MainWorld.create();
+		expect(world.isDisposed).toBe(false);
+		await world.dispose();
+		expect(world.isDisposed).toBe(true);
+		await world.dispose();
+	});
+
+	it.each([1, 2])('seeds the world in startup order with %i requested threads', async (threadCount) => {
+		const Position = component({ x: f32 });
+		const rows = query().with(Position).select(read(Position));
+		const Settings = singleton({ value: f32 });
+		const Setup = resource([read(Settings)], (settings) => ({
+			value: 0,
+			init() {
+				this.value = settings.value;
+			}
+		}));
+		let startupRuns = 0;
+		await using world = await createWorld()
+			.useThreads(threadCount, 'worker-bootstrap.js')
+			.registerComponent(Position)
+			.registerComponent(Settings, { value: 7 })
+			.registerResource(Setup)
+			.onStartup([EntityCommands, read(Setup)], async (commands, setup) => {
+				await Promise.resolve();
+				commands.spawn([Position], (position) => {
+					position.x = setup.value;
+				});
+				startupRuns++;
+			})
+			.onStartup([rows], (positions) => {
+				const [[count, values]] = positions;
+				expect(count).toBe(1);
+				expect(values.x[0]).toBe(7);
+			})
+			.build();
+
+		if (threadCount > 1) {
+			const initCall = lastPool.all.mock.calls.find((call: unknown[]) => call[0] === 'init');
+			const [payload]: [WorkerInitPayload] = initCall[1](0);
+			expect(payload.systemCount).toBe(0);
+			const positionId = world.registry.getComponentId(Position);
+			const table = payload.sync.createdTables?.find(({ type }) => type.includes(positionId));
+			expect(table).toBeDefined();
+			expect(payload.sync.createdTablePages?.some(({ tableId }) => tableId === table?.id)).toBe(true);
+			expect(lastPool.all.mock.calls.map(([method]: [string]) => method)).toEqual(['init']);
+		}
+
+		await world.tick();
+		expect(startupRuns).toBe(1);
+	});
+
+	it('serializes on-demand work and ticks and returns only after committing commands', async () => {
+		const Position = component({ x: f32 });
+		const rows = query().with(Position).select(read(Position));
+		const tickEntered = Promise.withResolvers<void>();
+		const releaseTick = Promise.withResolvers<void>();
+		const executionEntered = Promise.withResolvers<void>();
+		const releaseExecution = Promise.withResolvers<void>();
+		const order: string[] = [];
+		const update = system([], async () => {
+			order.push('tick');
+			tickEntered.resolve();
+			await releaseTick.promise;
+		});
+		await using world = await createWorld().registerComponent(Position).registerSystem(update).build();
+		const tick = world.tick();
+		await tickEntered.promise;
+
+		const spawn = world.execute([EntityCommands], async (commands) => {
+			order.push('spawn');
+			executionEntered.resolve();
+			await releaseExecution.promise;
+			commands.spawn([Position], (position) => {
+				position.x = 12;
+			});
+			return 12;
+		});
+		const inspect = world.execute([rows], (positions) => {
+			order.push('inspect');
+			const [[, batch]] = positions;
+			return batch.x[0];
+		});
+		expectTypeOf(spawn).toEqualTypeOf<Promise<number>>();
+
+		releaseTick.resolve();
+		await tick;
+		await executionEntered.promise;
+		const next = world.tick();
+		const afterTick = world.execute([], () => {
+			order.push('after next tick');
+		});
+		releaseExecution.resolve();
+		await expect(spawn).resolves.toBe(12);
+		await expect(inspect).resolves.toBe(12);
+		await next;
+		await afterTick;
+		expect(order).toEqual(['tick', 'spawn', 'inspect', 'tick', 'after next tick']);
+	});
+
+	it('waits for an explicit commit and publishes on-demand changes to the worker pool', async () => {
+		const Position = component({ x: f32 });
+		await using world = await createWorld()
+			.useThreads(2, 'worker-bootstrap.js')
+			.registerComponent(Position)
+			.build();
+		const drain = Promise.withResolvers<unknown[]>();
+		lastPool.all.mockReturnValueOnce(drain.promise);
+		const commit = world.sync.commit();
+		const callback = vi.fn((commands: typeof world.commands) => {
+			commands.spawn([Position]);
+		});
+		const execution = world.execute([World], (main) => callback(main.commands));
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(callback).not.toHaveBeenCalled();
+		drain.resolve([]);
+		await commit;
+		await execution;
+		expect(callback).toHaveBeenCalledOnce();
+		const syncCall = lastPool.all.mock.calls.find((call: unknown[]) => call[0] === 'sync');
+		const [payload]: [WorkerSyncPayload] = syncCall[1];
+		expect(payload.createdTablePages).toHaveLength(1);
+	});
+
+	it('publishes tracked writes and queued commands when an on-demand callback fails', async () => {
+		const Position = component({ x: f32 });
+		const writer = query().with(Position).select(write(Position));
+		const observed: number[] = [];
+		const observe = query().withChanged(Position).select(read(Position)).system((positions) => {
+			for (const [count, values] of positions) {
+				for (let row = 0; row < count; row++) {
+					observed.push(values.x[row]);
+				}
+			}
+		});
+		await using world = await createWorld().registerComponent(Position).registerSystem(observe)
+			.onStartup([EntityCommands], (commands) => {
+				commands.spawn([Position]);
+			})
+			.build();
+		await world.tick();
+		expect(observed.splice(0)).toEqual([0]);
+		await world.tick();
+		expect(observed).toEqual([]);
+
+		await expect(world.execute([writer, EntityCommands], (positions, commands) => {
+			const [[, values]] = positions;
+			values.x[0] = 5;
+			commands.spawn([Position], (position) => {
+				position.x = 7;
+			});
+			throw new Error('execution failed');
+		})).rejects.toThrow('execution failed');
+		await world.tick();
+		expect(observed).toEqual([5, 7]);
+	});
+
+	it('waits for on-demand work and runs shutdown hooks before releasing resources', async () => {
+		const release = Promise.withResolvers<void>();
+		const order: string[] = [];
+		const Data = resource(() => ({
+			value: 0,
+			dispose() {
+				order.push('resource disposed');
+			}
+		}));
+		const world = await createWorld().registerResource(Data).build();
+		const removed = vi.fn();
+		world.onDispose([], removed)();
+		world.onDispose([read(Data)], async (data) => {
+			await Promise.resolve();
+			order.push(`shutdown ${data.value}`);
+			throw new Error('shutdown hook failed');
+		});
+		world.onDispose([], () => {
+			order.push('another hook');
+		});
+		const execution = world.execute([write(Data)], async (data) => {
+			await release.promise;
+			data.value = 1;
+		});
+		const shutdown = world.dispose();
+		const rejected = expect(shutdown).rejects.toThrow('shutdown hook failed');
+		expect(world.dispose()).toBe(shutdown);
+		expect(order).toEqual([]);
+
+		release.resolve();
+		await execution;
+		await rejected;
+		await expect(world.execute([], () => {})).rejects.toThrow('shutting down');
+		expect(removed).not.toHaveBeenCalled();
+		expect(order).toEqual(['shutdown 1', 'another hook', 'resource disposed']);
+		expect(world.isDisposed).toBe(true);
+	});
+
+	it('coalesces tick requests before and during a custom executor run', async () => {
+		const deltas: number[] = [];
+		let duringRun: Promise<void> | undefined;
+
+		class CustomExecutor extends Executor {
+			constructor(world: World, systems: Iterable<System>) {
+				super(world, systems);
+			}
+
+			public override async run(deltaTime = 0): Promise<void> {
+				deltas.push(deltaTime);
+				duringRun = world.tick(3);
+			}
+		}
+
+		await using world = await createWorld().useExecutor(CustomExecutor).build();
+		const first = world.tick(1);
+		expect(world.tick(2)).toBe(first);
+		await first;
+		expect(duringRun).toBe(first);
+		expect(deltas).toEqual([1]);
+
+		const next = world.tick(4);
+		expect(next).not.toBe(first);
+		await next;
+		expect(deltas).toEqual([1, 4]);
+	});
+
+	it.each([1, 2])('waits for the active tick during shutdown with %i requested threads', async (threadCount) => {
+		let resume!: () => void;
+		const paused = new Promise<void>((resolve) => { resume = resolve; });
+		const sys = system([EntityCommands], async (commands) => {
+			await paused;
+			commands.spawn();
+		});
+		const world = await MainWorld.create({ threadCount, bootstrapPath: 'worker-bootstrap.js', systems: [sys] });
+		const tick = world.tick();
+		const shutdown = world.dispose();
+
+		try {
+			// The active tick can finish using its world, while new ticks are blocked.
+			expect(world.dispose()).toBe(shutdown);
+			expect(world.tick()).toBe(tick);
+			expect(world.isDisposed).toBe(false);
+			if (threadCount > 1) {
+				expect(lastPool.all).not.toHaveBeenCalledWith('dispose');
+			}
+		} finally {
+			resume();
+			await tick;
+			await shutdown;
+		}
+
+		expect(world.isDisposed).toBe(true);
+		await expect(world.tick()).rejects.toThrow('shutting down');
+		if (threadCount > 1) {
+			expect(lastPool.all).toHaveBeenCalledWith('dispose');
+		}
+	});
+
+	it('waits for an explicit commit before disposing worker worlds', async () => {
+		const world = await MainWorld.create({ threadCount: 2, bootstrapPath: 'worker-bootstrap.js' });
+		const { sync } = world;
+		let finishDrain!: (buffers: unknown[]) => void;
+		const drain = new Promise<unknown[]>((resolve) => { finishDrain = resolve; });
+		lastPool.all.mockReturnValueOnce(drain);
+		const commit = sync.commit();
+		const disposal = world.dispose();
+
+		try {
+			await Promise.resolve();
+			await expect(sync.commit()).rejects.toThrow('synchronization is closed');
+			expect(lastPool.all).not.toHaveBeenCalledWith('dispose');
+		} finally {
+			finishDrain([]);
+			await commit;
+			await disposal;
+		}
+
+		expect(lastPool.all).toHaveBeenCalledWith('dispose');
+		expect(world.isDisposed).toBe(true);
+	});
+
+	it.each([1, 2])('shares the active tick rejection and seals the world with %i requested threads', async (threadCount) => {
+		let resume!: () => void;
+		const paused = new Promise<void>((resolve) => { resume = resolve; });
+		const sys = system([EntityCommands], async (commands) => {
+			await paused;
+			commands.spawn();
+			throw new Error('system failed');
+		});
+		await using world = await MainWorld.create({ threadCount, bootstrapPath: 'worker-bootstrap.js', systems: [sys] });
+		const tick = world.tick();
+		const failed = expect(tick).rejects.toThrow('system failed');
+		try {
+			expect(world.tick()).toBe(tick);
+		} finally {
+			resume();
+			await failed;
+		}
+
+		await expect(world.tick()).rejects.toThrow('world tick failed');
+		await expect(Promise.resolve().then(() => world.sync.commit())).rejects.toThrow('synchronization');
+	});
+
+	it('disposes a world when the active tick fails during shutdown', async () => {
+		const sys = system([], () => {
+			throw new Error('system failed');
+		});
+		const world = await MainWorld.create({ systems: [sys] });
+		const tick = expect(world.tick()).rejects.toThrow('system failed');
+
+		await world.dispose();
+		await tick;
+		expect(world.isDisposed).toBe(true);
+	});
+
+	it('guards accessors after dispose', async () => {
+		const world = await MainWorld.create();
+		await world.dispose();
+		expect(() => world.registry).toThrow();
+		expect(() => world.events).toThrow();
+		expect(() => world.threads).toThrow();
+		expect(() => world.commands).toThrow();
+		expect(() => world.sync).toThrow();
+	});
+
+	it('runs registered systems once when de-duplicated', async () => {
+		let runs = 0;
+		const sys = system([], () => {
+			runs++;
+		});
+
+		const world = await MainWorld.create({ systems: [sys] });
+		world.systems.disable(sys);
+		await world.tick(0);
+		expect(runs).toBe(0);
+		world.systems.enable(sys);
+		await world.tick(0);
+		expect(runs).toBe(1);
+		await world.dispose();
+	});
+
+	it('registers dedicated threads into the world', async () => {
+		const workerThread = thread('worker.js');
+		const world = await MainWorld.create({ threads: [workerThread] });
+		expect(world.threads.dedicatedCount).toBe(1);
+		expect(world.threads.dedicated.get(workerThread)).toBeTruthy();
+		await world.dispose();
+	});
+
+	it('uses shared storage and initializes the requested worker pool', async () => {
+		lastPool = null;
+		const Position = component({ x: f32 });
+		const Hit = event({ amount: f32 });
+		const sys = system([], () => undefined);
+
+		const world = await MainWorld.create({
+			threadCount: 2,
+			bootstrapPath: 'worker-bootstrap.js',
+			components: [Position],
+			events: [Hit],
+			systems: [sys]
+		});
+
+		expect(lastPool).toBeTruthy();
+		const initCall = lastPool.all.mock.calls.find((call: any[]) => call[0] === 'init');
+		expect(initCall).toBeTruthy();
+		const payload = initCall[1](0)[0];
+		expect(payload.eventProducer).toBe(1);
+		expect(initCall[1](1)[0].eventProducer).toBe(2);
+		expect(payload.bootstrapPath).toBe('worker-bootstrap.js');
+		expect(payload.componentIds.length).toBe(3);
+		expect(payload.systemCount).toBe(1);
+		expect(payload.eventCount).toBe(1);
+		const entity = world.registry.createEntity([Position]);
+		expect(world.registry.getEntityTable(entity)?.pages[0].buffer).toBeInstanceOf(SharedArrayBuffer);
+		const hits = world.events.resolve(Hit);
+		hits.emit();
+		const [[, arrays]] = hits;
+		expect(arrays.amount.buffer).toBeInstanceOf(SharedArrayBuffer);
+
+		await world.dispose();
+	});
+});

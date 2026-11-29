@@ -1,0 +1,56 @@
+{
+    "name": "@dark-star/threads",
+    "version": "0.0.1",
+    "description": "Worker RPC and thread pool utilities for browser and Node runtimes.",
+    "author": "ana73l",
+    "keywords": [
+        "threads",
+        "worker",
+        "rpc",
+        "pool",
+        "scheduler",
+        "typescript"
+    ],
+    "license": "Apache-2.0",
+    "main": "dist/cjs/index.js",
+    "module": "dist/esm/index.js",
+    "types": "dist/esm/index.d.ts",
+    "exports": {
+        ".": {
+            "import": {
+                "types": "./dist/esm/index.d.ts",
+                "default": "./dist/esm/index.js"
+            },
+            "require": {
+                "types": "./dist/cjs/index.d.ts",
+                "default": "./dist/cjs/index.js"
+            },
+            "browser": {
+                "types": "./dist/esm/index.d.ts",
+                "default": "./dist/esm/index.js"
+            }
+        }
+    },
+    "files": [
+        "dist",
+        "README.md"
+    ],
+    "sideEffects": false,
+    "scripts": {
+        "build": "pnpm run build:all",
+        "test": "pnpm exec vitest run --config ../../vitest.config.ts --root ../.. packages/threads",
+        "test:watch": "pnpm exec vitest --config ../../vitest.config.ts --root ../.. packages/threads",
+        "build:cjs": "node ../../scripts/build-package.cjs cjs",
+        "build:esm": "node ../../scripts/build-package.cjs esm",
+        "build:all": "pnpm run build:cjs && pnpm run build:esm"
+    },
+    "dependencies": {
+        "@dark-star/web-worker": "workspace:*"
+    },
+    "devDependencies": {
+        "@dark-star/misc": "workspace:*"
+    },
+    "publishConfig": {
+        "access": "public"
+    }
+}

@@ -1,37 +1,66 @@
 {
-	"name": "@dark-star/ecs",
-	"version": "0.0.1",
-	"description": "Multithreaded TypeScript Entity Component System framework for Node and browsers",
-	"keywords": [
-		"dark",
-		"star",
-		"dark-star",
-		"darkstar",
-		"dark-star-ecs",
-		"ecs",
-		"entity",
-		"component",
-		"system",
-		"entity-component-system",
-		"entity-system",
-		"component-system",
-		"multithreaded",
-		"multithreading"
-	],
-	"repository": {
-		"type": "git",
-		"url": "https://github.com/Ana73l/dark-star.git",
-		"directory": "packages/ecs"
-	},
-	"dependencies": {
-		"@dark-star/core": "*",
-		"@dark-star/di": "*",
-		"@dark-star/shared-object": "*",
-		"@dark-star/worker-pool": "*"
-	},
-	"typedoc": {
-		"entryPoint": "./src/index.ts",
-		"readmeFile": "./README.md",
-		"displayName": "@dark-star/ecs"
-	}
+    "name": "@dark-star/ecs",
+    "version": "0.0.1",
+    "description": "ECS orchestration layer with systems, worlds, scheduling, and worker integration.",
+    "author": "ana73l",
+    "keywords": [
+        "ecs",
+        "entity-component-system",
+        "game-engine",
+        "simulation",
+        "multithreading",
+        "workers",
+        "typescript"
+    ],
+    "license": "Apache-2.0",
+    "main": "dist/cjs/index.js",
+    "module": "dist/esm/index.js",
+    "types": "dist/esm/index.d.ts",
+    "exports": {
+        ".": {
+            "import": {
+                "types": "./dist/esm/index.d.ts",
+                "default": "./dist/esm/index.js"
+            },
+            "require": {
+                "types": "./dist/cjs/index.d.ts",
+                "default": "./dist/cjs/index.js"
+            },
+            "browser": {
+                "types": "./dist/esm/index.d.ts",
+                "default": "./dist/esm/index.js"
+            }
+        }
+    },
+    "imports": {
+        "#ecs-worker-source": {
+            "import": "./dist/esm/threads/ecs-worker-source.mjs",
+            "require": "./dist/cjs/threads/ecs-worker-source.js"
+        }
+    },
+    "files": [
+        "dist",
+        "README.md"
+    ],
+    "sideEffects": false,
+    "scripts": {
+        "build": "pnpm run build:all",
+        "test": "pnpm exec vitest run --config ../../vitest.config.ts --root ../.. packages/ecs",
+        "test:watch": "pnpm exec vitest --config ../../vitest.config.ts --root ../.. packages/ecs",
+        "build:cjs": "node ../../scripts/build-package.cjs cjs",
+        "build:esm": "node ../../scripts/build-package.cjs esm && pnpm exec esbuild dist/esm/worker/ecs-worker.js --bundle --platform=browser --format=esm --target=esnext --outfile=dist/esm/worker/ecs-worker-entry.js",
+        "build:all": "pnpm run build:cjs && pnpm run build:esm"
+    },
+    "dependencies": {
+        "@dark-star/schema": "workspace:*",
+        "@dark-star/entities": "workspace:*",
+        "@dark-star/threads": "workspace:*",
+        "@dark-star/web-worker": "workspace:*"
+    },
+    "devDependencies": {
+        "@dark-star/misc": "workspace:*"
+    },
+    "publishConfig": {
+        "access": "public"
+    }
 }

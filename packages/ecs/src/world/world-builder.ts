@@ -1,154 +1,320 @@
-import { ClassType, Instance } from '@dark-star/core';
-import { Factory, InjectableIdentifier, ContainerBuilder } from '@dark-star/di';
+import { IS_WORKER } from '@dark-star/misc';
+import type { Component, ComponentWriteData, SingletonComponent } from '@dark-star/entities';
 
-import { SystemType } from '../system';
+import type { EventDescriptor } from '../event';
+import type { Plugin } from '../plugin';
+import type { ResourceDescriptor } from '../resource';
+import type { ExecutorClass, System } from '../system';
+import type { SystemFunction, ValidSystemParameters } from '../system/system';
+import type { SystemParameters } from '../system/system-parameter';
+import type { Thread } from '../threads';
+import { WorkerWorld } from '../worker/worker-world';
 
-import { World } from './world';
-import { ECSWorld } from './ecs-world';
+import { MainWorld } from './main-world';
+import type { WorldOptions } from './main-world';
+import type { World, WorldContext } from './world';
+import { bindWorldCallback } from './world-callback';
+import type { WorldHook } from './world-callback';
 
 /**
- * Used to construct and initialize {@link World worlds}.
+ * Collects descriptors and builds the world that executes them.
+ *
+ * @remarks Register matching descriptors in the same order when the bootstrap runs on main and
+ *   on workers.
+ * @typeParam TWorld - World context used to resolve the declared parameters.
  */
-export class WorldBuilder {
-	private systems: SystemType[] = [];
-	private threads: number = 0;
-
-	constructor(private containerBuilder: ContainerBuilder = new ContainerBuilder()) {}
+export class WorldBuilder<TWorld extends WorldContext = World> {
+	/**
+	 * @private
+	 *
+	 * Component descriptors in the order used by this operation.
+	 */
+	readonly #components = new Set<Component>();
+	/**
+	 * @private
+	 *
+	 * Initial singleton field values to apply after component registration.
+	 */
+	readonly #singletons = new Map<SingletonComponent<any>, ComponentWriteData<SingletonComponent<any>>>();
+	/**
+	 * @private
+	 *
+	 * Systems in their world registration order.
+	 */
+	readonly #systems = new Set<System>();
+	/**
+	 * @private
+	 *
+	 * Registered event streams or descriptors for this world.
+	 */
+	readonly #events = new Set<EventDescriptor>();
+	/**
+	 * @private
+	 *
+	 * Resource descriptors or instances registered with this world.
+	 */
+	readonly #resources = new Set<ResourceDescriptor>();
+	/**
+	 * @private
+	 *
+	 * Dedicated thread descriptors selected for the world.
+	 */
+	readonly #threads = new Set<Thread>();
+	/**
+	 * @private
+	 *
+	 * One-off startup callbacks in their registration order.
+	 */
+	readonly #startup: WorldHook[] = [];
+	/**
+	 * @private
+	 *
+	 * Constructs the selected kind of world from the builder's registrations.
+	 *
+	 * @param options - Collected descriptors and thread configuration.
+	 * @returns The local world, or a promise for a world that requires worker startup.
+	 */
+	readonly #create: (options: WorldOptions) => TWorld | Promise<TWorld>;
+	/**
+	 * @private
+	 *
+	 * Requested worker count when greater than one. One selects main-thread execution.
+	 */
+	#threadCount = 1;
+	/**
+	 * @private
+	 *
+	 * Optional bootstrap module used by workers to reconstruct registrations.
+	 */
+	#bootstrapPath?: string;
+	/**
+	 * @private
+	 *
+	 * Optional executor class selected for the build.
+	 */
+	#executor?: ExecutorClass;
 
 	/**
-	 * Sets the number of threads to be used by the created {@link World}.
-	 * By default the {@link World} uses a single thread.
-	 * 
-	 * @param threadsCount - number of threads
-	 * @returns The {@link WorldBuilder} instance
+	 * Starts an empty builder with the supplied world creation function.
+	 *
+	 * @param create - Factory called with the final registrations and thread options.
 	 */
-	public useThreads(threadsCount: number = 1): WorldBuilder {
-		this.threads = threadsCount;
+	constructor(create: (options: WorldOptions) => TWorld | Promise<TWorld>) {
+		this.#create = create;
+	}
+
+	/**
+	 * Configures ECS workers and the module used to bootstrap them.
+	 *
+	 * @remarks
+	 * Use the same module for the main and worker worlds. A value greater than one
+	 * requests that many workers in addition to the main thread. If shared memory is
+	 * unavailable, the world falls back to running on the main thread.
+	 *
+	 * @param count - Worker count when greater than one, or one for main-thread execution.
+	 * @param bootstrapPath - Module URL whose default export is the builder or a world creation function.
+	 * @returns This builder for chaining.
+	 */
+	public useThreads(count: number, bootstrapPath: string): this;
+	/**
+	 * Configures a single-threaded world.
+	 *
+	 * @param count - One thread, the calling thread.
+	 * @param bootstrapPath - Optional bootstrap URL for this configuration.
+	 * @returns This builder for chaining.
+	 */
+	public useThreads(count: 1, bootstrapPath?: string): this;
+	/**
+	 * Stores thread configuration for the eventual world build.
+	 *
+	 * @param count - Worker count when greater than one, or one for main-thread execution.
+	 * @param bootstrapPath - Bootstrap module used when ECS workers are started.
+	 * @returns This builder.
+	 */
+	public useThreads(count: number, bootstrapPath?: string): this {
+		this.#threadCount = count;
+		this.#bootstrapPath = bootstrapPath;
+		return this;
+	}
+
+	/**
+	 * Invokes a plugin to add registrations to this builder.
+	 *
+	 * @param plugin - Callback that configures this builder.
+	 * @returns This builder after the plugin runs.
+	 */
+	public addPlugin(plugin: Plugin<TWorld>): this {
+		plugin(this);
+		return this;
+	}
+
+	/**
+	 * Selects the executor class used for the main world's system schedule.
+	 *
+	 * @param executor - Constructor for the custom executor.
+	 * @returns This builder.
+	 */
+	public useExecutor(executor: ExecutorClass): this {
+		this.#executor = executor;
+		return this;
+	}
+
+	/**
+	 * Registers a resource descriptor in world-local registration order.
+	 *
+	 * @param descriptor - Resource whose instance will be created when the world builds.
+	 * @returns This builder.
+	 */
+	public registerResource(descriptor: ResourceDescriptor): this {
+		this.#resources.add(descriptor);
+		return this;
+	}
+
+	/**
+	 * Registers a singleton and an initial value for its component row.
+	 *
+	 * @typeParam T - Component descriptor carrying the schema and storage type.
+	 * @param component - Singleton descriptor to register.
+	 * @param initial - Initial field values for the singleton.
+	 * @returns This builder.
+	 */
+	public registerComponent<T extends SingletonComponent<any>>(component: T, initial: ComponentWriteData<T>): this;
+	/**
+	 * Registers a component descriptor for use in entities and queries.
+	 *
+	 * @param component - Descriptor to register in the world.
+	 * @returns This builder.
+	 */
+	public registerComponent(component: Component): this;
+	/**
+	 * Records a component plus any supplied singleton initialization data.
+	 *
+	 * @param component - Component or singleton descriptor to register.
+	 * @param initial - Optional initial singleton fields.
+	 * @returns This builder.
+	 */
+	public registerComponent(component: Component, initial?: ComponentWriteData<SingletonComponent<any>>): this {
+		this.#components.add(component);
+		if (initial !== undefined) {
+			this.#singletons.set(component as SingletonComponent<any>, initial);
+		}
+		return this;
+	}
+
+	/**
+	 * Adds a system to the world's registration order.
+	 *
+	 * @param system - System whose callback and dependencies will be resolved at build time.
+	 * @returns This builder.
+	 */
+	public registerSystem(system: System): this {
+		this.#systems.add(system);
+		return this;
+	}
+
+	/**
+	 * Registers an event stream descriptor in world-local order.
+	 *
+	 * @param descriptor - Event descriptor to register.
+	 * @returns This builder.
+	 */
+	public registerEvent(descriptor: EventDescriptor): this {
+		this.#events.add(descriptor);
+		return this;
+	}
+
+	/**
+	 * Registers a dedicated thread descriptor.
+	 *
+	 * @param thread - Thread to create alongside the world.
+	 * @returns This builder.
+	 */
+	public registerThread(thread: Thread): this {
+		this.#threads.add(thread);
+		return this;
+	}
+
+	/**
+	 * Registers a callback to run once on main for each world built from this builder.
+	 *
+	 * @remarks Callbacks run in registration order after resources and singletons are
+	 *   initialized. Deferred entity changes are applied between startup callbacks and
+	 *   included in the initial worker snapshot.
+	 * @typeParam TDependencies - Ordered system parameter tuple for the callback.
+	 * @param dependencies - Descriptors resolved in the initialized main world.
+	 * @param callback - Setup operation receiving the resolved dependencies.
+	 * @returns This builder for chaining.
+	 */
+	public onStartup<const TDependencies extends SystemParameters>(
+		dependencies: ValidSystemParameters<TDependencies>,
+		callback: SystemFunction<TDependencies>
+	): this {
+		this.#startup.push(bindWorldCallback<TDependencies, void | Promise<void>>(dependencies, callback));
 
 		return this;
 	}
 
 	/**
-	 * Registers an {@link  @dark-star/di!injectable} transient provider that can be injected in other providers or systems in the world.
-	 * @see {@link @dark-star/di!ContainerBuilder.registerTransient}.
-	 * 
-	 * @param constructor - Concrete class constructor serving both as {@link  @dark-star/di!injectable} identifier and transient initializer
-	 * @returns The {@link WorldBuilder} instance
+	 * Builds the world from a snapshot of the collected registrations.
+	 *
+	 * @returns A promise for the initialized world.
 	 */
-	 public registerTransient<T>(
-		constructor: ClassType<T>
-	): WorldBuilder;
-	/**
-	 * Registers an {@link  @dark-star/di!injectable} transient provider that can be injected in other providers or systems in the world.
-	 * @see {@link  @dark-star/di!ContainerBuilder.registerTransient}.
-	 * 
-	 * @param identifier - Abstract or concrete class serving as {@link  @dark-star/di!injectable} identifier
-	 * @param constructor - Concrete class constructor
-	 * @returns The {@link WorldBuilder} instance
-	 */
-	 public registerTransient<T>(
-		identifier: InjectableIdentifier<T>,
-		constructor: ClassType<T>
-	): WorldBuilder;
-	/**
-	 * Registers an {@link  @dark-star/di!injectable} transient provider that can be injected in other providers or systems in the world.
-	 * @see {@link  @dark-star/di!ContainerBuilder.registerTransient}.
-	 * 
-	 * @param identifier - Abstract or concrete class serving as {@link  @dark-star/di!injectable} identifier
-	 * @param factory - Function with no parameters which returns an object that implements the identifier parameter
-	 * @returns The {@link WorldBuilder} instance
-	 */
-	 public registerTransient<T>(
-		identifier: InjectableIdentifier<T>,
-		factory: Factory<T>
-	): WorldBuilder;
-	public registerTransient<T>(
-		identifier: InjectableIdentifier<T>,
-		constructor?: ClassType<T> | Factory<T>
-	): WorldBuilder {
-		this.containerBuilder.registerTransient(identifier, constructor);
-
-		return this;
-	}
-
-	/**
-	 * Registers an {@link  @dark-star/di!injectable} singleton provider that can be injected in other providers or systems in the world.
-	 * @see {@link  @dark-star/di!ContainerBuilder.registerSingleton}.
-	 * 
-	 * @param constructor - Concrete class constructor serving both as {@link  @dark-star/di!injectable} identifier and singleton initializer
-	 * @returns The {@link WorldBuilder} instance
-	 */
-	 public registerSingleton<T>(
-		constructor: ClassType<T>
-	): WorldBuilder;
-	/**
-	 * Registers an {@link  @dark-star/di!injectable} singleton provider that can be injected in other providers or systems in the world.
-	 * @see {@link  @dark-star/di!ContainerBuilder.registerSingleton}.
-	 * 
-	 * @param identifier - Abstract or concrete class serving as {@link  @dark-star/di!injectable} identifier
-	 * @param constructor - Concrete class constructor
-	 * @returns The {@link WorldBuilder} instance
-	 */
-	 public registerSingleton<T>(
-		identifier: InjectableIdentifier<T>,
-		constructor: ClassType<T>
-	): WorldBuilder;
-	/**
-	 * Registers an {@link  @dark-star/di!injectable} singleton provider that can be injected in other providers or systems in the world.
-	 * @see {@link  @dark-star/di!ContainerBuilder.registerSingleton}.
-	 * 
-	 * @param identifier - Abstract or concrete class serving as {@link  @dark-star/di!injectable} identifier
-	 * @param factory - Function with no parameters which returns an object that implements the identifier parameter
-	 * @returns The {@link WorldBuilder} instance
-	 */
-	 public registerSingleton<T>(
-		identifier: InjectableIdentifier<T>,
-		factory: Factory<T>
-	): WorldBuilder;
-	/**
-	 * Registers an {@link  @dark-star/di!injectable} singleton provider that can be injected in other providers or systems in the world.
-	 * @see {@link  @dark-star/di!ContainerBuilder.registerSingleton}.
-	 * 
-	 * @param identifier - Abstract or concrete class serving as {@link  @dark-star/di!injectable} identifier
-	 * @param instance - Object that implements {@link identifier}
-	 * @returns The {@link WorldBuilder} instance
-	 */
-	 public registerSingleton<T>(
-		identifier: InjectableIdentifier<T>,
-		instance: Instance<T>
-	): WorldBuilder;
-	public registerSingleton<T>(
-		identifier: InjectableIdentifier<T>,
-		constructor?: ClassType<T> | Factory<T> | Instance<T>
-	): WorldBuilder {
-		this.containerBuilder.registerSingleton(identifier, constructor);
-
-		return this;
-	}
-
-	/**
-	 * Registers an {@link  @dark-star/di!injectable} {@link System system} that can be injected in other systems or providers in the world.
-	 * 
-	 * @param systemType - {@link System} constructor
-	 * @returns The {@link WorldBuilder} instance
-	 */
-	public registerSystem<T extends SystemType>(systemType: T): WorldBuilder {
-		this.containerBuilder.registerSingleton(systemType);
-		this.systems.push(systemType);
-
-		return this;
-	}
-
-	/**
-	 * Creates a world with registered providers and {@link System systems}.
-	 * 
-	 * @returns The newly created {@link World world}
-	 */
-	public async build(): Promise<World> {
-		return await ECSWorld.create({
-			systems: this.systems,
-			containerBuilder: this.containerBuilder,
-			threads: this.threads,
+	public async build(): Promise<TWorld> {
+		return this.#create({
+			threadCount: this.#threadCount,
+			bootstrapPath: this.#bootstrapPath,
+			executor: this.#executor,
+			components: [...this.#components],
+			singletons: new Map(this.#singletons),
+			systems: [...this.#systems],
+			events: [...this.#events],
+			resources: [...this.#resources],
+			threads: [...this.#threads],
+			startup: [...this.#startup]
 		});
 	}
 }
+
+/**
+ * @internal
+ *
+ * Constructs the worker world from registrations supplied by the bootstrap.
+ *
+ * @param options - World settings containing component, system, event, and resource
+ *   descriptors.
+ * @returns The worker-local world.
+ */
+const buildWorker = ({ components, systems, events, resources }: WorldOptions): WorkerWorld =>
+	new WorkerWorld(components, systems, events, resources);
+
+/**
+ * Builds a world that resolves parameters against worker-local state.
+ */
+export class WorkerWorldBuilder extends WorldBuilder<WorkerWorld> {
+	/**
+	 * Creates an empty builder using the worker-world factory.
+	 */
+	constructor() {
+		super(buildWorker);
+	}
+}
+
+/**
+ * Creates a builder that always constructs a worker world.
+ *
+ * @returns A builder for worker-local registrations.
+ */
+export const createWorkerWorld = (): WorkerWorldBuilder => new WorkerWorldBuilder();
+
+/**
+ * Creates a builder that selects main or worker construction from the calling context.
+ *
+ * @returns A builder for the shared bootstrap.
+ */
+export const createWorld = (): WorldBuilder => new WorldBuilder((options) => {
+	// ECS workers call the same bootstrap as main and consume the worker world internally.
+	if (IS_WORKER && options.bootstrapPath) {
+		return buildWorker(options) as unknown as World;
+	}
+	return MainWorld.create(options);
+});

@@ -1,39 +1,32 @@
-# See http://help.github.com/ignore-files/ for more about ignoring files.
+# Dependencies and local package-manager state
+node_modules/
+.pnpm-store/
+/package-lock.json
 
-# compiled output
-/dist
-/tmp
-/out-tsc
+# Build and test output
+dist/
+coverage/
+.nyc_output/
+.vite/
+*.tsbuildinfo
+.eslintcache
+/benchmarks/native-rapier/target/
+playwright-report/
+test-results/
 
-# dependencies
-node_modules
+# Local agent instructions and editor settings
+AGENTS.md
+/.vscode/
 
-# IDEs and editors
-/.idea
-.project
-.classpath
-.c9/
-*.launch
-.settings/
-*.sublime-workspace
+# Local environment and logs
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.log
 
-# IDE - VSCode
-.vscode/*
-!.vscode/settings.json
-!.vscode/tasks.json
-!.vscode/launch.json
-!.vscode/extensions.json
-
-# misc
-/.sass-cache
-/connect.lock
-/coverage
-/libpeerconnection.log
-npm-debug.log
-yarn-error.log
-testem.log
-/typings
-
-# System Files
+# OS metadata
 .DS_Store
 Thumbs.db
+Desktop.ini

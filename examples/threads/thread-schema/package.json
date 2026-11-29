@@ -1,0 +1,10 @@
+{
+  "name": "@dark-star/example-threads-schema",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@dark-star/schema": "workspace:*",
+    "@dark-star/threads": "workspace:*",
+    "solid-js": "^1.8.22"
+  }
+}

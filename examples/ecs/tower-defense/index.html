@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Tower Defense | Dark Star</title>
+	<link rel="stylesheet" href="/hud.css">
+</head>
+<body>
+	<canvas aria-label="3D tower defense battlefield"></canvas>
+	<header class="performance">
+		<h1>Tower Defense</h1>
+		<p id="status" role="status">Loading the battlefield&hellip;</p>
+		<p id="metrics"></p>
+		<p class="legend">Enemies</p>
+	</header>
+	<section class="mission game-panel" aria-label="Mission">
+		<p id="wave-label">Ironwood</p>
+		<h2 id="mission-state">Prepare your defenses</h2>
+		<progress id="countdown" aria-label="Time until the next wave" hidden></progress>
+		<button id="restart" type="button" hidden>Play again</button>
+	</section>
+	<nav class="controls" aria-label="Battlefield controls">
+		<button id="pause" type="button" disabled>Pause</button>
+		<button id="overview" type="button" disabled>Overview</button>
+		<label id="sector-control">Sector <select id="sector" disabled></select></label>
+		<label>Graphics <select id="backend"><option value="webgl2">WebGL2</option><option value="webgpu">WebGPU</option></select></label>
+		<a id="mode" href="/?mode=stress">200k stress test</a>
+	</nav>
+	<footer class="command-dock">
+		<aside id="tower-panel" class="tower-panel game-panel" aria-label="Selected tower" hidden>
+			<div class="tower-title">
+				<h2>Cannon</h2>
+				<span id="tower-level"></span>
+			</div>
+			<dl class="tower-stats">
+				<div><dt>Damage</dt><dd id="tower-damage"></dd></div>
+				<div><dt>Range</dt><dd id="tower-range"></dd></div>
+				<div><dt>Shots / sec</dt><dd id="tower-rate"></dd></div>
+			</dl>
+			<button id="upgrade" class="action" type="button" disabled>Upgrade cannon</button>
+		</aside>
+		<p id="feedback" role="status"></p>
+		<div class="command-bar game-panel">
+			<div class="gold">
+				<span>Gold</span>
+				<strong id="gold">&mdash;</strong>
+			</div>
+			<div class="health">
+				<span>Stronghold</span>
+				<strong id="integrity">&mdash;</strong>
+				<meter id="health" aria-label="Stronghold integrity" min="0" max="1" value="1"></meter>
+			</div>
+			<button id="build" class="action" type="button" aria-pressed="false" disabled>
+				<span>Build cannon</span><small id="build-cost"></small>
+			</button>
+		</div>
+		<p class="camera-help">Edges pan &middot; Drag to orbit &middot; Shift-drag to pan &middot; Scroll to zoom</p>
+	</footer>
+	<script type="module">
+		import { startShowcase } from '/showcase.js';
+		startShowcase();
+	</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+	"extends": "../../tsconfig.build.json",
+	"compilerOptions": {
+		"outDir": "dist/cjs",
+		"module": "node16"
+	},
+	"exclude": ["src/threads/ecs-worker-source.mts"]
+}

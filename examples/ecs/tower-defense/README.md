@@ -1,0 +1,34 @@
+# Tower defense
+
+The campaign starts with **525 gold** and **20 seconds** to prepare. Five waves start automatically, with **12 seconds** between waves to build or upgrade. Later waves bring more enemies with more health and speed. Enemies enter at the west gate, follow the switchbacks, and damage the east stronghold if they get through.
+
+## Play
+
+From the repository root, with dependencies installed, run:
+
+```sh
+pnpm run build
+pnpm --filter @dark-star/example-ecs run dev
+```
+
+Open [the battlefield](http://127.0.0.1:4174). Select **Build cannon** to reveal the grid across all grass in Ironwood. Click a green cell to build for 75 gold. A cannon inside a bend can cover more than one stretch of road. Turn off build mode and click a cannon to see its stats and upgrade it. Upgrades cost 120 and 190 gold and improve damage, range, and firing rate. Kills pay for reinforcements, and you can build and upgrade between waves and during an assault.
+
+Move the pointer to a screen edge to pan in that direction. Drag to orbit, Shift-drag to pan manually, and scroll to zoom. Choose a sector or click a spot in **Overview** to inspect it. **Pause** freezes combat, movement, and wave progression while the camera and presentation continue.
+
+## Graphics and stress testing
+
+Use the **Graphics** menu to choose WebGL2 or WebGPU. Both use the same camera, culling, geometry, and instance data.
+
+- [200,000 enemies with WebGL2](http://127.0.0.1:4174/?mode=stress&renderer=webgl2&profile=1)
+- [200,000 enemies with WebGPU](http://127.0.0.1:4174/?mode=stress&renderer=webgpu&profile=1)
+
+The stress preset starts with formations on 288 lanes across the 4,096 × 3,072-unit map and seeded towers and blue build pads on the high ground. Compare sector and overview timing at the same resolution and worker count. The HUD reports tick time and CPU render preparation and submission. The `profile` option adds asynchronous GPU render timing when available. Use `workers=1` for single-threaded simulation or `enemies=20000` for a smaller stress population.
+
+## ECS structure
+
+- [Battlefield](src/battlefield.plugin.ts) initializes the match and seeds the stress preset. The wave system owns the campaign countdown and dispatches enemies along the lower road.
+- [Building](src/building/building.plugin.ts) validates placement, selects cannons by grid cell, and applies upgrades. Each tower has a base and turret connected by `ChildOf`.
+- [Combat](src/combat/combat.plugin.ts) positions, aims, and rotates turrets before firing from the barrel tip. Projectile hits publish contact data for damage and impact effects. Kills publish rewards for the economy system.
+- [Rendering](src/renderer/renderer.plugin.ts) owns mesh, material, and camera components. The controller consumes camera input, and the presentation callback batches the committed ECS scene once per display frame. The browser supplies the canvas, input, and frame timing.
+
+The browser and workers share the same bootstrap. The local server enables cross-origin isolation so the ECS can share buffers across workers.
