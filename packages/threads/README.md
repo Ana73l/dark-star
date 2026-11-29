@@ -20,7 +20,7 @@ For direct control over worker messages, see [`@dark-star/web-worker`](https://g
     - [Worker source and options](#worker-source-and-options)
     - [ThreadHandle](#threadhandle)
     - [ThreadPool](#threadpool)
-        - [Broadcast with `all()`](#broadcast-with-all)
+    - [Broadcast with `all()`](#broadcast-with-all)
     - [Errors and cleanup](#errors-and-cleanup)
 
 ## Installation
