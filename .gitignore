@@ -10,9 +10,11 @@ coverage/
 .vite/
 *.tsbuildinfo
 .eslintcache
-/benchmarks/native-rapier/target/
 playwright-report/
 test-results/
+
+# Local benchmark workloads and results
+/benchmarks/
 
 # Local agent instructions and editor settings
 AGENTS.md
