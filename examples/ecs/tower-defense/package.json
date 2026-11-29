@@ -1,0 +1,13 @@
+{
+    "name": "@dark-star/example-ecs",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "tsc -p tsconfig.json",
+        "dev": "node serve.mjs",
+        "typecheck": "tsc -p tsconfig.json --noEmit"
+    },
+    "dependencies": {
+        "@dark-star/ecs": "workspace:*"
+    }
+}

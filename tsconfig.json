@@ -1,0 +1,23 @@
+{
+    "compilerOptions": {
+        "target": "esnext",
+        "module": "commonjs",
+        "lib": ["ESNext", "ES2020.BigInt"],
+        "noEmit": true,
+        "noEmitOnError": true,
+        "baseUrl": ".",
+        "paths": {
+            "#ecs-worker-source": ["packages/ecs/src/threads/ecs-worker-source.ts"],
+            "@dark-star/schema": ["packages/schema/src/index.ts"],
+            "@dark-star/entities": ["packages/entities/src/index.ts"],
+            "@dark-star/entities/internal": ["packages/entities/src/storage/registry.ts"],
+            "@dark-star/threads": ["packages/threads/src/index.ts"],
+            "@dark-star/misc": ["packages/misc/src/index.ts"],
+            "@dark-star/web-worker": ["packages/web-worker/src/index.ts"]
+        },
+        "strictNullChecks": true,
+        "noImplicitOverride": true,
+        "allowUnreachableCode": false,
+        "strictPropertyInitialization": true
+    }
+}

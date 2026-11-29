@@ -1,0 +1,56 @@
+{
+    "name": "@dark-star/schema",
+    "version": "0.0.1",
+    "description": "Buffer-backed schema definitions and views for AoS/SoA data.",
+    "author": "ana73l",
+    "keywords": [
+        "schema",
+        "binary",
+        "buffer",
+        "view",
+        "aos",
+        "soa",
+        "serialization",
+        "typescript"
+    ],
+    "license": "Apache-2.0",
+    "main": "dist/cjs/index.js",
+    "module": "dist/esm/index.js",
+    "types": "dist/esm/index.d.ts",
+    "exports": {
+        ".": {
+            "import": {
+                "types": "./dist/esm/index.d.ts",
+                "default": "./dist/esm/index.js"
+            },
+            "require": {
+                "types": "./dist/cjs/index.d.ts",
+                "default": "./dist/cjs/index.js"
+            },
+            "browser": {
+                "types": "./dist/esm/index.d.ts",
+                "default": "./dist/esm/index.js"
+            }
+        }
+    },
+    "files": [
+        "dist",
+        "README.md",
+        "docs"
+    ],
+    "sideEffects": false,
+    "scripts": {
+        "build": "pnpm run build:all",
+        "test": "pnpm exec vitest run --config ../../vitest.config.ts --root ../.. packages/schema",
+        "test:watch": "pnpm exec vitest --config ../../vitest.config.ts --root ../.. packages/schema",
+        "build:cjs": "node ../../scripts/build-package.cjs cjs",
+        "build:esm": "node ../../scripts/build-package.cjs esm",
+        "build:all": "pnpm run build:cjs && pnpm run build:esm"
+    },
+    "devDependencies": {
+        "@dark-star/misc": "workspace:*"
+    },
+    "publishConfig": {
+        "access": "public"
+    }
+}

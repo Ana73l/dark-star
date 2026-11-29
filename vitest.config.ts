@@ -1,0 +1,26 @@
+import { resolve } from 'node:path';
+
+import { defineConfig } from 'vitest/config';
+
+const testFiles = ['packages/**/?(*.)+(test).ts', 'examples/ecs/tower-defense/tests/*.test.ts'];
+
+export default defineConfig({
+	resolve: {
+		extensions: ['.mts', '.ts', '.tsx', '.mjs', '.js', '.jsx', '.json'],
+		alias: {
+			'#ecs-worker-source': resolve(__dirname, 'packages/ecs/src/threads/ecs-worker-source.ts'),
+			'@dark-star/misc': resolve(__dirname, 'packages/misc/src/index.ts'),
+			'@dark-star/schema': resolve(__dirname, 'packages/schema/src/index.ts'),
+			'@dark-star/entities/internal': resolve(__dirname, 'packages/entities/src/storage/registry.ts'),
+			'@dark-star/entities': resolve(__dirname, 'packages/entities/src/index.ts'),
+			'@dark-star/threads': resolve(__dirname, 'packages/threads/src/index.ts'),
+			'@dark-star/web-worker': resolve(__dirname, 'packages/web-worker/src/index.ts'),
+			'@dark-star/ecs': resolve(__dirname, 'packages/ecs/src/index.ts')
+		}
+	},
+	test: {
+		environment: 'node',
+		include: testFiles,
+		environmentMatchGlobs: [['packages/ecs/**', 'node']]
+	}
+});

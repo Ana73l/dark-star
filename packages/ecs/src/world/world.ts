@@ -1,220 +1,151 @@
-import { Disposable } from '@dark-star/core';
+import type { QueryRegistry, Registry, RegistryView } from '@dark-star/entities';
 
-import { ComponentType } from '../component/component';
-import { Entity } from '../entity';
-import { ComponentTypes, ComponentInstancesFromTypes } from '../query';
+import type { EventRegistry } from '../event';
+import type { Executor } from '../system';
+import type { ParametersOf, SystemFunction, ValidSystemParameters } from '../system/system';
+import type { MainParameter, SystemParameters } from '../system/system-parameter';
+import type { ThreadRegistry } from '../threads';
+import type { EntityCommandBuffer, MainCommandBuffer } from '../commands';
+import type { ResourceStore } from '../resource';
 
-/** Current world version. Used to track for changes. */
-export type WorldUpdateVersion = number;
+import type { WorldSync } from './world-sync';
+import type { WorldRevisions } from './world-revisions';
 
 /**
- * Worlds maintain entities and execute systems.
- *
- * @remarks
- * Worlds (when used on the main thread) can {@link World.spawn spawn} {@link Entity entities}, be queried whether they {@link World.exists},
- * {@link World.attach attach}, {@link World.detach} {@link component components} to entities, check whether entities {@link World.has have} component types attached to them,
- * {@link World.get retrieve} the component instances attached to an entity and {@link World.destroy destroy} entities.
- *
- * On background threads, only {@link World.spawn}, {@link World.attach}, {@link World.detach} and {@link World.destroy} can be used.
- *
- * Worlds cannot be initialized directly. Use {@link WorldBuilder} to construct and initialize worlds.
- *
- * @see
- * {@link WorldBuilder}
+ * Services available when resolving a parameter on either the main thread or a worker.
  */
-export abstract class World implements Disposable {
-	/** Current world version. Incremented each time {@link World.step} is called. */
-	abstract readonly version: WorldUpdateVersion;
-	/** Indicates whether world has been disposed. */
-	abstract readonly isDisposed: boolean;
-	/** Indicates whether {@link World.step} is currently in progress. */
-	abstract readonly isStepInProgress: boolean;
-
+export interface WorldContext {
 	/**
-	 * Spawns an entity with no components in the world.
+	 * @internal
 	 *
-	 * @example
-	 * ```ts
-	 * world.spawn();
-	 * ```
+	 * World revision sequence used by storage writes and change filters.
 	 */
-	abstract spawn(): void;
+	readonly revisions: WorldRevisions;
 	/**
-	 * Spawns an entity with a list of component types in the world.
-	 *
-	 * @param componentTypes - List of component types to be attached
-	 *
-	 * @example
-	 * ```ts
-	 * world.spawn([Player, Position, Velocity]);
-	 * ````
+	 * Registry used to resolve world-local storage or component IDs.
 	 */
-	abstract spawn<T extends ComponentTypes>(componentTypes: T): void;
+	readonly registry: RegistryView;
 	/**
-	 * Spawns an entity with a list of component types in the world and assigns their values using a given callback.
-	 *
-	 * @param componentTypes - List of component types to be attached
-	 * @param init - Callback used to initialize component values. New entity id is passed as first parameter
-	 *
-	 * @remarks
-	 * When called from a background thread - entity parameter of callback is always -1
-	 *
-	 * @example
-	 * ```ts
-	 * world.spawn([Player, Position, Velocity], (entity, [player, position, velocity]) => {
-	 * 	console.log(`Spawned entity id: ${entity}`);
-	 *
-	 * 	player.name = 'Stormrage';
-	 *
-	 * 	position.x = 100;
-	 * 	position.y = -15;
-	 *
-	 * 	velocity.y = 0;
-	 * });
-	 * ```
+	 * Query registry matching the tables visible on the executing thread.
 	 */
-	abstract spawn<T extends ComponentTypes>(
-		componentTypes: T,
-		init: (entity: Entity, components: ComponentInstancesFromTypes<T>) => void
-	): void;
-
+	readonly queries: QueryRegistry;
 	/**
-	 * Checks whether a given entity exists in the world.
-	 *
-	 * @param entity - Entity which will be checked.
-	 *
-	 * @example
-	 * ```ts
-	 * world.exists(5);
-	 * ```
+	 * Command buffer owned by the current main or worker context.
 	 */
-	abstract exists(entity: Entity): boolean;
-
+	readonly commands: EntityCommandBuffer;
 	/**
-	 * Checks whether a given entity exists and has a given component type attached to it.
-	 *
-	 * @param entity - Entity which will be checked
-	 * @param componentType - Component type to be checked
-	 *
-	 * @example
-	 * ```ts
-	 * world.has(5, Position);
-	 * ```
+	 * Registered event streams or descriptors for this world.
 	 */
-	abstract has<T extends ComponentType>(entity: Entity, componentType: T): boolean;
-
+	readonly events: EventRegistry;
 	/**
-	 * Retrieves the given component instance from an existing entity.
-	 *
-	 * @param entity - Entity whose component instance should be retrieved
-	 * @param componentType - Component type to be retrieved
-	 *
-	 * @example
-	 * ```ts
-	 * const position = world.get(5, Position);
-	 * ```
+	 * Resource descriptors or instances registered with this world.
 	 */
-	abstract get<T extends ComponentType>(entity: Entity, componentType: T): InstanceType<T> | undefined;
-
-	/**
-	 * Attaches one or more component types to an existing entity.
-	 *
-	 * @param {Entity} entity - Entity to which components will be attached
-	 * @param componentTypes - List of component types to attach
-	 *
-	 * @example
-	 * ```ts
-	 * world.attach(5, [Position, Velocity]);
-	 * ```
-	 */
-	abstract attach<T extends ComponentTypes>(entity: Entity, componentTypes: T): void;
-	/**
-	 * Attaches one or more component types to an existing entities and assigns their values using a given callback.
-	 *
-	 * @param entity - Entity to which components will be attached
-	 * @param componentTypes - List of component types to attach
-	 * @param init - Callback used to initialize component values
-	 *
-	 * @example
-	 * ```ts
-	 * world.attach(5, [Position, Velocity], ([position, velocity]) => {
-	 * 	position.x = 1;
-	 * 	position.y = 2;
-	 *
-	 * 	velocity.x = 0;
-	 * });
-	 * ```
-	 */
-	abstract attach<T extends ComponentTypes>(
-		entity: Entity,
-		componentTypes: T,
-		init: (components: ComponentInstancesFromTypes<T>) => void
-	): void;
-
-	/**
-	 * Detaches one or more component types from an existing entity.
-	 *
-	 * @param entity - Entity from which components will be detached
-	 * @param componentTypes - List of component types to detach
-	 *
-	 * @example
-	 * ```ts
-	 * world.detach(5, [Alive, MovementInput]);
-	 * ```
-	 */
-	abstract detach<T extends ComponentTypes>(entity: Entity, componentTypes: T): void;
-
-	/**
-	 * Removes an entity from the world.
-	 *
-	 * @param entity - Entity to be removed
-	 *
-	 * @example
-	 * ```ts
-	 * world.destroy(5);
-	 * ```
-	 */
-	abstract destroy(entity: Entity): void;
-
-	/**
-	 * Completes all {@link Job jobs} and processes all the deferred {@link Entity} commands.
-	 *
-	 * @remarks
-	 * Entity commands ({@link World.spawn spawn}, {@link World.attach attach}, {@link World.detach detach} and {@link World.destroy destroy})
-	 * are processed by the World at the beginning of each frame. This method allows premature processing of deferred commands.
-	 *
-	 * @example
-	 * ```ts
-	 * await world.processDeferredCommands();
-	 * ```
-	 */
-	abstract processDeferredCommands(): Promise<void>;
-
-	/**
-	 * Executes all deferred commands and systems in the world.
-	 *
-	 * @example
-	 * ```ts
-	 * // create a game loop
-	 * const gameLoop = async (time: number) => {
-	 * 	await world.step();
-	 *
-	 * 	requestAnimationFrame(gameLoop);
-	 * }
-	 *
-	 * // start the game loop
-	 * requestAnimationFrame(gameLoop);
-	 * ```
-	 */
-	abstract step(): Promise<void>;
-
-	/**
-	 * Completes the current executing step, destroys worker threads that have been spawned and prevents any future steps from being scheduled.
-	 *
-	 * @example
-	 * ```ts
-	 * await world.dispose();
-	 * ```
-	 */
-	abstract dispose(): Promise<void>;
+	readonly resources: Pick<ResourceStore, 'get'>;
 }
+
+/**
+ * Runtime controls for enabling, disabling, pausing, and resuming registered systems.
+ */
+export type SystemControls = Pick<Executor, 'enable' | 'disable' | 'pause' | 'resume'>;
+
+/**
+ * Main-world control surface for registration results, simulation ticks, and disposal.
+ */
+export interface World extends WorldContext, AsyncDisposable {
+	/**
+	 * Registry used to resolve world-local storage or component IDs.
+	 */
+	readonly registry: Registry;
+	/**
+	 * ECS pool and dedicated worker handles owned by the main world.
+	 */
+	readonly threads: ThreadRegistry;
+	/**
+	 * Systems in their world registration order.
+	 */
+	readonly systems: SystemControls;
+	/**
+	 * Authoritative command buffer for deferred structural changes.
+	 */
+	readonly commands: MainCommandBuffer;
+	/**
+	 * Manual commit and pending-change checks for the main world.
+	 */
+	readonly sync: WorldSync;
+	/**
+	 * Whether shutdown has passed any in-flight tick and reached service cleanup.
+	 */
+	readonly isDisposed: boolean;
+
+	/**
+	 * Runs a simulation tick and applies its deferred work at the configured sync boundaries.
+	 *
+	 * @remarks Calls made while a tick is in flight share that tick's promise.
+	 * @param deltaTime - Elapsed simulation time in seconds for timing controls.
+	 * @returns A promise that settles when the tick and its final commit complete.
+	 */
+	tick(deltaTime?: number): Promise<void>;
+	/**
+	 * Runs one operation on the main world, at idle or after the current tick commits.
+	 *
+	 * @remarks Execution is exclusive through callback settlement and publication. Await
+	 *   this operation from outside a tick or callback that owns the world boundary.
+	 * @typeParam TDependencies - Ordered system parameter tuple for the operation.
+	 * @typeParam TResult - Callback result, including an optional promise.
+	 * @param dependencies - Descriptors resolved when the operation starts.
+	 * @param callback - Operation receiving the resolved dependencies.
+	 * @returns The result after deferred changes are applied and published.
+	 */
+	execute<const TDependencies extends SystemParameters, TResult>(
+		dependencies: ValidSystemParameters<TDependencies>,
+		callback: (...args: ParametersOf<TDependencies>) => TResult
+	): Promise<Awaited<TResult>>;
+	/**
+	 * Registers a main-thread callback to run once during shutdown.
+	 *
+	 * @remarks Callbacks run in registration order after active work finishes and before
+	 *   resources, storage, and worker handles are released.
+	 * @typeParam TDependencies - Ordered system parameter tuple for the callback.
+	 * @param dependencies - Descriptors resolved when shutdown reaches the callback.
+	 * @param callback - Cleanup operation receiving the resolved dependencies.
+	 * @returns A function that removes the callback before it starts.
+	 */
+	onDispose<const TDependencies extends SystemParameters>(
+		dependencies: ValidSystemParameters<TDependencies>,
+		callback: SystemFunction<TDependencies>
+	): () => void;
+	/**
+	 * Stops the world and releases its threads, resource instances, and storage.
+	 *
+	 * @returns A promise that settles when shutdown has completed.
+	 */
+	dispose(): Promise<void>;
+}
+
+/**
+ * System parameter that injects the main world and declares access to its services.
+ */
+export const World: MainParameter<World> = Object.freeze({
+	/**
+	 * Keeps systems that request the main world on the calling thread.
+	 */
+	mainThreadOnly: true,
+	/**
+	 * Reports a scheduling conflict with every parameter it is compared against.
+	 *
+	 * @param _other - Other parameter considered by the scheduler.
+	 * @returns True because the world exposes broad access to its services.
+	 */
+	conflictsWith(_other: unknown): boolean {
+		return true;
+	},
+	/**
+	 * Supplies the main world to the current system callback.
+	 *
+	 * @param world - Main world executing the system.
+	 * @returns The provided main world.
+	 */
+	resolve(world: World): World {
+		return world;
+	}
+});

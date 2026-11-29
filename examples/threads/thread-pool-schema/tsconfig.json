@@ -1,0 +1,21 @@
+{
+	"extends": "../../../tsconfig.json",
+	"compilerOptions": {
+		"target": "ES2020",
+		"module": "ES2020",
+		"lib": ["ESNext", "DOM", "DOM.Iterable", "ES2020.BigInt", "ESNext.Disposable"],
+		"jsx": "react-jsx",
+		"jsxImportSource": "solid-js/h",
+		"moduleResolution": "bundler",
+		"baseUrl": "../../..",
+		"noEmit": true,
+		"paths": {
+			"@dark-star/schema": ["packages/schema/src/index.ts"],
+			"@dark-star/entities": ["packages/entities/src/index.ts"],
+			"@dark-star/threads": ["packages/threads/src/index.ts"],
+			"@dark-star/misc": ["packages/misc/src/index.ts"],
+			"@dark-star/web-worker": ["packages/web-worker/src/index.ts"]
+		}
+	},
+	"include": ["src/**/*.ts", "src/**/*.tsx"]
+}
