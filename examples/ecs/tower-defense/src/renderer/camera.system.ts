@@ -1,11 +1,14 @@
 import { query, read, write } from '@dark-star/ecs';
 
-import { MatchPhase, MatchState, Time } from '../core/components';
+import { MatchPhase, MatchState } from '../core/match-state.component';
+import { Time } from '../core/time.component';
 import { BATTLEFIELD_HEIGHT, SECTOR_NAMES } from '../enemy-ai/path-data';
 
 import { CameraAction, CameraInput } from './camera-input.event';
 import { Camera, isOverview } from './camera';
-import { ActiveCamera, OrbitCamera, PerspectiveCamera } from './components';
+import { ActiveCamera } from './active-camera.tag';
+import { OrbitCamera } from './orbit-camera.component';
+import { PerspectiveCamera } from './perspective-camera.component';
 
 export const controlCamera = query()
 	.with(ActiveCamera, OrbitCamera, PerspectiveCamera)

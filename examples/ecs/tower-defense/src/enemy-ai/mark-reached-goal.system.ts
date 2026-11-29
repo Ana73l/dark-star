@@ -1,10 +1,13 @@
 import { EntityCommands, query, read } from '@dark-star/ecs';
 import { Entity } from '@dark-star/ecs';
 
-import { MatchState, simulating } from '../core/components';
+import { MatchState } from '../core/match-state.component';
+import { simulating } from '../core/simulating';
 
 import { getPathLength } from './path-data';
-import { PathId, ReachedGoal, WaypointIndex } from './components';
+import { PathId } from './path-id.component';
+import { ReachedGoal } from './reached-goal.tag';
+import { WaypointIndex } from './waypoint-index.component';
 import { followPath } from './follow-path.system';
 
 export const markReachedGoal = query()

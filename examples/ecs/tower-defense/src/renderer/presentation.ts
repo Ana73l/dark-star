@@ -2,17 +2,24 @@ import { NIL_ID, query, read, resource, write } from '@dark-star/ecs';
 import type { DataFromSchema, World } from '@dark-star/ecs';
 
 import { CellStatus } from '../building/build-grid';
-import { BuildPreview, BuildResult, SelectedTower } from '../building/components';
-import { MatchPhase, MatchState } from '../core/components';
+import { BuildPreview } from '../building/build-preview.component';
+import { BuildResult } from '../building/build-result.component';
+import { SelectedTower } from '../building/selected-tower.component';
+import { MatchPhase, MatchState } from '../core/match-state.component';
 import { cellCenter } from '../terrain/campaign-terrain';
 import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
-import { Position, Rotation } from '../transforms/components';
+import { Position } from '../transforms/position.component';
+import { Rotation } from '../transforms/rotation.component';
 
 import { INSTANCE_FIELDS } from './backend';
 import type { DrawBatch, GraphicsBackend } from './backend';
 import { Camera, INITIAL_ORBIT, isOverview } from './camera';
 import type { OrbitState } from './camera';
-import { ActiveCamera, Material, Mesh, MeshAsset, OrbitCamera, PerspectiveCamera } from './components';
+import { ActiveCamera } from './active-camera.tag';
+import { Material } from './material.component';
+import { Mesh, MeshAsset } from './mesh.component';
+import { OrbitCamera } from './orbit-camera.component';
+import { PerspectiveCamera } from './perspective-camera.component';
 import {
 	createBillboard, createBuildCursorMesh, createBuildGridMesh, createCampaignTerrainMesh, createDistantEnemyMesh,
 	createEnemyMesh, createPadMesh, createStressTerrainMesh, createTowerBaseMesh, createTurretMesh

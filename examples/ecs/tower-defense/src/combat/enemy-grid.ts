@@ -1,5 +1,5 @@
 import { assert, NIL_ID, resource } from '@dark-star/ecs';
-import type { EntityId, ResourcePartitions } from '@dark-star/ecs';
+import type { EntityId, ResourceChanges, ResourceLifecycle, ResourcePartitions } from '@dark-star/ecs';
 
 import { BATTLEFIELD_HEIGHT, BATTLEFIELD_WIDTH } from '../enemy-ai/path-data';
 
@@ -48,7 +48,7 @@ const offsetFromCenter = (step: number): number => {
 /**
  * A packed snapshot of enemy positions built by counting and packing disjoint ranges.
  */
-class EnemySpatialGrid {
+class EnemySpatialGrid implements ResourceLifecycle, ResourceChanges<GridBuffers> {
 	/**
 	 * Stable partition collection shared by the count and pack systems.
 	 */

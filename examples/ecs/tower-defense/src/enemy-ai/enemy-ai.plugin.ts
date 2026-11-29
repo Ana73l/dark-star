@@ -3,7 +3,11 @@ import type { WorldBuilder, WorldContext } from '@dark-star/ecs';
 import { applyGoalDamage } from './apply-goal-damage.system';
 import { followPath } from './follow-path.system';
 import { markReachedGoal } from './mark-reached-goal.system';
-import { PathId, PathProgress, ReachedGoal, WaypointIndex, WaveConfig } from './components';
+import { PathId } from './path-id.component';
+import { PathProgress } from './path-progress.component';
+import { ReachedGoal } from './reached-goal.tag';
+import { WaveConfig } from './wave-config.component';
+import { WaypointIndex } from './waypoint-index.component';
 import { spawnWave } from './spawn-wave.system';
 
 export const EnemyAiPlugin = (worldBuilder: WorldBuilder<WorldContext>): void => {

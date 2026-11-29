@@ -1,9 +1,10 @@
 import { query, read, write } from '@dark-star/ecs';
 
-import { MatchState, simulating } from '../core/components';
-import { Position } from '../transforms/components';
+import { MatchState } from '../core/match-state.component';
+import { simulating } from '../core/simulating';
+import { Position } from '../transforms/position.component';
 
-import { Movement } from './components';
+import { Movement } from './movement.component';
 import { applyVelocity } from './apply-velocity.system';
 
 export const applyMovement = query()

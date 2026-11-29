@@ -1,12 +1,14 @@
 import { Entity, EntityCommands, query, read, system, write } from '@dark-star/ecs';
 
-import { Enemy } from '../combat/components';
-import { BaseHealth, MatchPhase, MatchState, Time } from '../core/components';
+import { Enemy } from '../combat/enemy.tag';
+import { BaseHealth } from '../core/base-health.component';
+import { MatchPhase, MatchState } from '../core/match-state.component';
+import { Time } from '../core/time.component';
 import { updatePause } from '../core/update-pause.system';
-import { MeshAsset } from '../renderer/components';
+import { MeshAsset } from '../renderer/mesh.component';
 
 import { applyGoalDamage } from './apply-goal-damage.system';
-import { WaveConfig } from './components';
+import { WaveConfig } from './wave-config.component';
 import { ENEMY_HEALTH, EnemyShape } from './enemy';
 import { CAMPAIGN_LANES, ENEMY_SPEED, getPath, PATH_COUNT } from './path-data';
 import { NEXT_WAVE_DELAY, WAVES } from './waves';

@@ -1,14 +1,22 @@
-import { archetype, relationship, tag } from '@dark-star/ecs';
+import { archetype } from '@dark-star/ecs';
 import type { EntityId, World } from '@dark-star/ecs';
 
-import { Damage, FireCooldown, FireRate, Range, Target, Turret } from '../combat/components';
-import { Material, Mesh, MeshAsset } from '../renderer/components';
-import { Position, Rotation } from '../transforms/components';
+import { Damage } from '../combat/damage.component';
+import { FireCooldown } from '../combat/fire-cooldown.component';
+import { FireRate } from '../combat/fire-rate.component';
+import { Range } from '../combat/range.component';
+import { Target } from '../combat/target.component';
+import { Turret } from '../combat/turret.component';
+import { Material } from '../renderer/material.component';
+import { Mesh, MeshAsset } from '../renderer/mesh.component';
+import { Position } from '../transforms/position.component';
+import { Rotation } from '../transforms/rotation.component';
 
-import { TOWER_LEVELS, TowerLevel } from './tower-levels';
+import { ChildOf } from './child-of.relationship';
+import { TowerBase } from './tower-base.tag';
+import { TowerLevel } from './tower-level.component';
+import { TOWER_LEVELS } from './tower-levels';
 
-export const TowerBase = tag();
-export const ChildOf = relationship();
 export const TURRET_HEIGHT = 5.2;
 export const MUZZLE_LENGTH = 6.7;
 

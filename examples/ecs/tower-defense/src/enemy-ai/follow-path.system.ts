@@ -1,11 +1,17 @@
 import { query, read, write } from '@dark-star/ecs';
 
-import { MatchState, Time, simulating } from '../core/components';
+import { MatchState } from '../core/match-state.component';
+import { simulating } from '../core/simulating';
+import { Time } from '../core/time.component';
 import { applyVelocity } from '../movement/apply-velocity.system';
-import { MoveSpeed, Movement } from '../movement/components';
-import { Rotation, Velocity } from '../transforms/components';
+import { MoveSpeed } from '../movement/move-speed.component';
+import { Movement } from '../movement/movement.component';
+import { Rotation } from '../transforms/rotation.component';
+import { Velocity } from '../transforms/velocity.component';
 
-import { PathId, PathProgress, WaypointIndex } from './components';
+import { PathId } from './path-id.component';
+import { PathProgress } from './path-progress.component';
+import { WaypointIndex } from './waypoint-index.component';
 import { getPath } from './path-data';
 
 const ARRIVAL_EPSILON = 0.14;

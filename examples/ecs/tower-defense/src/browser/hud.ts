@@ -2,15 +2,21 @@ import { NIL_ID, assert, query, read } from '@dark-star/ecs';
 import type { EntityId, World } from '@dark-star/ecs';
 
 import { CellStatus } from '../building/build-grid';
-import { BuildPreview, BuildResult, Purchase, SelectedTower } from '../building/components';
-import { TOWER_COST, TOWER_LEVELS, TowerLevel } from '../building/tower-levels';
-import { BaseHealth, MatchPhase, MatchState, simulating } from '../core/components';
-import { Gold } from '../economy/components';
-import { WaveConfig } from '../enemy-ai/components';
+import { BuildPreview } from '../building/build-preview.component';
+import { BuildResult, Purchase } from '../building/build-result.component';
+import { SelectedTower } from '../building/selected-tower.component';
+import { TowerLevel } from '../building/tower-level.component';
+import { TOWER_COST, TOWER_LEVELS } from '../building/tower-levels';
+import { BaseHealth } from '../core/base-health.component';
+import { MatchPhase, MatchState } from '../core/match-state.component';
+import { simulating } from '../core/simulating';
+import { Gold } from '../economy/gold.component';
+import { WaveConfig } from '../enemy-ai/wave-config.component';
 import { SECTOR_NAMES } from '../enemy-ai/path-data';
 import { FIRST_WAVE_DELAY, NEXT_WAVE_DELAY, WAVES } from '../enemy-ai/waves';
 import { isOverview } from '../renderer/camera';
-import { ActiveCamera, OrbitCamera } from '../renderer/components';
+import { ActiveCamera } from '../renderer/active-camera.tag';
+import { OrbitCamera } from '../renderer/orbit-camera.component';
 import { CAMPAIGN_SECTOR } from '../terrain/campaign-terrain';
 
 const activeCamera = query().with(ActiveCamera, OrbitCamera).select(read(OrbitCamera));

@@ -1,12 +1,17 @@
 import { NIL_ID, World, read, system, write } from '@dark-star/ecs';
 
-import { Damage, FireRate, Range } from '../combat/components';
-import { MatchPhase, MatchState, simulating } from '../core/components';
-import { Gold } from '../economy/components';
-import { Material } from '../renderer/components';
+import { Damage } from '../combat/damage.component';
+import { FireRate } from '../combat/fire-rate.component';
+import { Range } from '../combat/range.component';
+import { MatchPhase, MatchState } from '../core/match-state.component';
+import { simulating } from '../core/simulating';
+import { Gold } from '../economy/gold.component';
+import { Material } from '../renderer/material.component';
 
-import { BuildResult, Purchase, SelectedTower } from './components';
-import { TOWER_LEVELS, TowerLevel } from './tower-levels';
+import { BuildResult, Purchase } from './build-result.component';
+import { SelectedTower } from './selected-tower.component';
+import { TowerLevel } from './tower-level.component';
+import { TOWER_LEVELS } from './tower-levels';
 import { UpgradeRequested } from './upgrade-requested.event';
 
 export const upgradeTower = system(

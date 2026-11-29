@@ -1,10 +1,11 @@
 import { Entity, query, read, system, write } from '@dark-star/ecs';
 
-import { MatchState, simulating } from '../core/components';
+import { MatchState } from '../core/match-state.component';
+import { simulating } from '../core/simulating';
 import { applyMovement } from '../movement/apply-movement.system';
-import { Position } from '../transforms/components';
+import { Position } from '../transforms/position.component';
 
-import { Enemy } from './components';
+import { Enemy } from './enemy.tag';
 import { EnemyGrid, EnemyGridPartitions } from './enemy-grid';
 
 const enemies = query()

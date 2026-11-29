@@ -1,14 +1,16 @@
 import { World, read, system, write } from '@dark-star/ecs';
 
-import { MatchPhase, MatchState } from '../core/components';
-import { Gold } from '../economy/components';
+import { MatchPhase, MatchState } from '../core/match-state.component';
+import { Gold } from '../economy/gold.component';
 import { cellCenter } from '../terrain/campaign-terrain';
 import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
-import { Position } from '../transforms/components';
+import { Position } from '../transforms/position.component';
 
 import { BuildGrid, CellStatus } from './build-grid';
 import { BuildRequested } from './build-requested.event';
-import { BuildPad, BuildPreview, BuildResult, Purchase } from './components';
+import { BuildPad } from './build-pad.tag';
+import { BuildPreview } from './build-preview.component';
+import { BuildResult, Purchase } from './build-result.component';
 import { createTower } from './tower';
 import { TOWER_COST } from './tower-levels';
 

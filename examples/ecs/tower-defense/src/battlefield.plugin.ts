@@ -1,11 +1,13 @@
 import { archetype, read, World } from '@dark-star/ecs';
 import type { WorldBuilder, WorldContext } from '@dark-star/ecs';
 
-import { BuildPad } from './building/components';
+import { BuildPad } from './building/build-pad.tag';
 import { createTower } from './building/tower';
-import { BaseHealth, MatchPhase, MatchState, Time } from './core/components';
-import { Gold } from './economy/components';
-import { WaveConfig } from './enemy-ai/components';
+import { BaseHealth } from './core/base-health.component';
+import { MatchPhase, MatchState } from './core/match-state.component';
+import { Time } from './core/time.component';
+import { Gold } from './economy/gold.component';
+import { WaveConfig } from './enemy-ai/wave-config.component';
 import { ENEMY_HEALTH, EnemyShape } from './enemy-ai/enemy';
 import { FIRST_WAVE_DELAY } from './enemy-ai/waves';
 import {
@@ -18,9 +20,10 @@ import {
 	ROAD_HALF_WIDTH,
 	SECTOR_NAMES
 } from './enemy-ai/path-data';
-import { Material, Mesh, MeshAsset } from './renderer/components';
+import { Material } from './renderer/material.component';
+import { Mesh, MeshAsset } from './renderer/mesh.component';
 import { DEFENSE_HEIGHT } from './terrain/defense-terrain';
-import { Position } from './transforms/components';
+import { Position } from './transforms/position.component';
 
 export const INITIAL_ENEMY_COUNT = 200_000;
 const FORMATION_SIZE = 16;

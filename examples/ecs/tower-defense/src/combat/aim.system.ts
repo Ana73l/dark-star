@@ -1,10 +1,16 @@
 import { Entity, NIL_ID, entityLookup, query, read, write } from '@dark-star/ecs';
 
-import { ChildOf, MUZZLE_LENGTH, TURRET_HEIGHT, TowerBase } from '../building/tower';
-import { MatchState, simulating } from '../core/components';
-import { Position, Velocity } from '../transforms/components';
+import { ChildOf } from '../building/child-of.relationship';
+import { MUZZLE_LENGTH, TURRET_HEIGHT } from '../building/tower';
+import { TowerBase } from '../building/tower-base.tag';
+import { MatchState } from '../core/match-state.component';
+import { simulating } from '../core/simulating';
+import { Position } from '../transforms/position.component';
+import { Velocity } from '../transforms/velocity.component';
 
-import { Range, Target, Turret } from './components';
+import { Range } from './range.component';
+import { Target } from './target.component';
+import { Turret } from './turret.component';
 import { EnemyGrid } from './enemy-grid';
 import { rebuildEnemyGrid } from './rebuild-enemy-grid.system';
 

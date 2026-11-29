@@ -2,10 +2,12 @@ import { EntityCommands, query, read, write } from '@dark-star/ecs';
 import { Entity } from '@dark-star/ecs';
 
 import { applyDamage } from '../combat/apply-damage.system';
-import { Health } from '../combat/components';
-import { BaseHealth, MatchState, simulating } from '../core/components';
+import { Health } from '../combat/health.component';
+import { BaseHealth } from '../core/base-health.component';
+import { MatchState } from '../core/match-state.component';
+import { simulating } from '../core/simulating';
 
-import { ReachedGoal } from './components';
+import { ReachedGoal } from './reached-goal.tag';
 import { markReachedGoal } from './mark-reached-goal.system';
 
 export const applyGoalDamage = query()

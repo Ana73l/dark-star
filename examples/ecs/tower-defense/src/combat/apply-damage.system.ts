@@ -1,10 +1,10 @@
 import { EntityCommands, entityLookup, read, system, write } from '@dark-star/ecs';
 
-import { Reward } from '../economy/components';
+import { Reward } from '../economy/reward.component';
 import { ProjectileHit } from '../projectiles/projectile-hit.event';
 import { projectileHit } from '../projectiles/projectile-hit.system';
 
-import { Health } from './components';
+import { Health } from './health.component';
 import { EnemyKilled } from './enemy-killed.event';
 
 const targets = entityLookup(write(Health), read(Reward));

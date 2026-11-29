@@ -2,7 +2,15 @@ import type { WorldBuilder, WorldContext } from '@dark-star/ecs';
 
 import { aimTurrets, positionTurrets } from './aim.system';
 import { applyDamage } from './apply-damage.system';
-import { Armor, Damage, Enemy, FireCooldown, FireRate, Health, Range, Target, Turret } from './components';
+import { Armor } from './armor.component';
+import { Damage } from './damage.component';
+import { Enemy } from './enemy.tag';
+import { FireCooldown } from './fire-cooldown.component';
+import { FireRate } from './fire-rate.component';
+import { Health } from './health.component';
+import { Range } from './range.component';
+import { Target } from './target.component';
+import { Turret } from './turret.component';
 import { EnemyKilled } from './enemy-killed.event';
 import { EnemyGrid } from './enemy-grid';
 import { fire, rotateTurrets } from './fire.system';

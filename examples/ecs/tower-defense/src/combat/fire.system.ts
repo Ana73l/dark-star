@@ -1,14 +1,24 @@
 import { EntityCommands, NIL_ID, archetype, query, read, write } from '@dark-star/ecs';
 
 import { MUZZLE_LENGTH } from '../building/tower';
-import { MatchState, Time, simulating } from '../core/components';
-import { Movement } from '../movement/components';
-import { Lifetime, Projectile } from '../projectiles/components';
-import { Material, Mesh, MeshAsset } from '../renderer/components';
-import { Position, Rotation, Velocity } from '../transforms/components';
+import { MatchState } from '../core/match-state.component';
+import { simulating } from '../core/simulating';
+import { Time } from '../core/time.component';
+import { Movement } from '../movement/movement.component';
+import { Lifetime } from '../projectiles/lifetime.component';
+import { Projectile } from '../projectiles/projectile.tag';
+import { Material } from '../renderer/material.component';
+import { Mesh, MeshAsset } from '../renderer/mesh.component';
+import { Position } from '../transforms/position.component';
+import { Rotation } from '../transforms/rotation.component';
+import { Velocity } from '../transforms/velocity.component';
 
 import { aimTurrets, PROJECTILE_SPEED } from './aim.system';
-import { Damage, FireCooldown, FireRate, Target, Turret } from './components';
+import { Damage } from './damage.component';
+import { FireCooldown } from './fire-cooldown.component';
+import { FireRate } from './fire-rate.component';
+import { Target } from './target.component';
+import { Turret } from './turret.component';
 
 const ProjectileShape = archetype(Projectile, Position, Velocity, Movement, Damage, Lifetime, Mesh, Material);
 const angleDifference = (desired: number, current: number): number =>

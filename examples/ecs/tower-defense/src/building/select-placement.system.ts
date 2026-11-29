@@ -1,18 +1,24 @@
 import { Entity, NIL_ID, query, read, write } from '@dark-star/ecs';
 import type { EntityId } from '@dark-star/ecs';
 
-import { MatchPhase, MatchState, simulating } from '../core/components';
+import { MatchPhase, MatchState } from '../core/match-state.component';
+import { simulating } from '../core/simulating';
 import { CameraAction, CameraInput } from '../renderer/camera-input.event';
 import { Camera, isOverview } from '../renderer/camera';
-import { ActiveCamera, OrbitCamera, PerspectiveCamera } from '../renderer/components';
+import { ActiveCamera } from '../renderer/active-camera.tag';
+import { OrbitCamera } from '../renderer/orbit-camera.component';
+import { PerspectiveCamera } from '../renderer/perspective-camera.component';
 import { BUILD_CELL_SIZE } from '../terrain/campaign-terrain';
 import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
-import { Position } from '../transforms/components';
+import { Position } from '../transforms/position.component';
 
 import { BuildGrid, CellStatus } from './build-grid';
 import { BuildModeRequested } from './build-mode-requested.event';
 import { BuildRequested } from './build-requested.event';
-import { BuildPad, BuildPreview, BuildResult, Purchase, SelectedTower } from './components';
+import { BuildPad } from './build-pad.tag';
+import { BuildPreview } from './build-preview.component';
+import { BuildResult, Purchase } from './build-result.component';
+import { SelectedTower } from './selected-tower.component';
 import { TURRET_HEIGHT } from './tower';
 
 const pads = query().with(BuildPad, Position).select(Entity, read(Position));
