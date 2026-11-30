@@ -52,7 +52,7 @@ export default defineConfig({
 		prepareGuides(),
 		starlight({
 			title: '@dark-star',
-			favicon: '/favicon.png',
+			favicon: '/favicon.svg',
 			description: 'Documentation for the @dark-star ECS and its TypeScript packages.',
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/Ana73l/dark-star' }],
 			customCss: ['./src/styles/theme.css'],
