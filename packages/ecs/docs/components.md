@@ -1,10 +1,12 @@
 # Components
 
-Components define the data and capabilities an entity can have. An entity can have a `Position` and a `Velocity`, or a `Position` by itself. Queries can require either combination. Reuse the same component definition anywhere it is queried, spawned, or attached.
+A **component** describes a piece of state that can be attached to an [entity](entities.md). Components hold the information that [systems](systems.md) work on, such as position, velocity, or health. Each entity with a data component has its own values for the fields in that component's schema.
+
+For example, a projectile and a platform can each carry `Position` and `Velocity`, so the same movement system can update both. Define each component once and reuse that definition when registering it, attaching it, or selecting it in a query.
 
 ## Structure-of-arrays components
 
-`component(schema)` creates a structure-of-arrays (SoA) component by default. Each field has its own typed array. Use SoA when a system sweeps the same fields across many entities. This system lowers the vertical velocity of every matching entity and touches only the `y` column.
+The default **structure of arrays** (SoA) layout stores each field in its own contiguous typed array. Within a batch, `velocity.x[row]` and `velocity.y[row]` belong to the same entity. A gravity system that only changes vertical speed can walk the `y` array on its own.
 
 ```js
 import { component, f32, query, write } from '@dark-star/ecs';
@@ -22,11 +24,11 @@ const applyGravity = query()
 	});
 ```
 
-Numeric field types specify the stored width. `f32` stores a 32-bit float, `u32` stores an unsigned 32-bit integer, and `u64` stores a `bigint`. Iterate up to the batch's live count. The allocated column can have room for additional rows.
+Choose field types for the values the component needs. `f32` stores a 32-bit float, `u32` stores an unsigned 32-bit integer, and `u64` stores an unsigned 64-bit integer exposed as a `bigint`. Loop up to the returned row count because the arrays can have room for future entities.
 
 ## Array-of-structs components
 
-Call `.asAoS()` to keep an entity's fields together in one record. This example updates a small set of cooldowns. It reads the duration and elapsed time together through a view of each row.
+An **array of structs** (AoS) stores all of a component's fields together in one record per entity. Call `.asAoS()` to choose this layout. A cooldown system can then read the duration and elapsed time together through a row view.
 
 ```js
 import { component, f32, query, write } from '@dark-star/ecs';
@@ -43,11 +45,11 @@ const advanceCooldowns = query()
 	});
 ```
 
-`each()` works with both layouts. Use it for very small workloads. For large numeric loops, prefer SoA and [raw iteration](queries.md#iterate-batches) over the typed arrays. See [Binary schemas](../../schema/docs/Docs.md) for both layouts and the field types.
+`each()` offers the same field access for both layouts and works well for very small workloads. For large numeric loops, prefer SoA and [raw iteration](queries.md#iterate-batches), which accesses the field arrays directly. See [Binary schemas](../../schema/docs/Docs.md) for both layouts and the field types.
 
 ## Tags
 
-Use `tag()` for membership without a data payload. Include tags in filters. Select data from the components a system needs to access.
+A **tag** is a component that carries no field values. Its presence lets a query include or exclude an entity. Use `tag()` to define `Frozen`, for example, then exclude it from a query for active enemies.
 
 ```js
 import { Entity, query, tag } from '@dark-star/ecs';
@@ -61,11 +63,11 @@ const activeEnemies = query()
 	.select(Entity);
 ```
 
-A freezing effect can attach `Frozen` to temporarily exclude an enemy from this selector. A thawing effect can detach it. Both are [structural commands](commands.md). A tag contributes no initializer argument when spawning.
+Attach `Frozen` to exclude an enemy, then detach it when the enemy thaws. Both operations are [structural commands](commands.md) because they change which components the enemy has. Tags add no argument to a spawn initializer.
 
 ## Singletons
 
-Use `singleton(schema)` for one typed value per world. A maximum speed, game clock, or match score can be shared by many systems. Declare its access as a system parameter.
+A **singleton** is a component with one value per world. Systems access it as a parameter, so a vehicle system can read one `SpeedLimit` while its query selects the individual speeds of many vehicles. Declare the shared fields with `singleton(schema)`.
 
 ```js
 import { component, f32, query, read, singleton, write } from '@dark-star/ecs';
@@ -83,10 +85,10 @@ const limitSpeed = query()
 	});
 ```
 
-Set the starting value through the [world builder](world.md#configure-the-builder). Use `write(SpeedLimit)` in the system that updates it. The scheduler orders that writer separately from readers. A [resource](resources.md) suits instances with methods or dynamically sized data.
+Set the starting value through the [world builder](world.md#configure-the-builder). A system that changes the speed limit declares `write(SpeedLimit)` so the scheduler keeps it separate from readers. Use a [resource](resources.md) for instances with methods or dynamically sized data.
 
 ## Read and write component data
 
-Select `read(Component)` for data a system inspects and `write(Component)` for data it changes. Both make the access visible to scheduling. Keep live views inside the callback and copy any field values that need to outlive it.
+A movement system can read velocity while it writes position. Express that distinction in the selection with `read(Component)` and `write(Component)` so the scheduler can coordinate systems that touch the same data. Keep live views inside the callback and copy the field values needed later.
 
-See [`component()`](https://ana73l.github.io/dark-star/api/dark-star/ecs/functions/component/), [`tag()`](https://ana73l.github.io/dark-star/api/dark-star/ecs/functions/tag/), and [`singleton()`](https://ana73l.github.io/dark-star/api/dark-star/ecs/functions/singleton/) in the API Reference.
+See [`component()`](https://ana73l.github.io/dark-star/api/dark-star/entities/functions/component/), [`tag()`](https://ana73l.github.io/dark-star/api/dark-star/entities/functions/tag/), and [`singleton()`](https://ana73l.github.io/dark-star/api/dark-star/entities/functions/singleton/) in the API Reference.

@@ -8,11 +8,10 @@
  *
  * @example
  * ```ts
- * import { createId, getIndex, getGeneration } from '@dark-star/entities';
+ * import { Registry } from '@dark-star/entities';
  *
- * const id = createId(42, 7);
- * getIndex(id); // 42
- * getGeneration(id); // 7
+ * const registry = new Registry();
+ * const id = registry.createEntity();
  * ```
  */
 export type Id = bigint;
@@ -119,6 +118,8 @@ const TARGET_MASK = ID_MASK;
 export const NIL_ID: 0n = 0n as const;
 
 /**
+ * @internal
+ *
  * Creates an identifier from an index and generation.
  *
  * @remarks

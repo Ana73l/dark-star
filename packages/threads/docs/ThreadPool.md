@@ -1,6 +1,6 @@
 # Worker pools
 
-A pool runs independent calls on workers that load the same module. Submit several calls together so idle workers can take jobs immediately.
+Several terrain tiles can be generated independently when they all have the right settings. A worker pool loads the same module on several workers and hands queued requests to available workers, so one tile can start while another is still being built.
 
 ## Distribute terrain tiles across a pool
 
@@ -55,7 +55,7 @@ console.log(tiles.length); // 8
 
 ## Schedule jobs and inspect the queue
 
-The `ThreadPool` constructor takes the same arguments. Each worker handles one call at a time. Queued calls start in submission order and can finish in a different order.
+Tile generation times can vary, so the pool assigns calls from its queue as workers become free. Each worker runs one call at a time. Calls start in submission order and can finish in a different order. The `ThreadPool` constructor takes the same arguments as `createThreadPool()`.
 
 | Pool option   | Default | Description                                         |
 | ------------- | ------- | --------------------------------------------------- |
@@ -72,8 +72,10 @@ The `ThreadPool` constructor takes the same arguments. Each worker handles one c
 
 ## Broadcast with `all()`
 
+Changing the terrain scale requires updating every worker, because each worker keeps its own settings. Use `all()` to apply the change before queued tiles start.
+
 - **Scheduling.** `all()` waits for the pool to become idle, then calls the method on every worker. Queued calls resume once the broadcast settles.
 - **Arguments.** Pass one array for all workers or a function that receives each zero-based worker index. Optional transfer lists use the same indices.
 - **Results.** The promise resolves with results in worker order. If one call fails, `all()` rejects after the other calls settle.
 
-Each worker has its own settings. A normal `.api` call changes only the worker that receives it. In the terrain example, await `all()` so every worker uses the new elevation scale before any tile starts. See [Errors and cleanup](Errors.md) for worker failures and shutdown.
+A normal `.api` call changes only the worker that receives it. See [Errors and cleanup](Errors.md) for worker failures and shutdown.

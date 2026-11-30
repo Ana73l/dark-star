@@ -1,10 +1,12 @@
 # Systems
 
-A system is a function that does one job, such as moving enemies or updating the score. Its parameters tell the ECS what the function reads and writes. The scheduler uses that information to decide which systems can run together.
+A **system** is a function that implements part of the application's behavior. The [world](world.md) runs its registered systems on each tick according to their scheduling rules. A system can use a [query](queries.md) to work on matching entities or receive inputs such as resources and event streams through parameters.
+
+Systems declare what they read and write so the scheduler can identify work that can run together. For example, a movement system updates positions, and an impact system can run after it to check the new positions for collisions.
 
 ## System parameters
 
-A system parameter tells the ECS what to supply to the callback. For example, `read(PointsAwarded)` asks for the current world's event stream. `write(Score)` asks for its writable score. The callback receives the resolved values in the order they appear in the list.
+A **system parameter** tells the ECS which value to supply to a callback and how the system will use it. The scheduler can use that declaration to account for access and thread requirements. A scoreboard system can declare read access to `PointsAwarded` and write access to `Score`, then receive the stream and singleton in that order.
 
 ```js
 import { event, read, singleton, system, u32, write } from '@dark-star/ecs';
@@ -19,9 +21,11 @@ const applyPoints = system([read(PointsAwarded), write(Score)], (awards, score) 
 });
 ```
 
-This example applies a small number of score awards. The parameter list also lets the scheduler see that this system reads events and writes the score. In a system created from a query selector, the query result comes first, followed by the listed parameters. Use the same parameter list shape in [`onStartup()` and `world.execute()`](world.md#seed-a-world-and-run-one-off-work).
+In a query system, the query result comes first, followed by the listed parameters. The same parameter lists work with [`onStartup()` and `world.execute()`](world.md#seed-a-world-and-run-one-off-work).
 
 ### What can be a parameter
+
+Choose a parameter based on how the system finds its input. A healing system can query groups of entities, look up one target by ID, or read a rule shared by the whole world.
 
 | Declaration | What the callback gets |
 | --- | --- |
@@ -36,6 +40,8 @@ For data stored on each entity, pass a selector or an entity lookup. For a value
 
 ### Built-in parameters
 
+Some systems need to act on the world itself, such as queuing a spawn or calling a dedicated worker. The built-in parameters give the scheduler enough information to place that work on the right thread.
+
 | Parameter | Use |
 | --- | --- |
 | `EntityCommands` | Queue spawns, attachments, removals, and destruction. Available on main and in ECS workers. See [Commands](commands.md). |
@@ -46,7 +52,7 @@ A system must run on main if any of its parameters requires it. For example, wra
 
 ### Custom parameters
 
-Implement [`MainParameter<T>`](https://ana73l.github.io/dark-star/api/dark-star/ecs/interfaces/mainparameter/) for values available only on main. Implement [`SharedParameter<T>`](https://ana73l.github.io/dark-star/api/dark-star/ecs/interfaces/sharedparameter/) for values that can be supplied on an ECS worker as well.
+A browser presentation system may need the viewport even though it is outside ECS storage. Implement [`MainParameter<T>`](https://ana73l.github.io/dark-star/api/dark-star/ecs/interfaces/mainparameter/) for a value available only on the main thread. Implement [`SharedParameter<T>`](https://ana73l.github.io/dark-star/api/dark-star/ecs/interfaces/sharedparameter/) when the value can be resolved on a worker as well.
 
 | Member | What it does |
 | --- | --- |
@@ -105,7 +111,7 @@ Here the system only reads browser dimensions. The parameter supplies the window
 
 ## Single-threaded systems
 
-Use `system(parameters, callback)` for work that uses singletons, events, or resources. The callback receives the arguments in the same order as the parameter list. This clock advances once per tick while its system is enabled and unpaused.
+A simulation clock needs one counter update per tick. Use `system(parameters, callback)` to declare that work as one job, with a writable singleton to hold the count.
 
 ```js
 import { singleton, system, u32, write } from '@dark-star/ecs';
@@ -120,7 +126,7 @@ An ordinary system runs as one job. With workers enabled, the job can run on mai
 
 ## Query systems
 
-Use `selector.system()` to do work on matching entities. The callback receives the query results first. Any additional parameters come next. This system reads one shared cooling setting and applies it to the matching equipment.
+A cooling system can use one cooling rate to update every piece of equipment with `Heat`. Use `selector.system()` so the callback receives the matching data first, followed by parameters such as the shared cooling rate.
 
 ```js
 import { component, f32, query, read, singleton, write } from '@dark-star/ecs';
@@ -144,13 +150,13 @@ Call `selector.system(callback)` when the selector is the only input. Pass a sel
 
 ### Prefer raw iteration for large workloads
 
-Use a `for...of` loop over batches, as above. This is called **raw iteration**. For SoA components, the inner loop reads and writes the typed arrays directly. `.each()` calls a function for every entity and accesses fields through row views. Use it only for very small workloads, such as inspecting a few selected entities.
+Cooling a large population of entities is a tight numeric loop. Prefer **raw iteration** because `for...of` yields batches and the inner loop can read and write SoA typed arrays directly. Reserve `.each()` for very small workloads, such as inspecting a few selected entities, because it invokes a callback and accesses a row view for each entity.
 
 In a single-threaded Node.js movement benchmark with one million entities, the median tick took 2.5 ms with raw iteration and 49.5 ms with `.each()`. See [Queries](queries.md#iterate-batches) for the batch layout.
 
 ## Main-thread-only systems
 
-Some work must run on main. For example, a browser worker cannot update the page's score label. Call `forceOnMainThread()` on the system to keep that work on the thread that owns the page.
+A system that updates the browser's score label needs the thread that owns the page. Chain `forceOnMainThread()` on the system so the scheduler keeps it there even when all its parameters are available to workers.
 
 ```js
 import { read, singleton, system, u32 } from '@dark-star/ecs';
@@ -172,7 +178,7 @@ A system that asks for a main-thread parameter, such as a local renderer [resour
 
 ## Parallel query systems
 
-Use `.parallel()` when groups of entities can be updated independently. The ECS splits the query results into jobs. In this example, each job moves only the entities it receives.
+Moving one entity only requires its own position and velocity. Chain `.parallel()` to let the ECS turn the query results into several jobs, each with its own group of entities to update.
 
 ```js
 import { component, f32, query, read, write } from '@dark-star/ecs';
@@ -195,6 +201,8 @@ const move = query()
 
 ### When the ECS keeps the work together
 
+Splitting a query works when each job can complete its updates without changing data another job needs. An input that breaks this isolation can keep the whole system in one job.
+
 - **Shared settings.** Every job can read the same value, such as a speed limit. If the system writes to a singleton, such as a shared score, the ECS runs the whole system as one job.
 - **Extra queries and lookups.** A writable extra query or entity lookup can reach entities assigned to other jobs. The ECS keeps that system in one job. An extra read can also prevent splitting if another job could write the data it reads.
 
@@ -206,7 +214,7 @@ To process several independent parent entities, split the parents across jobs. G
 
 ## Parallel resource systems
 
-Use a [resource partition](resources.md#resource-partitions) when the work can be divided into independent regions. This system fades old threats in a navigation map. Each invocation updates the cell values in one sector of the shared map.
+Old threats can fade independently in different sectors of a navigation map. A [resource partition](resources.md#resource-partitions) supplies one sector per invocation so a parallel system can update those cells alongside other sectors.
 
 ```js
 import { system, write } from '@dark-star/ecs';
@@ -223,7 +231,7 @@ const fadeThreat = system(
 	.parallel();
 ```
 
-Use one partitioned resource per system. Each job updates its own region. Jobs can share read-only settings.
+Use one partitioned resource per system so each job has a single region to update. The jobs can still read the same settings.
 
 ## Ordering
 
@@ -265,7 +273,7 @@ The ECS already keeps conflicting reads and writes apart. Ordering chooses which
 
 ## Tick rate
 
-Use `rate(n)` to run on every nth eligible tick. For example, publish performance counters every 60 ticks.
+Performance counters rarely need publishing on every simulation step. Use `rate(60)` to report them every 60 eligible ticks, independent of how much simulation time each tick represents.
 
 ```js
 import { read, singleton, system, u32 } from '@dark-star/ecs';
@@ -282,7 +290,7 @@ const logStats = system(
 
 ## Elapsed-time intervals
 
-Use `interval(seconds)` to run a system after a set amount of simulation time. Each tick adds the time passed to `world.tick(deltaTime)`. This system restores one energy point every half-second of simulation time.
+Energy regeneration can run every half-second of simulation time even when individual ticks represent different durations. Set `interval(0.5)` and pass elapsed seconds to `world.tick(deltaTime)` so the scheduler can accumulate that time.
 
 ```js
 import { f32, singleton, system, write } from '@dark-star/ecs';
@@ -301,7 +309,7 @@ Choose either elapsed time or tick rate for a system. The executor runs a due sy
 
 ## Asynchronous systems
 
-Use an `async` callback when later work must wait for it to finish. This browser example fetches match status every five simulation seconds.
+A system can refresh browser match status from an HTTP endpoint. Use an `async` callback when the scheduler needs to wait for an operation to finish before allowing dependent work to continue.
 
 ```js
 import { singleton, system, u32, write } from '@dark-star/ecs';

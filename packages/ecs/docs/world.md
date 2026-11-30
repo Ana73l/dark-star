@@ -1,10 +1,12 @@
 # World
 
-A world holds the entities, systems, and shared data for one simulation. Call `createWorld()` to start setting it up. Call `.build()` when the setup is complete. A **tick** advances the simulation by one step.
+A **world** is an independent instance of the ECS. It stores entities and their components, owns shared data such as resources and event streams, and runs registered systems. An application can keep a live match in one world and an editor preview in another, then advance each on its own schedule.
+
+`createWorld()` returns a builder for configuring the world. Call `.build()` to create it, then call `world.tick()` for each simulation step.
 
 ## Configure the builder
 
-Register the components, systems, resources, and events that the world uses. Supply a singleton's initial value in `registerComponent()`. Use `addPlugin()` to add a [plugin](plugins.md) that groups registrations and startup callbacks for a feature.
+Before a match begins, the builder needs the component definitions, gameplay systems, and shared services the match will use. Register a singleton with its initial value and use a [plugin](plugins.md) when a feature brings several registrations and startup callbacks.
 
 | Builder method | Use |
 | --- | --- |
@@ -18,7 +20,7 @@ Register the components, systems, resources, and events that the world uses. Sup
 
 ## Seed a world and run one-off work
 
-The clock system advances a singleton once per tick. The map plugin registers positions and places the first entity during startup. Application code places a second entity through `world.execute()` and reads back the clock and positions.
+A map can start with one entity and accept placement requests once the simulation is running. The plugin registers positions and spawns the first entity during startup. Application code places a second entity through `world.execute()` and reads positions and the clock through declared parameters.
 
 <!-- language-tabs -->
 
@@ -119,26 +121,28 @@ await world.execute([read(Clock), positions], (clock, rows) => {
 
 ## Ticks and application actions
 
-- **Advance.** Await `world.tick(deltaTime)` to run the next step. Pass elapsed time in seconds. If a tick is already running, another call waits for that same tick. The first call supplies its elapsed time.
+The frame loop advances the simulation, while input handlers may need to request a single change between ticks. The world serializes both kinds of work so a callback can resolve its parameters and finish before another operation uses the same state.
+
+- **Advance.** Await `world.tick(deltaTime)` to run the next step, with elapsed time in seconds. If a tick is already running, another call waits for that tick and uses the elapsed time passed by the first call.
 - **Execute.** Use `world.execute(dependencies, callback)` for one-off work, such as placing a tower after a click. The callback runs on main when the world is idle. Its promise finishes after the ECS applies queued changes and shares them with workers. If the callback throws, the promise rejects. Changes it already made still take effect.
 
-A tick failure rejects that tick and prevents further ticks and command commits on the failed world.
+Await `world.execute()` from application code outside a running system or another world callback, because the queued operation waits for current work to finish. A failed tick rejects its promise and prevents future ticks and command commits on the failed world.
 
 ## Startup callbacks
 
-Use `onStartup(parameters, callback)` for work that runs once when main builds a world. Use it to seed an arena, load initial application state into a resource, or spawn the first wave of enemies. Startup runs after configured singleton values and resources are ready.
+An arena can spawn its first wave before any gameplay systems run. Register that work with `onStartup(parameters, callback)`, which runs once on the main thread during `.build()` after singletons and resources are available.
 
 Startup callbacks run in registration order. The ECS applies each callback's queued commands before starting the next callback. Use two callbacks to create a parent and its children.
 
 1. Spawn the parent in the first callback.
 2. Pass a selector for the parent to the second callback and read its live ID.
-3. Spawn the children with links to the parent. See [Relationships](relationships.md#attach-and-remove-a-link).
+3. Spawn the children and attach links to the parent using its live ID. See [Relationships](relationships.md#attach-and-remove-a-link).
 
 Workers receive the resulting world state when they start.
 
 ## System controls
 
-Use `world.systems` with a registered system to temporarily stop or resume its work. This continues the clock example above.
+An editor can pause the simulation clock while leaving input and presentation systems active. Use `world.systems` to pause or resume an individual registered system.
 
 ```js
 world.systems.pause(advanceClock);
@@ -146,11 +150,11 @@ await world.tick(1 / 60); // The clock system does not run.
 world.systems.resume(advanceClock);
 ```
 
-Use `disable()` and `enable()` when deactivating and reactivating a system for a game mode. Disabling resets the system's cadence counters. Pausing retains them.
+Use `disable()` and `enable()` when a game mode should deactivate a system and restart its timing when it returns. Disabling resets the timing counters, while pausing saves their progress for when the system resumes.
 
 ## Build a world with workers
 
-The bootstrap defines a position component, registers a parallel movement system, and spawns 16,384 entities. The startup callback runs once on main. When the world ticks, the executor distributes batches from the movement query across the available threads.
+Every worker needs the same component and system definitions to process its share of a tick. Put those registrations in a shared setup module, called the **bootstrap**, and export the builder. In this setup, the main thread spawns 16,384 entities once, and the scheduler can split the movement query's batches across the available threads.
 
 `useThreads(4, import.meta.url)` requests four workers alongside main. Use `useThreads(1)` to run on the calling thread. The modules below use the same code in both languages. Use `.mjs` for JavaScript or compile `.mts` sources to the shown `.mjs` files for TypeScript.
 
@@ -187,7 +191,7 @@ export default createWorld()
 	});
 ```
 
-Build and tick the world from the application's entry point. The inspection counts positions greater than zero. The entity that started at zero should now count alongside the other entities.
+The application's entry point builds the world and advances it by one tick. After movement, even the entity that started at zero has a positive position, so the inspection counts all 16,384 entities.
 
 **`main.mjs`**
 
@@ -213,5 +217,9 @@ console.log(moved); // 16384
 ```
 
 See [Multithreading](threading.md) for how the scheduler distributes work and the browser shared-memory requirements.
+
+## Cleanup
+
+Closing a match or editor preview can leave a tick or an application callback in progress. Await `world.dispose()` so accepted work finishes before the world releases its resources, storage, and workers. Use `world.onDispose(parameters, callback)` for application cleanup that needs access to those services during shutdown. It returns a function that removes the callback before shutdown reaches it.
 
 See [`WorldBuilder`](https://ana73l.github.io/dark-star/api/dark-star/ecs/classes/worldbuilder/) and [`World`](https://ana73l.github.io/dark-star/api/dark-star/ecs/interfaces/world/) in the API Reference.

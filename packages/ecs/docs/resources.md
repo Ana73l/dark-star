@@ -1,12 +1,12 @@
 # Resources
 
-A resource is an application object that the world creates and passes to systems. Use resources for services such as a renderer or for data structures such as a spatial index. Use a [singleton](components.md#singletons) for a fixed set of fields such as the match score or a grid's cell size.
+A **resource** is an application object managed by the [world](world.md) and passed to systems as a parameter. Resources give systems access to services and data structures that belong to the simulation as a whole, such as a renderer, an audio context, or a spatial index.
 
-Register each resource with the [world builder](world.md#configure-the-builder). Systems declare which resources they use in their parameter lists.
+For example, a collision system can use a spatial grid resource whose storage grows as bodies enter the world. A [singleton](components.md#singletons) can hold fixed fields such as the grid's cell size.
 
 ## Use a browser service on the main thread
 
-A minimap needs a canvas context that several systems can use for drawing. This resource opens the context once. The drawing system clears the canvas and plots the positions it receives from a query. Add a `<canvas id="minimap">` to the application page and store positions in minimap coordinates for this example.
+A minimap needs a canvas context that drawing systems can reuse. The resource factory opens the context once, and the drawing system reads positions from a query and plots them on that canvas. Provide a `<canvas id="minimap">` and positions in minimap coordinates for this example.
 
 ```js
 import { assert, component, f32, query, read, resource, write } from '@dark-star/ecs';
@@ -39,7 +39,7 @@ Resources are main-thread-only by default. The scheduler keeps `drawMinimap` on 
 
 ## Create a resource from dependencies
 
-A tower defense game can keep an index of occupied cells to answer placement checks quickly. The cell size fits in a singleton. The occupied cells grow and shrink with the number of towers, so they live in a resource. Pass the singleton in the factory's dependency list.
+A tower defense game needs to check whether a cell is occupied before placing a tower. Store the cell size in a singleton and pass it as a dependency to the grid factory, which owns the set of occupied cells as towers come and go.
 
 <!-- language-tabs -->
 
@@ -93,13 +93,13 @@ const BuildGrid = resource([read(BuildRules)], ({ cellSize }) => {
 
 <!-- /language-tabs -->
 
-Register `BuildRules` with a positive `cellSize`, such as `4`. The world sets singleton values first, then creates resources in dependency order. Dependencies arrive as positional arguments in the order listed. A factory can also list another resource, such as a pathfinder that needs a level map.
+Register `BuildRules` with a positive `cellSize`, such as `4`. The world initializes singletons before creating resources, and it passes the dependencies to each factory as positional arguments in declaration order. A factory can also depend on another resource, such as a pathfinder that needs a level map.
 
 Once all main-thread resources exist, the world calls their optional `init()` hooks in dependency order. If the map prepares its data in `init()`, the pathfinder can keep a reference to the map during creation and read the prepared data in its own `init()`.
 
 ## Declare read and write access
 
-In the same module, rebuild the grid from tower positions. A separate system reads the grid to mark the player's placement preview as blocked. The grid stays up to date even when the last tower is removed because the rebuild system clears it before reading the query.
+The placement preview needs the grid rebuilt before it can tell the player whether a cell is blocked. Give the rebuild system write access and the preview system read access. The rebuild clears the grid before adding current towers, so removing the last tower leaves an empty grid.
 
 ```js
 import { component, query, system, u8, write } from '@dark-star/ecs';
@@ -132,7 +132,7 @@ const checkBuildPreview = query()
 
 Several systems can read the same resource at once. A writer runs separately from other users of that resource. Use `.after()` when a reader needs the writer's result on the same tick. A bare resource parameter declares write access.
 
-`read()` declares access to the scheduler. Call methods that leave the resource unchanged from readers. If a system accesses a resource's live dependencies through that instance, declare those accesses in the system's parameter list too. If separate resource descriptors access the same storage, use the `conflictsWith(other, access)` option to describe the overlap.
+`read()` tells the scheduler that the callback will leave the resource unchanged. Use methods that honor that declaration. If a system also accesses live dependencies through the resource instance, declare those accesses in the parameter list. Use `conflictsWith(other, access)` when separate resource definitions access the same storage.
 
 ## Give workers their own instances
 
@@ -170,13 +170,13 @@ const steerCrowd = query()
 	.parallel();
 ```
 
-`mainThreadOnly: false` makes the factory run in each world. Every dependency must also be available to workers. Each thread holds its own table here. This works well for small data that stays the same.
+With `mainThreadOnly: false`, the factory runs in each world, so its dependencies must also be available to workers. Each thread builds its own table, which works well for a small set of values that stays the same.
 
 ## Publish shared state
 
-A navigation system can use a threat map to steer agents away from dangerous areas. Systems can record a threat in a map cell, and a later system can fade old threats over time. Put the map in shared memory so every thread sees the same cell values.
+A threat map can steer agents away from danger while another system fades old threats. Put the cells in shared memory so each thread can use a view of the same bytes. When the map first allocates or later replaces that buffer, publish its reference so workers know which memory to use.
 
-Implement `drainChanges()` and `applyChanges(delta)` as a pair. Here the delta is the initial buffer. The main instance allocates it in `init()`. Worker instances receive it and build their own typed-array views before the world creates resources that depend on the map.
+Implement `drainChanges()` and `applyChanges(delta)` as a pair for resources that publish changes. The map's first delta is the buffer allocated by the main instance in `init()`. Worker instances receive it and create their own typed-array views before worker resources that depend on the map are created.
 
 | Hook | Purpose |
 | --- | --- |
@@ -186,7 +186,7 @@ Implement `drainChanges()` and `applyChanges(delta)` as a pair. Here the delta i
 
 ## Resource partitions
 
-Split the map into sectors so each call of the [parallel system](systems.md#parallel-resource-systems) can update a different region. Every sector view covers a distinct range of cells in the same buffer.
+Threats in different sectors can fade independently. Split the map into views over disjoint cell ranges, so each invocation of the [parallel system](systems.md#parallel-resource-systems) can update its sector safely.
 
 <!-- language-tabs -->
 
@@ -281,6 +281,6 @@ An array works for a fixed set of regions. For a changing set, reuse a `Resource
 
 ## Cleanup
 
-Provide a synchronous `dispose()` hook through `ResourceLifecycle` when an instance owns something that needs to be released, such as a renderer or an input listener. Each world disposes its instances after the resources that depend on them.
+A renderer or input service may hold objects that the world cannot release on its own. Provide a synchronous `dispose()` hook through `ResourceLifecycle` to release them when the world shuts down. The world disposes dependents first so their dependencies remain usable during cleanup.
 
 See [`resource()`](https://ana73l.github.io/dark-star/api/dark-star/ecs/functions/resource/) and [`ResourceDescriptor`](https://ana73l.github.io/dark-star/api/dark-star/ecs/classes/resourcedescriptor/) in the API Reference.

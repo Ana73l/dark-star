@@ -10,7 +10,7 @@ const base = '/dark-star';
 
 const guide = [
 	{ label: 'Overview', slug: 'guides' },
-	{ label: 'Quickstart', slug: 'guides/ecs' },
+	{ label: 'Getting started', slug: 'guides/ecs' },
 	{
 		label: 'Core concepts',
 		items: [
@@ -44,7 +44,7 @@ export default defineConfig({
 	base,
 	trailingSlash: 'always',
 	redirects: {
-		'/guides/ecs/overview/': `${base}/guides/#core-concepts`,
+		'/guides/ecs/overview/': `${base}/guides/`,
 		'/guides/entities/topics/': `${base}/guides/entities/`,
 	},
 	markdown: { remarkPlugins: [remarkGfm, [linkPackageDocs, { site, base }]] },
@@ -76,7 +76,16 @@ export default defineConfig({
 						entryPointStrategy: 'packages',
 						entryFileName: 'index.md',
 						disableSources: true,
-						packageOptions: { entryPoints: ['src/index.ts'], readme: 'none' },
+						packageOptions: {
+							entryPoints: ['src/index.ts'],
+							readme: 'none',
+							excludeInternal: true,
+							exclude: [
+								'**/packages/entities/src/storage/entity/**',
+								'**/packages/misc/src/{alignment,bloom-filter,hash64,observable,promise,types}.ts',
+								'**/packages/misc/src/collections/**',
+							],
+						},
 					},
 				}),
 			],

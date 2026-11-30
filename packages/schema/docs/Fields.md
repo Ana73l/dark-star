@@ -1,10 +1,12 @@
 # Fields and schemas
 
-Choose fields according to the values a record needs to store and the binary format it must follow. A schema can mix numeric, boolean, and text fields.
+A telemetry record can store a reading as a number, an alarm as a boolean, and a sensor name as text. Each field definition determines how its value is represented in the buffer and what type the view exposes.
 
 ## Define a record
 
-- **Schema definition.** Map property names to field definitions. Import fields individually or through the `fields` namespace.
+Keep the field names in the schema aligned with the properties the application reads and writes. The field definitions carry the storage information, so the same schema can be used to create matching views.
+
+- **Schema definition.** Map property names to field definitions, importing fields individually or through the `fields` namespace.
 - **Value types.** `Field<T>` describes a field whose value is `T`. Use `DataFromSchema<S>` for the TypeScript shape of a record.
 - **Storage.** A field's `bytes` and `alignment` describe its AoS layout. `typedArray` identifies its SoA storage class.
 - **Field check.** `isField(value)` checks whether a value has the shape of a field definition.
@@ -32,4 +34,4 @@ Choose fields according to the values a record needs to store and the binary for
 - **Characters.** `char8` and `char16` store the first UTF-16 code unit. The 8-bit fields retain the low byte of each code unit.
 - **Fixed-width strings.** `maxLength` is measured in code units. Writes truncate longer strings and zero-fill unused slots. Reads stop at the first zero code unit or the end of the field.
 
-For text fields, `maxLength` counts the same units as JavaScript's `string.length`. Use `string8()` for values such as ASCII labels. Use `string16()` when the text needs the full 16-bit units. See [AoS records](AoS.md) for a waypoint with a text label.
+For text fields, `maxLength` counts the same units as JavaScript's `string.length`. Use `string8()` for values such as ASCII labels and `string16()` when the text needs the full 16-bit code units. See [AoS records](AoS.md) for a waypoint with a text label.

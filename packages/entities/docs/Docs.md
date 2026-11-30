@@ -1,8 +1,10 @@
 # Entity storage
 
-A registry stores entities and their component data. Use `@dark-star/entities` when the application manages creation, updates, and queries directly.
+A map editor needs to create props, update their positions, and find which props should be visible. `@dark-star/entities` provides a **registry** that owns the IDs and component data and applies those edits immediately. The editor decides when to make changes and run queries.
 
 ## Install
+
+Add the storage package alongside the schema package used to define component fields.
 
 ```sh
 npm install @dark-star/entities @dark-star/schema
@@ -16,7 +18,7 @@ Use `@dark-star/schema` to define the fields of data components.
 
 ## Store and read component data
 
-Define a position component, register it once, and create an entity with that component. Keep the returned ID to read or update the entity later. The initializer receives a writable view for each data component in the spawn list.
+To place a prop, register its position component and pass that component to `createEntity()`. The initializer receives a writable view for setting the initial coordinates. Keep the returned ID so a later edit can look up the same entity.
 
 ```js
 import { Registry, component } from '@dark-star/entities';
@@ -43,6 +45,8 @@ Three concepts matter when working with the registry:
 
 ## Explore the library
 
+Choose the topic that matches the next operation, from defining a prop's components to finding it by ID or relationship.
+
 | Topic | Covers |
 | --- | --- |
 | [Components](components.md) | Define fields, tags, and singleton data. |
@@ -56,4 +60,4 @@ See the [Entities API Reference](https://ana73l.github.io/dark-star/api/dark-sta
 
 ## Cleanup
 
-Call `registry.dispose()` when the registry is finished, such as when a scene closes. It releases the stored entities, queries, and listeners. Use `using` to call it automatically at the end of a scope.
+When a scene closes, call `registry.dispose()` to release its stored entities, queries, and listeners. If the registry belongs to a single scope, `using` disposes it automatically at the end of that scope.

@@ -1,12 +1,12 @@
 # Queries
 
-Register a query through `registry.queries` to find tables that match a component filter. A table groups entities with the same component combination.
+A renderer may need every positioned mesh or sprite whose entity is visible. Register a filter through `registry.queries`, and the registry matches whole tables because every entity in a table has the same combination of components.
 
 [Entity storage](Docs.md)
 
 ## Check whether an entity should render
 
-Match positioned meshes and sprites. Adding `Hidden` removes the entity from the result.
+Require a position and either a mesh or a sprite. Adding `Hidden` moves the entity to a table that the filter excludes.
 
 ```js
 import { Registry, component, tag } from '@dark-star/entities';
@@ -36,6 +36,8 @@ console.log(visible.tableIds.has(registry.getEntityTableId(entityId))); // false
 
 ## Filter terms
 
+Use required terms for data every match needs, alternatives for different ways to qualify, and exclusions for states such as `Hidden`.
+
 | Term   | Matches                                               |
 | ------ | ----------------------------------------------------- |
 | `all`  | Every component in the set.                           |
@@ -44,6 +46,8 @@ console.log(visible.tableIds.has(registry.getEntityTableId(entityId))); // false
 
 ## Read the result
 
+The renderer can check one entity's eligibility or iterate every matching table. The result tracks newly matching tables, so the same registered query can be reused as entities change.
+
 - **Registration.** Register components before using them in a filter. Use a [relationship pair](relationships.md) as a term when a link is part of the match.
 - **Live matches.** Keep the query result to observe newly matching tables. The example registers the query before creating the entity.
 - **Table membership.** `query.tableIds.has(registry.getEntityTableId(entity))` checks whether an entity's table matches. Check `registry.exists(entity)` when the ID may be stale.
@@ -51,7 +55,7 @@ console.log(visible.tableIds.has(registry.getEntityTableId(entityId))); // false
 
 ## Relationship queries
 
-Include a relationship pair in the filter to match a link. This query finds entities linked to a specific parent.
+A hierarchy tool can show the entities attached to one parent. Include the parent pair in the filter to match children that carry that exact link.
 
 ```js
 import { Registry, relationship } from '@dark-star/entities';

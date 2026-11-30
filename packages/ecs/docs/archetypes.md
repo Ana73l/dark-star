@@ -1,10 +1,12 @@
 # Archetypes
 
-An archetype gives a name to a reusable set of components. Use one when several systems spawn or query the same kind of entity. A world stores entities with identical component sets together.
+An **archetype** is a reusable set of [components](components.md). When spawning an entity, the archetype supplies its initial component set. When building a [query](queries.md), it supplies the required components, so entities with additional components can match too.
+
+For example, an editor can use one archetype to create map markers with a position and a tag and to query for all such markers. In storage, the ECS groups entities by their exact component sets.
 
 ## Define a reusable shape
 
-A map marker has a position and a tag that identifies it as a marker.
+Define `Marker` once so that every place in the application that creates a marker starts with `Position` and `MapMarker`.
 
 ```js
 import { archetype, component, f32, tag } from '@dark-star/ecs';
@@ -14,11 +16,11 @@ const MapMarker = tag();
 const Marker = archetype(Position, MapMarker);
 ```
 
-Keep component and archetype declarations shared across modules. The world registers the individual components. Use the `Marker` declaration from this snippet in the following examples.
+Register the individual components with the world and reuse the archetype wherever a system needs that shape.
 
 ## Extend an archetype
 
-Add a component to a common shape. The original archetype is still available for ordinary markers. A destination can store a label in addition to its position.
+A destination marker also needs a label. Extend `Marker` with `DestinationLabel` so destinations carry the extra field while ordinary markers retain their original shape.
 
 ```js
 import { string8 } from '@dark-star/ecs';
@@ -31,7 +33,7 @@ const Destination = Marker.extend(DestinationLabel);
 
 ## Spawn and select related shapes
 
-Spawn exactly the declared component set. This system creates one waypoint marker and a destination. The destination initializer receives two data views. Tags have no initializer argument.
+The editor can place a waypoint and a labeled destination through the same command API. A spawn starts with the archetype's exact component set, so the destination initializer receives views for its position and label. The shared marker tag adds no view.
 
 ```js
 import { EntityCommands, system } from '@dark-star/ecs';
@@ -53,7 +55,7 @@ For a batch, use `commands.spawn(count, Marker, initializer)`. The zero-based in
 
 ## Select entities with an archetype
 
-A selector from `Marker` matches ordinary markers, destinations, and any other entity that has `Position` and `MapMarker`. Turn it into a system or pass it as a parameter.
+A renderer can draw ordinary markers and labeled destinations in one pass. `Marker.select()` matches every entity with `Position` and `MapMarker`, including entities that have extra components. Use the selector to define a system or pass it as a system parameter.
 
 ```js
 import { read } from '@dark-star/ecs';
@@ -70,7 +72,7 @@ Select only data components in the archetype and the built-in `Entity` ID when n
 
 ## Refine an archetype query
 
-Use `.query()` to get a builder with the archetype components required. Add terms to narrow the result. One selector below excludes destinations. The other requires the destination label.
+When ordinary markers and destinations need different treatment, start with `.query()` to require the archetype's components and add a filter for the label. Excluding the label finds ordinary markers, while requiring it makes the label available for selection.
 
 ```js
 const ordinaryMarkers = Marker

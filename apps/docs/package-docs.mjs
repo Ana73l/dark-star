@@ -13,7 +13,7 @@ const languageTabs = /^<!-- language-tabs -->\r?\n\r?\n#### JavaScript\r?\n([\s\
 export const packageDocs = [
 	{
 		name: 'ecs',
-		entry: 'quickstart',
+		entry: 'getting-started',
 		pages: ['entities', 'components', 'systems', 'queries', 'world', 'archetypes', 'resources', 'threading', 'relationships', 'commands', 'events', 'plugins'],
 	},
 	{ name: 'entities', pages: ['components', 'archetypes', 'registry', 'relationships', 'queries', 'entity-ids'] },

@@ -1,8 +1,12 @@
 # Commands and structural changes
 
-Use `EntityCommands` to queue actions such as spawning an enemy, removing a tag, or destroying a projectile. The ECS applies queued actions together during a **commit**. For an update to existing fields, such as moving an enemy, use a writable query or lookup.
+**Commands** queue changes to the entities in a [world](world.md). Spawning, destroying, and adding or removing components are **structural changes** because they change which entities exist or how the ECS groups them for queries. Systems queue these changes through `EntityCommands`, and the world applies them at a synchronization point called a **commit**.
+
+For example, a system can queue an expired projectile for destruction as it iterates a query. The projectile remains visible until the commit. To update an existing field such as position, use a writable query or entity lookup.
 
 ## Choose a command
+
+Use the operation that matches the change. Spawning establishes a new entity and its initial components, while attaching or detaching components preserves the identity of an existing entity.
 
 | Operation | Use it to |
 | --- | --- |
@@ -15,7 +19,7 @@ Use `EntityCommands` to queue actions such as spawning an enemy, removing a tag,
 
 ## Initialized spawns
 
-Reuse an [archetype](archetypes.md) for repeated spawns. This firing system creates three projectiles and uses the initializer index to stagger their starting lifetimes.
+A burst can create three projectiles with the same [archetype](archetypes.md) and a different lifetime for each one. Pass a count and use the zero-based initializer index to set the lifetime for each queued spawn.
 
 ```js
 import { EntityCommands, archetype, component, system, tag, u32 } from '@dark-star/ecs';
@@ -31,11 +35,11 @@ const fire = system([EntityCommands], (commands) => {
 });
 ```
 
-Initializers run synchronously on the calling thread. Writable views follow the order of the data components. Tags and `Entity` are skipped. Keep the views within the initializer. Completed rows stay queued if a later initializer throws.
+The initializer runs synchronously on the calling thread and receives writable views in component order, omitting tags and `Entity`. Keep those views inside the initializer. If a later initializer throws during a batch, the rows that already finished remain queued.
 
 ## Use a temporary ID
 
-A single spawn returns a temporary ID for further commands in the same buffer. A bulk spawn returns `void`. This example queues a beacon entity and gives it a position and a tag before the command is applied.
+When several commands build up a beacon before it exists in the world, use the temporary ID returned by `spawn()` to address it in the same command buffer. Bulk spawns return `void` because they queue several entities at once.
 
 ```js
 import { EntityCommands, component, f32, system, tag } from '@dark-star/ecs';
@@ -54,7 +58,7 @@ Query the entity after the commit to obtain its live ID. Use the live ID as a [r
 
 ## Attach or detach components
 
-Queue a tag to change whether a query includes an entity. This thawing system selects frozen actors whose timers have expired and queues removal of the tag. Their other components and IDs stay intact.
+An actor with an expired freeze timer can rejoin the movement query once its `Frozen` tag is gone. Queue removal of both the tag and timer, so the change takes effect at the commit while the actor keeps its ID and its other components.
 
 ```js
 import { Entity, EntityCommands, component, f32, query, read, tag } from '@dark-star/ecs';
@@ -81,7 +85,7 @@ For a data component, `attach(id, Component, data)` accepts initial fields. If t
 
 ## Destroy entities
 
-Queue `destroy(id)` to end an entity's lifetime. The lifetime system below uses the `Projectile` and `Lifetime` declarations from [Initialized spawns](#initialized-spawns).
+A projectile's lifetime system can count down to zero and queue `destroy(id)` as soon as it expires. Select the ID and writable lifetime from the `Projectile` archetype defined in [Initialized spawns](#initialized-spawns).
 
 ```js
 import { Entity, write } from '@dark-star/ecs';
@@ -104,13 +108,15 @@ After a commit, later queries omit the projectile and lookups with its old ID re
 
 ## When changes become visible
 
+When two systems run on the same tick, the second may need a new field value, a worker's event, or a newly spawned entity. Those effects become visible at different boundaries.
+
 | Change | Visibility |
 | --- | --- |
 | Direct writes to existing component fields | Ordered systems can read the values after the writer finishes. |
 | Structural commands | The built-in executors apply pending commands at the start and end of a tick. |
 | Worker events and resource updates | Multithreaded worlds publish stage output before the next stage. |
 
-Use an explicit commit when a later system must see queued structural changes on the same tick. With the `fire` and `advance` systems above, this commit makes new projectiles visible to their lifetime system immediately.
+Normally, a projectile spawned by `fire` appears in queries on the next tick. If `advance` needs to count that projectile's lifetime on the spawn tick, put an explicit commit between the two systems.
 
 ```js
 import { World } from '@dark-star/ecs';
@@ -125,6 +131,6 @@ const publishSpawns = system(
 	.before(advance);
 ```
 
-`after()` and `before()` place the commit between spawning and advancing the projectiles. The commit applies queued changes from all threads. Use the normal end-of-tick commit when the next tick can see the changes.
+The explicit commit applies queued changes from all threads, so `advance` sees the new projectiles even when `fire` runs on a worker.
 
 See [`EntityCommands`](https://ana73l.github.io/dark-star/api/dark-star/ecs/variables/entitycommands/) and [`EntityCommandBuffer`](https://ana73l.github.io/dark-star/api/dark-star/ecs/interfaces/entitycommandbuffer/) in the API Reference.

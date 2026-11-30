@@ -1,12 +1,12 @@
 # Archetypes
 
-An archetype names a reusable combination of components. Define it once and pass it to `createEntity()` for single or bulk creation.
+Every projectile in a volley can start with the same components while carrying its own position and velocity values. An **archetype** captures the component combination, so `createEntity()` can use one definition for a single projectile or a whole volley.
 
 [Entity storage](Docs.md)
 
 ## Spawn labeled map locations
 
-Extend the base shape with a label, then spawn the locations in one batch. The initializer uses the batch index to pick the location.
+Some map locations need a label as well as a position. Extend the base shape to add the label, then use the initializer's batch index to choose which location to write into each entity.
 
 ```js
 import { Registry, archetype, component, tag } from '@dark-star/entities';
@@ -37,6 +37,8 @@ registry.createEntity(locations.length, LabeledNode, (position, label, index) =>
 ```
 
 ## Create and extend shapes
+
+Several related entity types can share the same base components. Extend the base to add fields for each variant, then use the same initializer conventions for individual and bulk spawns.
 
 - **Extension.** `extend()` returns a separate shape containing the original components followed by the additional components. Pass each component once per shape.
 - **Registration.** Register the shape's components in each registry that uses it. Registration order can differ from shape order.

@@ -1,8 +1,12 @@
 # Queries
 
-A query finds entities with the components you ask for. Build the filter with `query()`, then use `select()` to choose the data your code gets back. Two systems can use the same filter while selecting different fields or asking for different access.
+A **query** finds entities that meet a set of conditions, such as having a component or a relationship to another entity. Queries let [systems](systems.md) work on matching groups without knowing their entity IDs in advance.
+
+Use `query()` to define the conditions and `select()` to choose the data to read or write. The resulting **selector** combines both. For example, movement and rendering can match the same entities while selecting different data from them.
 
 ## Match component combinations
+
+Players and non-player characters can share a movement filter if both have the required data. A filter can require several components, accept alternatives, or exclude a tag such as `Paused`.
 
 | Filter | Matches |
 | --- | --- |
@@ -10,7 +14,7 @@ A query finds entities with the components you ask for. Build the filter with `q
 | `withAny(A, B)` | Entities that have at least one of the components. |
 | `without(A, B)` | Entities that have neither component. |
 
-Find players or non-player characters that can move. The first selector reads their positions for display. The second declares the data the movement system needs.
+The display selector reads positions and IDs, while movement selects the same entities and writes positions using their velocities.
 
 ```js
 import { Entity, component, f32, query, read, tag, write } from '@dark-star/ecs';
@@ -29,11 +33,11 @@ const displayPositions = movers.select(Entity, read(Position));
 const movement = movers.select(write(Position), read(Velocity));
 ```
 
-Tags help decide which entities match. The selection contains the data the system will use. Adding a filter returns a new builder so selectors made from the original builder keep working as before.
+Adding a filter term returns a new builder, so more specific filters can branch from `movers` without changing the selectors already created from it.
 
 ## Read optional data
 
-An entity that matches `withAny()` may have only one of the listed components. A selected component it lacks is `undefined`. This example prints labels for a small group of selectable entities.
+A selectable entity might have a call sign, a display name, or both. Use `withAny()` to accept either component, then handle `undefined` in the selection for any component the match lacks.
 
 ```js
 import { Entity, component, query, read, string8, tag } from '@dark-star/ecs';
@@ -57,7 +61,7 @@ For batch iteration, the optional column is absent for the whole batch when its 
 
 ## Iterate row views
 
-Use `each()` only for very small workloads. This example updates a few rechargeable items using one view per entity. The same row-view style works with both storage layouts.
+For a handful of rechargeable items, `each()` keeps the update easy to read by passing one row view at a time. It works with both storage layouts. Use batch iteration once the work involves many entities.
 
 ```js
 import { component, f32, query, write } from '@dark-star/ecs';
@@ -78,7 +82,7 @@ Keep a row view within its callback. Copy field values if the application needs 
 
 ## Iterate batches
 
-Prefer raw iteration for large updates. A `for...of` loop gives you one batch at a time. The first value is the number of live rows. The following values are the selected columns, in the order you selected them. For SoA components, index the field arrays directly. This example uses the `movement` selector from [Match component combinations](#match-component-combinations).
+When a movement system updates thousands of positions, iterate results in batches so the inner loop can index the field arrays directly. Each `for...of` step returns the live row count followed by columns in selection order. The [movement selector](#match-component-combinations) puts positions before velocities. Use the count as the loop limit because a buffer can have capacity beyond its live rows.
 
 ```js
 const move = movement.system((rows) => {
@@ -92,7 +96,7 @@ const move = movement.system((rows) => {
 
 ## Inject more than one selector
 
-Pass selectors as parameters when a system needs to find two different groups. Here one system prints IDs for a few tracked players and enemies. The two groups have their own filters.
+A tracking system can report IDs for players and enemies separately. Pass two selectors as parameters so each group keeps its own filter and the scheduler can account for access from both selections.
 
 ```js
 import { Entity, query, system, tag } from '@dark-star/ecs';
@@ -120,7 +124,7 @@ The scheduler sees the access for each injected selector. Use declared [relation
 
 ## Filter changed pages
 
-The ECS stores entities in groups called pages. Change filters find pages that may have changed since this system last finished successfully. A filter can watch a component even if the system only asks for entity IDs.
+A tile cache can skip groups of tiles whose geometry and material stayed the same. The ECS stores entities in groups called **pages**, and a change filter compares a page's component revisions with the system's last successful run. The filter can watch a component even when the selector asks only for IDs.
 
 | Filter | Use case |
 | --- | --- |
@@ -148,10 +152,10 @@ const invalidateTiles = query()
 	});
 ```
 
-The first run can find changed pages. The unchanged filter needs a previous run to compare with. Asking for write access counts as a possible change, as does adding or removing a row. The result includes all matching rows in the page. Compare individual values when you need to know which entity actually changed.
+The first run can find changed pages, while the unchanged filter needs a previous run for comparison. Visiting a page with write access can mark it as changed even if the callback leaves its values alone. Adds and removals can also change a page's revision. The result includes every matching row on that page, so compare individual values when the application needs to know which entity changed.
 
 ## Select from an archetype
 
-An [archetype](archetypes.md#select-entities-with-an-archetype) can create the same kind of selector. Use `Archetype.select()` for the base filter or `Archetype.query()` to add terms.
+A renderer can start with the same [archetype](archetypes.md#select-entities-with-an-archetype) used to create map markers. Use `Archetype.select()` to match every entity with those components, or use `Archetype.query()` to start with the same requirements and add more terms.
 
 See [`query()`](https://ana73l.github.io/dark-star/api/dark-star/ecs/functions/query/), [`QueryBuilder`](https://ana73l.github.io/dark-star/api/dark-star/ecs/classes/querybuilder/), and [`QuerySelector`](https://ana73l.github.io/dark-star/api/dark-star/ecs/classes/queryselector/) in the API Reference.

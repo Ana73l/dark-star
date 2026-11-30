@@ -1,8 +1,10 @@
 # Runtime setup
 
-Point the worker at a module that calls `expose()`. In `new URL('./terrain.worker.mjs', import.meta.url)`, the path is relative to the file that starts the worker. It must point to a file the runtime can execute.
+A terrain worker needs a module it can load independently of the caller. Point the caller at the executable entry with `new URL('./terrain.worker.mjs', import.meta.url)`. The worker calls `expose()` when that module starts.
 
 ## Select the worker entry
+
+The worker entry must be executable by the chosen runtime. In a browser build, it also needs imports the browser can resolve from the served URL.
 
 | Runtime | Setup |
 | --- | --- |
@@ -14,7 +16,7 @@ With TypeScript, compile the `.mts` examples to `.mjs` before running them. A ru
 
 ## Set options for a worker
 
-Use the same `ThreadHandle` class and `createThreadPool()` factory across runtimes. A pool passes its worker options to each worker. The following settings work in both JavaScript and TypeScript and use the module from the [dedicated worker example](ThreadHandle.md).
+An application can use the same `ThreadHandle` and `createThreadPool()` calls across runtimes while setting options for a particular platform. A pool passes its worker options to each worker. The [dedicated worker example's module](ThreadHandle.md) works with these settings in JavaScript and TypeScript.
 
 ```js
 import { ThreadHandle } from '@dark-star/threads';

@@ -1,10 +1,12 @@
 # Plugins
 
-A plugin is a function that configures a world builder. Use one to keep the registrations for a feature together. For example, a movement plugin can register its position and velocity components and the system that updates them.
+A **plugin** is a function that configures a [world builder](world.md). It groups the components, systems, resources, or startup work a feature needs, so multiple worlds can share that configuration through `addPlugin()`.
+
+For example, a movement plugin can register `Position`, `Velocity`, and the system that updates positions.
 
 ## Define a plugin
 
-A plugin receives the same builder passed through the application's setup chain. Its body runs when the application calls `.addPlugin()`. This example registers everything needed to move entities that have both components.
+Movement needs `Position` and `Velocity` wherever the feature is enabled. When the application calls `.addPlugin()`, the builder passes itself to the plugin so it can register both components and the system that uses them.
 
 <!-- language-tabs -->
 
@@ -69,7 +71,7 @@ In TypeScript, `WorldBuilder<WorldContext>` describes a builder that can configu
 
 ## Compose plugins
 
-A plugin can add another plugin. Add this example to the same module as `MovementPlugin`. It includes movement and supplies a startup callback that places the first moving entity.
+A scene can reuse movement and add its own starting entities. Its plugin installs `MovementPlugin` before registering the startup callback, so the components are available when the callback spawns the first entity.
 
 <!-- language-tabs -->
 
@@ -113,6 +115,6 @@ Add `ScenePlugin` with `.addPlugin(ScenePlugin)` in the application's world setu
 
 ## Share plugins with workers
 
-The main thread and ECS workers load the same setup when workers are enabled. Add the same plugins in the same order on every thread. Keep browser-only setup, such as getting a canvas, in an `onStartup()` callback or a main-thread resource.
+Workers need the same registration order to identify the components and systems in a job. Install the same plugins in the shared setup loaded by the main thread and workers, and defer browser-only work such as getting a canvas to `onStartup()` or a main-thread resource.
 
 Use `before()` and `after()` when a system in one plugin depends on a system in another. See [Systems](systems.md#ordering) for ordering and [World](world.md#build-a-world-with-workers) for the shared worker setup.

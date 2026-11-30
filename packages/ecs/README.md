@@ -45,5 +45,5 @@ await world.tick();
 
 ## Documentation
 
-- [ECS Quickstart](https://ana73l.github.io/dark-star/guides/ecs/)
+- [Getting started](https://ana73l.github.io/dark-star/guides/ecs/)
 - [API Reference](https://ana73l.github.io/dark-star/api/dark-star/ecs/)

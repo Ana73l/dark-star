@@ -1,8 +1,10 @@
 # Runtime and lifecycle
 
-Call `createWorker(source, options?)` with the location of the worker script. Use a URL, a string, or an object whose `toString()` returns the location. Use `new URL('./worker.mjs', import.meta.url)` when the worker lives next to the file that starts it.
+A background task needs an entry script the runtime can load. Pass its location to `createWorker()`, using a URL such as `new URL('./worker.mjs', import.meta.url)` to resolve it relative to the caller. The factory also accepts a string or an object whose `toString()` returns the location.
 
 ## Worker options
+
+A worker may need a recognizable name, a particular script type, or platform settings such as Deno permissions. Supply those values through the worker options.
 
 | Option | Purpose |
 | --- | --- |
@@ -17,12 +19,14 @@ The factory selects the platform adapter. Call `WebWorker.create()` or `NodeWork
 
 ## Handle failures
 
+Starting a worker can fail immediately, while errors in its script may arrive after the handle is available. Handle construction and runtime failures at the boundary where each occurs.
+
 - **Construction.** Worker creation is synchronous. The factory throws if it cannot construct the worker.
-- **Runtime.** Register `worker.onError(handler)` to receive worker runtime errors. The handler receives an `unknown` value.
+- **Runtime.** Register `worker.onError(handler)` to receive worker runtime errors as values of type `unknown`.
 - **Exit.** The Node.js adapter exposes `worker.onExit(handler)` for the exit code. Use the optional method when sharing the same code across runtimes.
 
 See [the messaging example](messaging.md) for where to register handlers.
 
 ## Cleanup
 
-Call `worker.terminate()` from the code that owns the handle when the worker is finished. Wait for any replies the application still needs before requesting termination.
+When a caller no longer needs background work, wait for any replies the application still needs and call `worker.terminate()` from the code that owns the handle.

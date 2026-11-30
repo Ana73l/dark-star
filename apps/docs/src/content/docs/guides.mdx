@@ -1,36 +1,22 @@
 ---
-title: Guide
-description: Learn the @dark-star ECS by topic, from defining components to running systems across workers.
+title: Overview
+description: Learn what an entity component system is and how @dark-star runs systems over entity data.
 ---
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
-## Getting started
+## What is an ECS?
+
+An **entity component system** (ECS) organizes a simulation around entities, components, and systems. An entity has an ID, components hold its state, and systems implement behavior by operating on the data they need.
+
+A player and a moving platform can both have position and velocity, even though they behave differently in other respects. One movement system can update both because it looks for entities with those two components.
+
+## The @dark-star ECS
+
+To move many entities in one tick, `@dark-star/ecs` groups entities that have the same components and exposes their data in batches. Systems declare which data they read and write, so the scheduler can identify independent work to run in parallel when workers are enabled.
+
+The application controls each step, whether a browser frame loop drives the world or a server advances it on a timer. The same API works in JavaScript and TypeScript on Node.js, Deno, and browsers.
 
 <CardGrid>
-	<LinkCard title="Quickstart" href="/dark-star/guides/ecs/" description="Install the ECS, create a world, and run a movement system." />
+	<LinkCard title="Getting started" href="/dark-star/guides/ecs/" description="Install the ECS, create a world, and run a movement system." />
 </CardGrid>
-
-## Core concepts
-
-- [Entities](./ecs/entities/). Create entities, keep their IDs, and address them from later callbacks.
-- [Components](./ecs/components/). Define typed fields, tags, and singleton data.
-- [Systems](./ecs/systems/). Declare parameters and order reads and writes within a tick.
-- [Queries](./ecs/queries/). Filter entities and select the data to read or update.
-- [World](./ecs/world/). Configure a world with the builder, seed it at startup, and advance it from application code.
-- [Archetypes](./ecs/archetypes/). Reuse component sets for spawning and querying.
-- [Resources](./ecs/resources/). Inject application services and share partitioned data across workers.
-- [Multithreading](./ecs/threading/). Bootstrap workers and distribute simulation work.
-- [Relationships](./ecs/relationships/). Build a hierarchy with commands, then query its children and descendants.
-- [Commands](./ecs/commands/). Defer spawning, removal, and component changes until a sync point.
-- [Events](./ecs/events/). Publish and read event data from systems.
-- [Plugins](./ecs/plugins/). Group a feature's registrations and reuse them in different worlds.
-
-Each chapter shows one part of the ECS. See [World](./ecs/world/) to set up a complete simulation. A single code block works in both JavaScript and TypeScript. When the code differs, choose a language tab.
-
-## Follow a projectile across ticks
-
-1. A firing [system](./ecs/systems/) queues a spawn from the projectile [archetype](./ecs/archetypes/). The world applies the command at the end of the tick.
-2. On the next tick, a [query](./ecs/queries/) finds the projectile. Movement reads its velocity and writes its position.
-3. An impact system runs after movement. It reads the new position, emits a hit [event](./ecs/events/), and queues destruction. An ordered damage system reads that event and updates the target's health.
-4. The tick-end commit removes the projectile. Queries on the next tick see the surviving entities.

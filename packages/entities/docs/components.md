@@ -1,10 +1,12 @@
 # Components
 
-Components describe the data or membership stored on an entity. Define each component once and reuse it when registering, spawning, and reading.
+A map object can store coordinates in `Position` and use a tag to mark whether it is hidden. A component definition describes the fields or membership the registry can store for an entity. Reuse the same definition so registration, entity creation, and queries agree on which component they refer to.
 
 [Entity storage](Docs.md)
 
 ## Choose a component kind
+
+Choose the layout based on the data the workload reads together. Select a tag when presence alone matters, or a singleton when the registry needs a single shared value.
 
 | Kind                        | Use                                                                    |
 | --------------------------- | ---------------------------------------------------------------------- |
@@ -17,6 +19,8 @@ Components describe the data or membership stored on an entity. Define each comp
 Use a structure of arrays (SoA) to process the same field across many entities. Use an array of structs (AoS) to keep the fields for one entity together. Define the fields with [`@dark-star/schema`](../../schema/docs/Fields.md).
 
 ## Tag a visible entity
+
+A renderer can check visibility through a `Visible` tag, whose presence carries all the information needed for that test.
 
 ```js
 import { Registry, tag } from '@dark-star/entities';
@@ -33,7 +37,7 @@ Use `hasComponent()` for tag membership. `getComponent()` returns `null` for tag
 
 ## Store a scene setting
 
-Attach singleton data to the ID returned by `registerComponent()`. Reuse that ID to read or update the value.
+A scene can keep one setting in a singleton. The registry returns the singleton's entity ID from `registerComponent()`, so the same ID can be used for the initial value and later updates.
 
 ```js
 import { Registry, singleton } from '@dark-star/entities';
@@ -49,6 +53,8 @@ console.log(registry.getComponent(settingsId, SceneSettings)?.unitsPerMeter); //
 ```
 
 ## Describe values in TypeScript
+
+A helper might need a component definition, its readable fields, or a write payload. Choose a type that preserves the information the helper needs.
 
 | Type                                                                 | Use                                                                     |
 | -------------------------------------------------------------------- | ----------------------------------------------------------------------- |

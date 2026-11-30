@@ -3,20 +3,20 @@ title: Architecture
 description: How storage, scheduling, and worker synchronization fit together.
 ---
 
-`@dark-star/ecs` brings together entity storage, a scheduler, and workers. Storage holds the data. The scheduler decides when systems run. Workers can take some of that work.
+When a tick moves thousands of entities, the scheduler can assign batches to several threads. Each job updates its assigned rows in shared component storage. The main thread applies operations that change which rows exist and publishes the storage updates workers need for later jobs.
 
 ## Storage
 
-`@dark-star/entities` groups entities with the same components into a table. Each row belongs to one entity. A **page** holds a group of rows, and `@dark-star/schema` describes how that data is stored in a buffer.
+Projectiles with the same components can be stored together, so a query can decide whether the entire group matches. `@dark-star/entities` stores each combination in a table and divides its rows into **pages**. Every row represents one entity, and `@dark-star/schema` defines its component data layout in the page's buffers.
 
-An index maps entity IDs to their current rows. Queries check which tables match, then read those tables a page at a time.
+An entity can move between tables when its components change. The entity index maps its ID to its current row, while queries match tables and read them a page at a time.
 
 ## Scheduling
 
-Each system declares what it reads and writes. The scheduler uses those declarations and any `before()` or `after()` rules to group work that can run together. With workers enabled, main and workers can take different jobs. A compatible parallel query can give each job a different group of rows.
+An impact system may need the position written by movement, while an independent job can run alongside it. The scheduler uses declared reads, writes, and `before()` or `after()` rules to group compatible work. With workers enabled, the main thread and workers can take different jobs, including separate groups of rows from an eligible parallel query.
 
 ## Synchronization
 
-Main applies changes that add or remove entities or change which components they have. Workers use shared buffers for direct reads and writes. When main changes the layout, it sends workers the information they need to find the new rows.
+Spawning a projectile or adding a component can change where rows are stored. The main thread applies these changes at a **commit** and sends workers the metadata they need to find those rows. Ordinary field reads and writes use the shared buffers directly.
 
-Queued entity changes take effect at the start or end of a tick, or at an explicit commit. Workers' events and resource updates become visible between groups of systems. See the [commands guide](../guides/ecs/commands/) for examples.
+Queued entity changes take effect at the start or end of a tick, or at an explicit commit when a later system needs them in the same tick. Worker events and resource updates become visible at stage boundaries between groups of systems. See the [commands guide](../guides/ecs/commands/) for examples.

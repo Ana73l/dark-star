@@ -1,6 +1,6 @@
 # ECS Guide
 
-Start with the [Quickstart](quickstart.md) to create a world and run a movement system.
+See [Getting started](getting-started.md) to create a world and run a movement system.
 
 ## Core concepts
 

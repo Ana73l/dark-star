@@ -1,10 +1,12 @@
 # Entities
 
-An entity is an ID in a world. Its component set determines which systems find it. Adding or removing components changes how an entity participates in a simulation while preserving its identity.
+An **entity** is an individual thing the ECS tracks in a [world](world.md), such as a player, a projectile, or a spawn point. The world identifies it with a 64-bit `EntityId`, represented as a JavaScript `bigint`, and stores its state in [components](components.md).
+
+An entity keeps the same ID throughout its lifetime. Its components determine which [queries](queries.md) match it, so removing a drone's `Flying` tag takes it out of flight queries while leaving its position and battery charge available to other systems.
 
 ## Create an entity
 
-Use `EntityCommands` to queue a spawn. The initializer receives a writable view for each supplied data component. This system queues a drone with an initial battery charge.
+A new drone needs a `Drone` tag and an initial battery charge. Pass both components to `commands.spawn()` and set the charge in the initializer, which receives a writable view for each component that stores data. The tag marks the entity as a drone, so the initializer only needs a battery view.
 
 ```js
 import { EntityCommands, component, f32, system, tag } from '@dark-star/ecs';
@@ -19,11 +21,11 @@ const spawnDrone = system([EntityCommands], (commands) => {
 });
 ```
 
-The world makes the entity visible when it applies the command. See [Commands](commands.md) for temporary IDs, bulk creation, and when changes become visible.
+The initializer prepares the values immediately. The entity becomes visible to queries once the world applies the queued spawn. See [Commands](commands.md) for temporary IDs, bulk creation, and when changes become visible.
 
 ## Read entity IDs
 
-The built-in `Entity` component is available to every selector. Its IDs are read-only. Select it alongside the data needed for a decision, or select it alone for work that only needs IDs.
+A battery warning needs to identify the entity whose charge is low. Include the built-in `Entity` component in the selection to get its read-only ID alongside the battery view. Every entity has an ID, so the filter only needs to require `Battery`.
 
 ```js
 import { Entity, component, f32, query, read } from '@dark-star/ecs';
@@ -45,7 +47,7 @@ The row view exposes the ID as `entity.id`. In batch iteration, the `Entity` sel
 
 ## Keep a reference across callbacks
 
-Store the ID when later work needs to address the same entity. This selection system chooses a low-battery drone and stores its ID in a singleton. Register `DroneSelection` with `NIL_ID` as its starting value. The inspection system then looks up the selected entity and checks whether its battery is still available.
+Keep an entity ID when one callback chooses a drone and another inspects it later. An `EntityId` is a `bigint` from the world that created it, and it can be stored in a `u64` field. Register the `DroneSelection` singleton with `NIL_ID` as its initial value to represent an empty selection.
 
 ```js
 import { Entity, NIL_ID, component, entityLookup, f32, query, read, singleton, system, u64, write } from '@dark-star/ecs';
@@ -80,11 +82,11 @@ const inspectSelection = system(
 	.after(selectLowBatteryDrone);
 ```
 
-An `EntityId` is a `bigint` that belongs to the world that created it. Keep the whole ID. Part of it, called the generation, helps tell an old entity apart from a new one that reuses the same slot. Use `lookup.exists(id)` to check whether the entity is still alive and `lookup.has(id, Component)` to check whether it has a component.
+Keep the complete ID when saving a reference. It includes a generation counter that lets the world distinguish a destroyed entity from a new entity that reuses its storage slot. `lookup.exists(id)` checks whether the entity is still alive, while `lookup.has(id, Component)` also checks for the component. `lookup.get()` returns `null` if the entity is gone or its battery was removed. Keep a returned view inside the callback.
 
 ## Destroy an entity
 
-Address the entity by ID and queue destruction. This system removes effects whose lifetime has expired.
+When an effect reaches the end of its lifetime, pass its ID to `commands.destroy()`. The system can continue reading the current query results because destruction takes effect when the world applies the command.
 
 ```js
 import { Entity, EntityCommands, component, f32, query, read } from '@dark-star/ecs';
@@ -102,4 +104,4 @@ const removeExpired = query()
 	});
 ```
 
-The ID stops resolving after the command commits. Use [relationships](relationships.md) to link entities and [queries](queries.md) when work processes a group. See [`Entity`](https://ana73l.github.io/dark-star/api/dark-star/ecs/variables/entity/) and [`entityLookup()`](https://ana73l.github.io/dark-star/api/dark-star/ecs/functions/entitylookup/) in the API Reference.
+The ID stops resolving after the command commits. Use [relationships](relationships.md) to link entities and [queries](queries.md) to process a group. See [`Entity`](https://ana73l.github.io/dark-star/api/dark-star/entities/variables/entity/) and [`entityLookup()`](https://ana73l.github.io/dark-star/api/dark-star/ecs/functions/entitylookup/) in the API Reference.

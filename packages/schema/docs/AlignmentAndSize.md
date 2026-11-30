@@ -1,10 +1,10 @@
 # Layout and padding
 
-In an array of structs, some fields must start at particular byte boundaries. For example, a 4-byte field starts at a multiple of four. The layout can leave unused bytes, called **padding**, to meet those requirements. The **stride** is the number of bytes from the start of one record to the start of the next.
+A one-byte flag followed by a field that needs four-byte alignment leaves a gap before that field. An array of structs uses **padding** to fill those gaps so each field begins at the right boundary. Padding counts toward the **stride**, the byte distance between two record starts.
 
 ## Reduce padding for a new format
 
-Normalize the field order when defining a new binary format. Keep the existing field order when reading or writing an established format.
+When the application controls a new binary format, grouping fields by alignment can make every record smaller. Use `normalizeSchema()` for that layout, while preserving the specified order for an established format.
 
 ```js
 import { float32, normalizeSchema, sizeOf, uint8 } from '@dark-star/schema';
@@ -18,6 +18,8 @@ console.log(sizeOf(SensorRecord), sizeOf(PackedSensorRecord)); // 12 8
 The example moves the 4-byte field first. The two byte-sized fields follow and the record rounds up to an 8-byte stride. Use the same ordered schema to encode data and read it back.
 
 ## Layout helpers
+
+A record allocator needs the full stride, while a nested layout may also need to know where an aligned field can start. Use the layout helpers to calculate those values from the schema.
 
 | Function                              | Description                                                                           |
 | ------------------------------------- | ------------------------------------------------------------------------------------- |

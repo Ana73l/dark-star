@@ -1,11 +1,11 @@
 ---
 import { Code } from '@astrojs/starlight/components';
 
-import quickstart from '../../../../packages/ecs/docs/quickstart.md?raw';
+import gettingStarted from '../../../../packages/ecs/docs/getting-started.md?raw';
 
-const setup = /^```js title="movement\.mjs"\r?\n([\s\S]*?)\r?\n\r?\nawait world\.tick\(\);/m.exec(quickstart)?.[1];
+const setup = /^<!-- movement-example -->\r?\n\r?\n```js\r?\n([\s\S]*?)\r?\n\r?\nawait world\.tick\(\);/m.exec(gettingStarted)?.[1];
 if (!setup) {
-	throw new Error('The Quickstart is missing the movement world setup');
+	throw new Error('Missing movement world setup in the Getting started guide');
 }
 
 const code = `${setup}

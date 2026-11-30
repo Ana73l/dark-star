@@ -1,10 +1,10 @@
 # Send and receive messages
 
-Use `createWorker()` in the caller and `ensureWorkerScope()` in the worker module. Each side calls `postMessage()` to send data to the other. Install the reply handler before sending a request.
+A heightmap request needs a worker to receive the dimensions and a caller to receive the completed array. Use `createWorker()` for the caller handle and `ensureWorkerScope()` for the other end. Both send data with `postMessage()`, so register the reply handler before sending the request.
 
 ## Generate a terrain heightmap
 
-The caller requests a grid with 2,048 samples per side. The worker computes the heights and returns the `Float32Array`, transferring its buffer to the caller. Both modules use the same code in JavaScript and TypeScript. Compile `.mts` sources to the `.mjs` files shown here.
+The caller requests a grid with 2,048 samples per side. The worker computes the heights and transfers the buffer of the resulting `Float32Array` back to the caller. Both modules use the same JavaScript and TypeScript code. For a compiled TypeScript setup, emit the `.mts` sources as `.mjs` files.
 
 **`terrain.mjs`**
 
@@ -48,9 +48,11 @@ scope.onmessage = ({ data: size }) => {
 
 ## Transfer a buffer
 
-The runtime normally copies the data in a message. To pass a buffer without copying its bytes, include the array or buffer in the message and put the `ArrayBuffer` in the transfer list. After the transfer, only the receiver can use the bytes. On the sender, the buffer is **detached**.
+A large heightmap can move to the caller without copying its bytes. Include the array or buffer in the message and list the `ArrayBuffer` in the transfer list. The sender's buffer is **detached** after transfer, so only the receiver can use those bytes.
 
 ## Handle messages on each side
+
+The caller receives the payload directly, while the worker scope receives a message event. Read the event's `data` property to get the corresponding payload in the worker.
 
 | Side | Receive | Send |
 | --- | --- | --- |

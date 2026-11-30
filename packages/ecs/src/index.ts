@@ -1,3 +1,13 @@
+/**
+ * @packageDocumentation
+ *
+ * Worlds, systems, queries, and scheduling for games and simulations.
+ *
+ * `@dark-star/ecs` also exports APIs defined by
+ * [Entities](https://ana73l.github.io/dark-star/api/dark-star/entities/),
+ * [Schema](https://ana73l.github.io/dark-star/api/dark-star/schema/), and
+ * [Threads](https://ana73l.github.io/dark-star/api/dark-star/threads/).
+ */
 export * from '@dark-star/misc';
 export * from '@dark-star/schema';
 export * from '@dark-star/entities';

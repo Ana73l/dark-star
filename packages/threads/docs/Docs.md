@@ -1,8 +1,10 @@
 # Running tasks on workers
 
-`@dark-star/threads` runs functions on background threads. Use `expose()` to list the functions a worker provides. Call them from the main thread and await their results.
+A game can generate terrain on a worker while the main thread handles input. With `@dark-star/threads`, `expose()` makes worker functions callable from another thread. The caller can request a tile and await its result through the same interface used for other worker tasks.
 
 ## Install
+
+Add the threads package to the application and its worker entry modules so both ends can use the same call interface.
 
 ```sh
 npm install @dark-star/threads
@@ -13,6 +15,8 @@ pnpm add @dark-star/threads
 ```
 
 ## Choose how to run the work
+
+Choose a dedicated worker when calls share state, such as a terrain generator's settings. Use a pool when separate calls can run on whichever worker is available.
 
 | Start here | Use it for |
 | --- | --- |

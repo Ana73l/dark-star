@@ -1,10 +1,10 @@
 # Structure of arrays
 
-A structure of arrays stores each field in a separate typed array. In the example below, `tick[1]` and `voltage[1]` belong to the same record. Use a view to read one record by its index, or work directly with an array to update one field across all records.
+A calibration pass can adjust a batch of voltage readings without touching the sample times. A **structure of arrays** gives each field its own typed array. For numeric fields, `tick[1]` and `voltage[1]` belong to the same sample. A view brings those fields together when the application needs one record.
 
 ## Update a telemetry sample
 
-Correct a voltage reading and set its alarm through a record view. The updated values appear in the backing columns.
+To correct a single sample, open a view at its index and set its voltage and alarm together. The view writes directly to the backing columns, so reads from the arrays reflect the correction.
 
 <!-- language-tabs -->
 
@@ -55,6 +55,8 @@ console.log(columns.voltage[1], columns.alarm[1]); // 3.75 1
 
 ## Prepare the columns
 
+Every column must have room for the same number of samples. Allocate by field type and capacity so each record index can resolve all its fields.
+
 | Factory                                    | Returns                                         |
 | ------------------------------------------ | ----------------------------------------------- |
 | `createMutableSchemaViewClassSoA(schema)`  | A view class with writable field properties.    |
@@ -65,4 +67,4 @@ console.log(columns.voltage[1], columns.alarm[1]); // 3.75 1
 - **Record index.** Construct a view with `new View(columns, index)`. The index selects a record across all columns and defaults to `0`.
 - **Column access.** Use the typed arrays directly for column-wide work.
 
-Choose the backing array for each field from [the field table](Fields.md). Allocate enough space for the same number of records in every column. The view reads and writes the supplied arrays in place.
+Choose the backing array for each field from [the field table](Fields.md). Keep the arrays available for as long as the view needs to read and write them.

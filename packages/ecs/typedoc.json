@@ -1,0 +1,4 @@
+{
+	"excludeExternals": true,
+	"externalPattern": ["**/packages/{entities,schema,threads}/src/**"]
+}

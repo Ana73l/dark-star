@@ -1,10 +1,12 @@
 # Events and event streams
 
-Events report something that happened, such as a hit or a completed movement. Keep the lasting outcome in a component or resource. Several systems can observe the same event stream. An event remains available until the stream is cleared.
+An **event** is a record of something that happened in a [world](world.md). Events let one system report an occurrence and other systems act on it when they run. The world keeps a stream for each registered event type, and records remain available until the stream is cleared.
+
+For example, a projectile hit can trigger a health update, a sound, and a visual effect. The hit event reports what happened, while a [component](components.md) holds the target's remaining health for later ticks.
 
 ## Define a payload
 
-Define the fields that systems will send and read. Here each `Damage` event says who took damage and how much they took. The examples below use this same event.
+Damage readers need to know which entity was hit and how much damage to apply. Define those fields in the schema passed to `event()` so every reader gets the same payload shape.
 
 ```js
 import { event, f32, u64 } from '@dark-star/ecs';
@@ -16,7 +18,7 @@ Choose a payload with just the information readers need. Here the `target` field
 
 ## Emit events
 
-Declare `write(Damage)` to emit an event. This system deals damage each tick to actors with a burning tag.
+Burning actors take damage every tick. The producer asks for `write(Damage)` so it can emit one event per matching actor, and its query selects the IDs to put in those events.
 
 ```js
 import { Entity, query, tag, write } from '@dark-star/ecs';
@@ -34,11 +36,11 @@ const emitBurnDamage = query()
 	});
 ```
 
-A producer can emit several events in one invocation. Unspecified fields start at their zero values. Set the fields that carry IDs or other required payload data explicitly.
+A producer can emit several events in one invocation. Unspecified fields start at their zero values, so supply IDs and other required payload fields explicitly.
 
 ## Read and apply events
 
-Declare `read(Damage)` when a system consumes the values. This reader inspects each event and locates the target's writable health through `entityLookup()`. It handles a missing entity or missing health by checking the lookup result.
+The damage system reads each hit and uses its target ID to find writable health. Declare `read(Damage)` for the stream and `entityLookup(write(Health))` for that lookup. A target may be gone or no longer have `Health`, so check the lookup result before applying damage.
 
 ```js
 import { component, entityLookup, read, system } from '@dark-star/ecs';
@@ -64,7 +66,7 @@ Use `count` to check how many events are visible and `get(index)` to inspect one
 
 ## Clear the stream and order its systems
 
-Give one system responsibility for clearing a per-tick stream. Run it before producers, then order readers after the producers whose events they need.
+If damage should apply once per tick, clear the previous tick's stream before emitting anything new. Give one system responsibility for that clear and order each reader after the producers whose events it needs.
 
 ```js
 const clearDamage = system(
@@ -80,7 +82,7 @@ The resulting order is `clearDamage`, `emitBurnDamage`, then `applyDamage`. Read
 
 ## Capacity and multithreading
 
-Set `event(schema, { pageCapacity })` when the default allocation of 1,024 events per page is unsuitable. A full page advances to the next retained page or allocates one. A page capacity of zero disables emission.
+A large battle can emit more damage events than fit on the first page. The stream advances to a retained page or allocates another when it fills up. Set `event(schema, { pageCapacity })` to change the default of 1,024 events per page. A capacity of zero disables emission.
 
 Each thread uses its own event pages. The ECS shares their new events before the next group of systems starts. Clear the stream before any system writes to it. Events from several workers can be read in a different order from the one in which they were sent.
 

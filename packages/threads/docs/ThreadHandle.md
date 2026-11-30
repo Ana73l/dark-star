@@ -1,10 +1,10 @@
 # Dedicated workers
 
-A `ThreadHandle` connects the caller to one worker. Every call reaches that worker, which can keep state between calls.
+A terrain generator can keep its elevation scale in a worker and reuse it for each tile. A `ThreadHandle` connects the caller to that one worker, so a configuration call changes the state later calls can read.
 
 ## Generate a terrain tile
 
-Generate a terrain tile on a worker. Each worker has its own elevation scale.
+Set the elevation scale before requesting the tile so the generator uses it for the height values.
 
 <!-- language-tabs -->
 
@@ -95,7 +95,7 @@ console.log(heights.length); // 1048576
 
 ## Expose and call methods
 
-Use `expose()` on an object or class instance in the worker. Exposed methods keep their `this` binding. Both synchronous and asynchronous methods return a promise to the caller.
+The terrain generator reads its settings through `this`, so `expose()` binds each method to the object or instance that provides it. The caller receives a promise for the result whether the method itself is synchronous or asynchronous.
 
 A handle starts one worker and can have several calls in flight. Await calls in sequence when they depend on each other's results or changes to worker state.
 
@@ -106,4 +106,4 @@ A handle starts one worker and can have several calls in flight. Await calls in 
 | `onError(handler)`               | Registers a handler for worker runtime failures.                                                                      |
 | `source` / `options`             | Read-only construction settings.                                                                                      |
 
-Await a call that changes worker state before making another call that depends on it. In this example, set the elevation scale before building the tile. See [Buffer transfers](Transfers.md) for large arrays and [Worker pools](ThreadPool.md) for running several jobs at once.
+See [Buffer transfers](Transfers.md) for large arrays and [Worker pools](ThreadPool.md) for running several jobs at once.

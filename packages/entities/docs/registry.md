@@ -1,12 +1,12 @@
 # Registry
 
-`Registry` owns entity IDs and component data. Use it to register components, create entities, and apply immediate changes.
+When a map editor places a prop, `Registry` assigns its entity ID and stores its initial component values. Each registry owns its entities and applies changes immediately, so a lookup in the next statement can read the prop's position.
 
 [Entity storage](Docs.md)
 
 ## Add and update a position
 
-Attach a position to an existing entity, then update one coordinate.
+An existing entity can gain a position without receiving a new ID. Attach the component, then update one coordinate through the registry.
 
 ```js
 import { Registry, component } from '@dark-star/entities';
@@ -26,6 +26,8 @@ console.log(position?.x, position?.y); // 18 8
 
 ## Lifecycle and component access
 
+An application may need to check whether a prop still exists, copy its position, or remove it. The appropriate operation depends on whether the change affects field values, component membership, or the entity's lifetime.
+
 | Operation                                   | Use                                                                                                                               |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `registerComponent(component)`              | Register a component. Repeated calls return the component's existing ID.                                                          |
@@ -38,7 +40,7 @@ console.log(position?.x, position?.y); // 18 8
 | `detachComponent(entity, component)`        | Remove a component while keeping the entity.                                                                                      |
 | `destroyEntity(entity)`                     | Remove the entity and its components.                                                                                             |
 
-- **Views.** A component view reads directly from the registry's storage. After adding or removing entities or components, look up the view again. Keep the entity ID for later lookups and copy any field values you want to save.
+- **Views.** A component view reads directly from the registry's storage, where entities can move when their components change. After structural changes, resolve the view again from the entity ID. Copy field values to save a snapshot.
 - **Identity.** Pass the component itself to preserve TypeScript field inference. Registry-issued component IDs are valid in that registry.
 - **Initialization.** Bulk and single-entity initializers receive writable data views. The [archetype guide](archetypes.md) shows the callback order and lifetime.
 
