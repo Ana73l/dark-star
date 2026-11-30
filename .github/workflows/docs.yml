@@ -23,6 +23,15 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Download coverage summary
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v8
+        with:
+          name: vitest-coverage
+          path: coverage
+      - name: Measure coverage for manual deployment
+        if: github.event_name == 'workflow_dispatch'
+        run: pnpm test:coverage
       - run: pnpm docs:build
       - uses: actions/upload-pages-artifact@v4
         with:

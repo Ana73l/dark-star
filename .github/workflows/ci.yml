@@ -28,13 +28,20 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Build packages
         run: pnpm --filter './packages/**' -r build
-      - name: Run tests
-        run: pnpm test
+      - name: Run tests and measure coverage
+        run: pnpm test:coverage
       - name: Type-check Tower Defense
         run: pnpm --filter @dark-star/example-ecs typecheck
       - name: Build documentation
         if: github.event_name == 'pull_request'
         run: pnpm docs:build
+      - name: Upload coverage summary
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: vitest-coverage
+          path: coverage/coverage-summary.json
+          if-no-files-found: error
 
   documentation:
     name: Publish documentation

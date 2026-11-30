@@ -21,9 +21,16 @@ hero:
 
 import MovementExample from '../../components/MovementExample.astro';
 
-<div class="home-badges" role="group" aria-label="Project links">
-	<a href="https://github.com/Ana73l/dark-star/blob/master/LICENSE"><span>License</span><strong>Apache-2.0</strong></a>
-	<a href="https://github.com/Ana73l/dark-star/actions/workflows/ci.yml"><span>CI</span><strong>Actions</strong></a>
+<div class="home-badges" role="group" aria-label="Project status and links">
+	<a class="home-badge-image" href="https://github.com/Ana73l/dark-star/blob/master/LICENSE">
+		<img src="https://img.shields.io/github/license/Ana73l/dark-star" alt="Repository license" />
+	</a>
+	<a class="home-badge-image" href="https://github.com/Ana73l/dark-star/actions/workflows/ci.yml">
+		<img src="https://github.com/Ana73l/dark-star/actions/workflows/ci.yml/badge.svg?branch=master&amp;event=push" alt="CI status on master" />
+	</a>
+	<a class="home-badge-image" href="https://github.com/Ana73l/dark-star/actions/workflows/ci.yml">
+		<img src="/dark-star/coverage.svg" alt="Vitest line coverage" />
+	</a>
 	<a href="https://github.com/Ana73l/dark-star"><span>Source</span><strong>GitHub</strong></a>
 </div>
 

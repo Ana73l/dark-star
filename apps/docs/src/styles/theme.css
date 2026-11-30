@@ -150,6 +150,7 @@
 .home-badges {
 	display: flex;
 	flex-wrap: wrap;
+	align-items: center;
 	gap: 0.5rem;
 }
 
@@ -170,6 +171,18 @@
 
 .home-badges > a strong {
 	color: var(--sl-color-white);
+}
+
+.home-badges > a.home-badge-image {
+	padding: 0.15rem 0.25rem;
+	border-color: transparent;
+	background: transparent;
+}
+
+.home-badges img {
+	display: block;
+	block-size: 20px;
+	inline-size: auto;
 }
 
 .home-badges > a:is(:hover, :focus-visible) {

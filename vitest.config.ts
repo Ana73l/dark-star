@@ -21,6 +21,10 @@ export default defineConfig({
 	test: {
 		environment: 'node',
 		include: testFiles,
-		environmentMatchGlobs: [['packages/ecs/**', 'node']]
+		environmentMatchGlobs: [['packages/ecs/**', 'node']],
+		coverage: {
+			include: ['packages/*/src/**/*.ts'],
+			reporter: ['text', 'json-summary']
+		}
 	}
 });
