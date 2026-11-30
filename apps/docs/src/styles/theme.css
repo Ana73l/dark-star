@@ -1,0 +1,129 @@
+:root {
+	--sl-color-accent-low: #302449;
+	--sl-color-accent: #aa8cf6;
+	--sl-color-accent-high: #d9caff;
+	--sl-color-gray-6: #181c22;
+	--sl-color-black: #111419;
+	--sl-content-width: 48rem;
+}
+
+:root[data-theme='light'] {
+	--sl-color-accent-low: #eee7ff;
+	--sl-color-accent: #6941b5;
+	--sl-color-accent-high: #47277e;
+	--sl-color-gray-6: #f4f1f9;
+	--sl-color-black: #fff;
+}
+
+#starlight__sidebar :is(li > a, summary) {
+	display: flex;
+	align-items: center;
+	min-block-size: 2rem;
+	padding-block: 0.25rem;
+	border-radius: 0.25rem;
+	font-size: var(--sl-text-sm);
+	font-weight: 500;
+	line-height: 1.4;
+}
+
+#starlight__sidebar summary .large {
+	font: inherit;
+	color: inherit;
+}
+
+#starlight__sidebar :is(li > a, summary):not([aria-current='page']) {
+	color: var(--sl-color-gray-2);
+}
+
+#starlight__sidebar :is(li > a, summary):not([aria-current='page']):is(:hover, :focus-visible) {
+	color: var(--sl-color-white);
+	background: var(--sl-color-accent-low);
+}
+
+#starlight__sidebar .top-level > li > a,
+#starlight__sidebar .top-level > li > details > summary,
+#starlight__sidebar li > a[aria-current='page'] {
+	font-weight: 600;
+}
+
+.sl-markdown-content pre {
+	tab-size: 4;
+}
+
+@media screen and (width < 50rem) {
+	header > .header > .right-group {
+		display: flex;
+	}
+
+	header > .header > .right-group > .social-icons,
+	#starlight__sidebar [data-theme-toggle] {
+		display: none;
+	}
+}
+
+[data-has-hero] .hero {
+	grid-template-columns: minmax(0, 1fr);
+	padding-block: clamp(2.5rem, 6vw, 5rem) clamp(2rem, 4vw, 3rem);
+}
+
+[data-has-hero] .hero .stack {
+	text-align: start;
+}
+
+[data-has-hero] .hero .copy {
+	align-items: flex-start;
+}
+
+[data-has-hero] .hero h1 {
+	max-inline-size: 22ch;
+	font-size: clamp(2.5rem, 6vw, 4.5rem);
+	line-height: 1.08;
+	letter-spacing: -0.05em;
+}
+
+.hero-brand {
+	display: block;
+	margin-block-end: 0.75rem;
+	color: var(--sl-color-accent-high);
+	font-size: clamp(1.25rem, 2.5vw, 1.75rem);
+	letter-spacing: -0.025em;
+}
+
+[data-has-hero] .hero .tagline {
+	max-inline-size: 55ch;
+}
+
+[data-has-hero] .hero .actions {
+	justify-content: flex-start;
+	gap: 0.75rem;
+}
+
+.home-features .card-grid {
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+	gap: 1rem;
+}
+
+.home-features .sl-link-card {
+	padding: clamp(1rem, 2.5vw, 1.5rem);
+	border-radius: 0.75rem;
+	background: var(--sl-color-bg-nav);
+}
+
+.home-features .sl-link-card:is(:hover, :focus-within) {
+	border-color: var(--sl-color-accent);
+}
+
+starlight-tabs[data-sync-key='example-language'] {
+	background: var(--sl-color-bg-nav);
+	border: 1px solid var(--sl-color-gray-5);
+	border-radius: 0.65rem;
+}
+
+starlight-tabs[data-sync-key='example-language'] [role='tablist'] {
+	padding: 0.35rem 0.5rem 0;
+}
+
+starlight-tabs[data-sync-key='example-language'] > [role='tabpanel'] {
+	margin-top: 0;
+	padding: 0.85rem;
+}

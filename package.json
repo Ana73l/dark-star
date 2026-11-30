@@ -5,6 +5,9 @@
     "packageManager": "pnpm@9.0.0",
     "scripts": {
         "build": "pnpm -r --filter ./packages/** build",
+        "docs:build": "pnpm --filter @dark-star/docs build",
+        "docs:dev": "pnpm --filter @dark-star/docs dev",
+        "docs:preview": "pnpm --filter @dark-star/docs preview",
         "lint": "eslint .",
         "format": "prettier . --check",
         "test": "vitest run",

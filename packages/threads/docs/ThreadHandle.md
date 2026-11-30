@@ -1,104 +1,109 @@
-# ThreadHandle
+# Dedicated workers
 
-## Summary
+A `ThreadHandle` connects the caller to one worker. Every call reaches that worker, which can keep state between calls.
 
-`ThreadHandle` represents a single worker with an async RPC surface. It sends method calls to the worker, tracks outstanding requests, and resolves results when responses arrive.
+## Generate a terrain tile
 
-## API usage
+Generate a terrain tile on a worker. Each worker has its own elevation scale.
 
-### TypeScript
+<!-- language-tabs -->
 
-`worker.ts`
+#### JavaScript
 
-```ts
+**`terrain.worker.mjs`**
+
+```js
 import { expose } from '@dark-star/threads';
 
-const api = {
-	add: (a: number, b: number): number => {
-		return a + b;
-	},
-	fail: (): never => {
-		throw new Error('boom');
+class TerrainGenerator {
+	#elevationScale = 20;
+
+	setElevationScale(scale) {
+		this.#elevationScale = scale;
 	}
-};
 
-export default expose(api);
-```
+	buildTile(originX, originY, size) {
+		const heights = new Float32Array(size * size);
+		for (let index = 0; index < heights.length; index++) {
+			const x = (originX + (index % size)) / 64;
+			const y = (originY + Math.floor(index / size)) / 64;
+			heights[index] = this.#elevationScale * Math.sin(x) * Math.cos(y);
+		}
 
-`main.ts`
-
-```ts
-import { ThreadHandle } from '@dark-star/threads';
-
-const thread = new ThreadHandle<typeof import('./worker').default>(
-	new URL('./worker.ts', import.meta.url),
-	{ type: 'module', name: 'math-worker' }
-);
-
-const sum = await thread.api.add(1, 2);
-
-try {
-	await thread.call('fail');
-} catch (error) {
-	console.error(error);
+		return heights;
+	}
 }
 
-thread.onError((error) => {
-	console.error('worker error', error);
-});
-
-thread.terminate();
+export default expose(new TerrainGenerator());
 ```
 
-### JavaScript
-
-`main.js`
+**`terrain.mjs`**
 
 ```js
 import { ThreadHandle } from '@dark-star/threads';
 
-const run = async () => {
-	const thread = new ThreadHandle(
-		new URL('./worker.js', import.meta.url),
-		{ type: 'module', name: 'math-worker' }
-	);
+const thread = new ThreadHandle(new URL('./terrain.worker.mjs', import.meta.url));
 
-	const sum = await thread.api.add(1, 2);
-	console.log(sum);
-
-	thread.terminate();
-};
-
-run();
+await thread.api.setElevationScale(32);
+const heights = await thread.api.buildTile(0, 0, 1024);
+console.log(heights.length); // 1048576
 ```
 
-### Transfer list call
+#### TypeScript
+
+**`terrain.worker.mts`**
 
 ```ts
-const buffer = new ArrayBuffer(1024);
-const result = await thread.call('process', [buffer], [buffer]);
+import { expose } from '@dark-star/threads';
+
+class TerrainGenerator {
+	#elevationScale = 20;
+
+	public setElevationScale(scale: number): void {
+		this.#elevationScale = scale;
+	}
+
+	public buildTile(originX: number, originY: number, size: number): Float32Array {
+		const heights = new Float32Array(size * size);
+		for (let index = 0; index < heights.length; index++) {
+			const x = (originX + (index % size)) / 64;
+			const y = (originY + Math.floor(index / size)) / 64;
+			heights[index] = this.#elevationScale * Math.sin(x) * Math.cos(y);
+		}
+
+		return heights;
+	}
+}
+
+export default expose(new TerrainGenerator());
 ```
 
-## Architecture
+**`terrain.mts`**
 
-- Each call is wrapped in a `ThreadRequest` message: `{ id, method, args }`.
-- Requests are tracked in a pending map keyed by id.
-- When a `ThreadResponse` arrives, the matching promise resolves or rejects.
-- Errors are deserialized and rethrown on the caller side.
+```ts
+import { ThreadHandle } from '@dark-star/threads';
 
-## Gotchas / Performance
+type TerrainApi = typeof import('./terrain.worker.mjs').default;
+const thread = new ThreadHandle<TerrainApi>(new URL('./terrain.worker.mjs', import.meta.url));
 
-- `ThreadHandle.call` throws if the handle is terminated.
-- Errors emitted by the worker reject all pending calls and mark the handle as terminated.
-- Use a pool (`ThreadPool`) when work should be parallelized across multiple workers.
-- Use transfer lists for large buffers to reduce copying.
+await thread.api.setElevationScale(32);
+const heights = await thread.api.buildTile(0, 0, 1024);
+console.log(heights.length); // 1048576
+```
 
-## Related links
+<!-- /language-tabs -->
 
-- [ThreadPool](ThreadPool.md)
-- [Expose](Expose.md)
-- [Transfers](Transfers.md)
-- [Errors](Errors.md)
-- [Runtime](Runtime.md)
-- [Architecture](Architecture.md)
-- [@dark-star/web-worker](../../web-worker/README.md)
+## Expose and call methods
+
+Use `expose()` on an object or class instance in the worker. Exposed methods keep their `this` binding. Both synchronous and asynchronous methods return a promise to the caller.
+
+A handle starts one worker and can have several calls in flight. Await calls in sequence when they depend on each other's results or changes to worker state.
+
+| Member                           | Description                                                                                                           |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `api`                            | Typed worker methods. Each call returns a promise for the method result.                                              |
+| `call(method, args?, transfer?)` | Calls a named method with an array of positional arguments and an optional transfer list. Returns `Promise<unknown>`. |
+| `onError(handler)`               | Registers a handler for worker runtime failures.                                                                      |
+| `source` / `options`             | Read-only construction settings.                                                                                      |
+
+Await a call that changes worker state before making another call that depends on it. In this example, set the elevation scale before building the tile. See [Buffer transfers](Transfers.md) for large arrays and [Worker pools](ThreadPool.md) for running several jobs at once.

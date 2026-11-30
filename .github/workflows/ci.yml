@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Validate monorepo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build packages
+        run: pnpm --filter './packages/**' -r build
+      - name: Run tests
+        run: pnpm test
+      - name: Type-check Tower Defense
+        run: pnpm --filter @dark-star/example-ecs typecheck
+      - name: Build documentation
+        if: github.event_name == 'pull_request'
+        run: pnpm docs:build
+
+  documentation:
+    name: Publish documentation
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: check
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml

@@ -1,76 +1,49 @@
 # @dark-star/ecs
 
-Fast, data-oriented Entity-Component-System (ECS) runtime for real-time simulations and games for node/deno/browser/electron. Built on archetype storage, typed queries, and worker-aware scheduling.
-
-Quick summary:
-
-- Archetype storage and query caching from @dark-star/entities.
-- System scheduling with ordering, cadence, and parallel execution.
-- Access-aware read/write conflicts to keep parallel work safe.
-- Worker integration with shared memory for large workloads.
-- Command buffers and event streams for deterministic changes.
+Build games and simulations in browsers, Node.js, and Deno. Attach typed data to entities, use systems to update it, and run independent work across workers.
 
 ## Installation
 
-```bash
+```sh
+npm install @dark-star/ecs
+```
+
+```sh
 pnpm add @dark-star/ecs
 ```
-```bash
-npm i @dark-star/ecs
-```
 
-## Quickstart
+## Example
 
-```ts
-import { createWorld, component, system, query, read, write, f32 } from '@dark-star/ecs';
+Spawn an entity and move it one step.
 
-const Position = component({ x: f32, y: f32 });
-const Velocity = component({ x: f32, y: f32 });
+```js
+import { EntityCommands, component, createWorld, f32, query, write } from '@dark-star/ecs';
 
-const moveSystem = query()
-    .with(Position, Velocity)
-    .select(write(Position), read(Velocity))
-    .system((result) => {
-        result.each((pos, vel) => {
-            pos.x += vel.x;
-            pos.y += vel.y;
-        });
-    });
+const Position = component({ x: f32 });
+const move = query()
+	.with(Position)
+	.select(write(Position))
+	.system((rows) => {
+		rows.each((position) => {
+			position.x += 1;
+			console.log(position.x); // 11
+		});
+	});
 
 const world = await createWorld()
-    .registerComponent(Position)
-    .registerComponent(Velocity)
-    .registerSystem(moveSystem)
-    .build();
+	.registerComponent(Position)
+	.registerSystem(move)
+	.onStartup([EntityCommands], (commands) => {
+		commands.spawn([Position], (position) => {
+			position.x = 10;
+		});
+	})
+	.build();
 
-const entity = world.registry.createEntity([Position, Velocity]);
-const pos = world.registry.getComponent(entity, Position)!;
-const vel = world.registry.getComponent(entity, Velocity)!;
-pos.x = 0;
-pos.y = 0;
-vel.x = 1;
-vel.y = 0;
-
-await world.tick(1 / 60);
-await world.dispose();
+await world.tick();
 ```
 
-## Docs
+## Documentation
 
-- Overview: `./docs/overview.md`
-- Architecture: `./docs/architecture.md`
-- Worlds and builders: `./docs/world.md`
-- Systems and scheduling: `./docs/systems.md`
-- Queries and access: `./docs/queries.md`
-- Commands and structural changes: `./docs/commands.md`
-- Events and event streams: `./docs/events.md`
-- Threading and workers: `./docs/threading.md`
-
-## Related packages
-
-- Entities storage: `../entities/AGENTS.md`
-- Schema and field types: `../schema/README.md`
-- Threads and pool API: `../threads/README.md`
-- Thread pool design notes: `../threads/docs/design-notes.md`
-- Web worker runtime: `../web-worker/README.md`
-- Misc utilities: `../misc/README.md`
+- [ECS Quickstart](https://ana73l.github.io/dark-star/guides/ecs/)
+- [API Reference](https://ana73l.github.io/dark-star/api/dark-star/ecs/)

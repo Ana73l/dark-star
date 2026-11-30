@@ -11,7 +11,6 @@ import { ThreadHandle } from '@dark-star/threads';
 
 const thread = new ThreadHandle(new URL('./worker.ts', import.meta.url), { type: 'module' });
 await thread.call('work');
-thread.terminate();
 ```
 
 ```js
@@ -19,7 +18,6 @@ import { ThreadHandle } from '@dark-star/threads';
 
 const thread = new ThreadHandle(new URL('./worker.js', import.meta.url), { type: 'module' });
 await thread.call('work');
-thread.terminate();
 ```
 
 ## Architecture

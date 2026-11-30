@@ -37,8 +37,6 @@ const thread = new ThreadHandle<typeof import('./worker').default>(
 
 const sum = await thread.api.add(2, 3);
 const diff = await thread.api.sub(10, 4);
-
-thread.terminate();
 ```
 
 `worker.js`
@@ -71,8 +69,6 @@ const run = async () => {
 
 	const sum = await thread.api.add(2, 3);
 	const diff = await thread.api.sub(10, 4);
-
-	thread.terminate();
 };
 
 run();
@@ -97,9 +93,6 @@ for (let i = 0; i < 8; i++) {
 }
 
 await Promise.all(jobs);
-await pool.waitForIdle();
-
-pool.terminate();
 ```
 
 `main.js`
@@ -120,9 +113,6 @@ const run = async () => {
 	}
 
 	await Promise.all(jobs);
-	await pool.waitForIdle();
-
-	pool.terminate();
 };
 
 run();

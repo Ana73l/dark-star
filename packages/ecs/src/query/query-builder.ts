@@ -274,7 +274,9 @@ export class QueryBuilder<
      *
      * @example
      * ```ts
-     * const invalidatedTiles = query().withChanged(TileGeometry).select(Entity);
+     * const invalidatedTiles = query()
+     * 	.withChanged(TileGeometry)
+     * 	.select(Entity);
      * ```
      */
     public withChanged<T extends readonly TrackedComponent[]>(

@@ -1,0 +1,90 @@
+---
+import { Icon } from '@astrojs/starlight/components';
+---
+
+<button class="theme-toggle" type="button" role="switch" aria-label="Dark mode" aria-checked="false" data-theme-toggle>
+	<span class="thumb">
+		<Icon name="sun" class="sun" size="0.875rem" />
+		<Icon name="moon" class="moon" size="0.875rem" />
+	</span>
+</button>
+
+<script>
+	type Theme = 'light' | 'dark';
+
+	const storageKey = 'starlight-theme';
+	const system = matchMedia('(prefers-color-scheme: light)');
+	const toggles = document.querySelectorAll<HTMLButtonElement>('[data-theme-toggle]');
+	const root = document.documentElement;
+
+	function applyTheme(theme: Theme): void {
+		root.dataset.theme = theme;
+		for (const toggle of toggles) {
+			toggle.setAttribute('aria-checked', String(theme === 'dark'));
+		}
+	}
+
+	function loadTheme(): void {
+		const saved = localStorage.getItem(storageKey);
+		const preferred = system.matches ? 'light' : 'dark';
+		applyTheme(saved === 'light' || saved === 'dark' ? saved : preferred);
+	}
+
+	for (const toggle of toggles) {
+		toggle.addEventListener('click', () => {
+			const theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+			localStorage.setItem(storageKey, theme);
+			applyTheme(theme);
+		});
+	}
+
+	system.addEventListener('change', loadTheme);
+	loadTheme();
+</script>
+
+<style>
+	.theme-toggle {
+		position: relative;
+		inline-size: 2.875rem;
+		block-size: 1.625rem;
+		flex: none;
+		padding: 0;
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 999px;
+		background: var(--sl-color-bg);
+		cursor: pointer;
+	}
+
+	.theme-toggle:hover {
+		border-color: var(--sl-color-accent);
+	}
+
+	.thumb {
+		position: absolute;
+		inset-block-start: 50%;
+		inset-inline-start: 0.125rem;
+		translate: 0 -50%;
+		display: grid;
+		place-items: center;
+		inline-size: 1.25rem;
+		block-size: 1.25rem;
+		border-radius: 50%;
+		color: var(--sl-color-accent-high);
+		background: var(--sl-color-accent-low);
+	}
+
+	:global([data-theme='dark']) .thumb {
+		inset-inline-start: calc(100% - 1.375rem);
+	}
+
+	:global([data-theme='dark']) .thumb :global(.sun),
+	:global([data-theme='light']) .thumb :global(.moon) {
+		display: none;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.thumb {
+			transition: inset-inline-start 150ms ease;
+		}
+	}
+</style>

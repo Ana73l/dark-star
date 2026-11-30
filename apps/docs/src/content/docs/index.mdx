@@ -1,0 +1,100 @@
+---
+title: '@dark-star'
+description: A TypeScript ECS with typed queries, entity relationships, and worker scheduling.
+template: splash
+hero:
+    title: '<span class="hero-brand">@dark-star</span> A TypeScript ECS for games and simulations'
+    tagline: Define typed components, process entities in batches, and schedule systems across workers in browsers, Node.js, and Deno.
+    actions:
+        - text: Quickstart
+          link: /dark-star/guides/ecs/
+        - text: Core concepts
+          link: /dark-star/guides/#core-concepts
+          variant: secondary
+        - text: API Reference
+          link: /dark-star/api/
+          variant: secondary
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+<section class="home-features" aria-labelledby="features">
+	<h2 id="features">Features</h2>
+	<CardGrid>
+		<LinkCard
+			title="Typed queries"
+			href="/dark-star/guides/ecs/queries/"
+			description="Select the components a system needs and process matching entities in batches over typed component storage."
+		/>
+		<LinkCard
+			title="Worker scheduling"
+			href="/dark-star/guides/ecs/systems/"
+			description="Declare read and write access. Run independent systems concurrently and split eligible queries across workers."
+		/>
+		<LinkCard
+			title="Entity relationships"
+			href="/dark-star/guides/ecs/relationships/"
+			description="Represent hierarchies, ownership, and targets as pairs. Bind targets at runtime and traverse entity graphs."
+		/>
+		<LinkCard
+			title="Bulk spawning and commands"
+			href="/dark-star/guides/ecs/commands/#initialized-spawns"
+			description="Reuse an archetype to spawn and initialize batches of entities. Queue structural changes for synchronization points."
+		/>
+		<LinkCard
+			title="Resources and events"
+			href="/dark-star/guides/ecs/resources/"
+			description="Inject resources into systems, partition shared data for parallel work, and exchange events across systems and workers."
+		/>
+		<LinkCard
+			title="Startup and one-off work"
+			href="/dark-star/guides/ecs/world/#seed-a-world-and-run-one-off-work"
+			description="Populate a world at startup and use the same system parameters for application-driven actions such as placing an object."
+		/>
+	</CardGrid>
+</section>
+
+## Apply poison damage
+
+Spawn a poisoned actor with 10 health. On each tick, the system subtracts one point from every actor with the `Poisoned` tag. Inspect the actor after two ticks with a read-only selector.
+
+```js
+import { EntityCommands, component, createWorld, f32, query, read, tag, write } from '@dark-star/ecs';
+
+const Health = component({ current: f32 });
+const Poisoned = tag();
+
+const poisoned = query()
+	.with(Health, Poisoned);
+const applyPoison = poisoned
+	.select(write(Health))
+	.system((entities) => {
+		for (const [count, health] of entities) {
+			for (let row = 0; row < count; row++) {
+				health.current[row] -= 1;
+			}
+		}
+	});
+
+const world = await createWorld()
+	.registerComponent(Health)
+	.registerComponent(Poisoned)
+	.registerSystem(applyPoison)
+	.onStartup([EntityCommands], (commands) => {
+		commands.spawn([Health, Poisoned], (health) => {
+			health.current = 10;
+		});
+	})
+	.build();
+
+await world.tick();
+await world.tick();
+
+await world.execute([poisoned.select(read(Health))], (entities) => {
+	entities.each((health) => {
+		console.log(health.current); // 8
+	});
+});
+```
+
+The [Quickstart](/dark-star/guides/ecs/) walks through registering a system, spawning an entity, and running a tick.

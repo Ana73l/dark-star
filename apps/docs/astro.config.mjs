@@ -1,0 +1,85 @@
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+import remarkGfm from 'remark-gfm';
+import starlightTypeDoc, { typeDocSidebarGroup } from 'starlight-typedoc';
+
+import { linkPackageDocs, packageDocs, prepareGuides } from './package-docs.mjs';
+
+const site = 'https://ana73l.github.io';
+const base = '/dark-star';
+
+const guide = [
+	{ label: 'Overview', slug: 'guides' },
+	{ label: 'Quickstart', slug: 'guides/ecs' },
+	{
+		label: 'Core concepts',
+		items: [
+			{ slug: 'guides/ecs/entities' },
+			{ slug: 'guides/ecs/components' },
+			{ slug: 'guides/ecs/systems' },
+			{ slug: 'guides/ecs/queries' },
+			{ slug: 'guides/ecs/world' },
+			{ slug: 'guides/ecs/plugins' },
+			{ slug: 'guides/ecs/archetypes' },
+			{ slug: 'guides/ecs/resources' },
+			{ slug: 'guides/ecs/threading' },
+			{ slug: 'guides/ecs/relationships' },
+			{ label: 'Commands', slug: 'guides/ecs/commands' },
+			{ label: 'Events', slug: 'guides/ecs/events' },
+		],
+	},
+];
+
+const libraries = packageDocs.filter(({ name }) => name !== 'ecs').map(({ name, pages }) => {
+	const slug = `guides/${name}`;
+	return {
+		label: `@dark-star/${name}`,
+		collapsed: true,
+		items: [{ label: 'Overview', slug }, ...pages.map((page) => ({ slug: `${slug}/${page.toLowerCase()}` }))],
+	};
+});
+
+export default defineConfig({
+	site,
+	base,
+	trailingSlash: 'always',
+	redirects: {
+		'/guides/ecs/overview/': `${base}/guides/#core-concepts`,
+		'/guides/entities/topics/': `${base}/guides/entities/`,
+	},
+	markdown: { remarkPlugins: [remarkGfm, [linkPackageDocs, { site, base }]] },
+	integrations: [
+		prepareGuides(),
+		starlight({
+			title: '@dark-star',
+			description: 'Documentation for the @dark-star ECS and its TypeScript packages.',
+			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/Ana73l/dark-star' }],
+			customCss: ['./src/styles/theme.css'],
+			expressiveCode: { tabWidth: 0 },
+			components: {
+				SocialIcons: './src/components/HeaderLinks.astro',
+				ThemeSelect: './src/components/ThemeToggle.astro',
+			},
+			sidebar: [
+				{ label: 'Guide', collapsed: true, items: guide },
+				{ label: 'Supporting libraries', collapsed: true, items: libraries },
+				typeDocSidebarGroup,
+				{ label: 'Architecture', items: [{ slug: 'architecture', label: 'Runtime overview' }] },
+			],
+			plugins: [
+				starlightTypeDoc({
+					entryPoints: packageDocs.map(({ name }) => `../../packages/${name}`),
+					tsconfig: '../../tsconfig.json',
+					sidebar: { label: 'API Reference', collapsed: true },
+					typeDoc: {
+						name: '@dark-star API Reference',
+						entryPointStrategy: 'packages',
+						entryFileName: 'index.md',
+						disableSources: true,
+						packageOptions: { entryPoints: ['src/index.ts'], readme: 'none' },
+					},
+				}),
+			],
+		}),
+	],
+});

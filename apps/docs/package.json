@@ -1,0 +1,21 @@
+{
+	"name": "@dark-star/docs",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "astro dev",
+		"build": "node check-examples.mjs && astro build",
+		"check:examples": "node check-examples.mjs",
+		"preview": "astro preview"
+	},
+	"devDependencies": {
+		"@astrojs/starlight": "^0.39.0",
+		"astro": "^6.4.8",
+		"remark-gfm": "4.0.1",
+		"starlight-typedoc": "^0.23.3",
+		"typedoc": "^0.28.20",
+		"typedoc-plugin-markdown": "^4.6.0",
+		"typescript": "~5.9.3",
+		"unist-util-visit": "^5.0.0"
+	}
+}

@@ -1,88 +1,15 @@
-# Errors
+# Errors and cleanup
 
-## Summary
+## Method errors
 
-Errors thrown inside workers are serialized into a `ThreadError` payload and rethrown on the caller side. Unknown method names and malformed responses also surface as errors.
+If an exposed method throws or rejects, the call rejects with an `Error`. Its name, message, and stack are preserved when available. The worker stays available for later calls.
 
-## API usage
+## Worker failures
 
-### TypeScript
+If a worker crashes, its unfinished calls reject and `ThreadHandle.onError()` handlers run. In a pool, `respawn: true` starts a fresh worker with the original settings. With `respawn: false`, the pool closes when a worker fails.
 
-`worker.ts`
+## Cleanup
 
-```ts
-import { expose } from '@dark-star/threads';
-
-const api = {
-	fail: (): never => {
-		throw new Error('boom');
-	}
-};
-
-export default expose(api);
-```
-
-`main.ts`
-
-```ts
-import { ThreadHandle } from '@dark-star/threads';
-
-const thread = new ThreadHandle<typeof import('./worker').default>(
-	new URL('./worker.ts', import.meta.url),
-	{ type: 'module' }
-);
-
-try {
-	await thread.api.fail();
-} catch (error) {
-	console.error(error);
-}
-
-thread.terminate();
-```
-
-### JavaScript
-
-```js
-import { ThreadHandle } from '@dark-star/threads';
-
-const run = async () => {
-	const thread = new ThreadHandle(
-		new URL('./worker.js', import.meta.url),
-		{ type: 'module' }
-	);
-
-	try {
-		await thread.api.fail();
-	} catch (error) {
-		console.error(error);
-	}
-
-	thread.terminate();
-};
-
-run();
-```
-
-## Architecture
-
-- `serializeError` captures `message`, plus `name` and `stack` when available.
-- Responses are marked `{ ok: false, error }` for failures.
-- `ThreadHandle` deserializes errors and rejects pending promises with an `Error` instance.
-- Unknown method names return an error response from `expose`.
-
-## Gotchas / Performance
-
-- Worker errors reject all pending calls and mark the handle as terminated.
-- `ThreadHandle.onError` handlers run after pending calls are rejected.
-- Errors thrown inside `onError` handlers are ignored.
-
-## Related links
-
-- [ThreadHandle](ThreadHandle.md)
-- [ThreadPool](ThreadPool.md)
-- [Expose](Expose.md)
-- [Transfers](Transfers.md)
-- [Runtime](Runtime.md)
-- [Architecture](Architecture.md)
-- [@dark-star/web-worker](../../web-worker/README.md)
+- **Dedicated workers.** Call `thread.terminate()` or `thread.dispose()` when finished. The handle rejects outstanding calls and stops accepting new ones. A runtime failure also closes the handle.
+- **Worker pools.** Call `pool.terminate()` or `pool.dispose()` to stop all workers. Active and queued calls reject, and calls to `waitForIdle()` finish. To finish existing jobs before closing, stop submitting new ones and await `pool.waitForIdle()` first.
+- **Scope-based disposal.** `ThreadHandle` and `ThreadPool` support `using` through `Symbol.dispose`.

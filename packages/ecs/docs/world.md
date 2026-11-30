@@ -1,88 +1,217 @@
-# Worlds and builders
+# World
 
-Worlds are created through builders to keep configuration explicit and deterministic.
+A world holds the entities, systems, and shared data for one simulation. Call `createWorld()` to start setting it up. Call `.build()` when the setup is complete. A **tick** advances the simulation by one step.
 
-- Use `createWorld()` in a shared bootstrap module. Export the configured builder as the default and pass that module's URL to `useThreads(count, import.meta.url)`. Call `.build()` on main. Each worker imports the same builder and builds its replica.
-- Main and workers register components, systems, events, and resources in the same order. Workers initialize their shared resources and apply any initial changes before resolving system parameters.
-- `useThreads(count, bootstrapPath)` enables ECS workers and allocates registry and event storage with `SharedArrayBuffer` when shared memory is available.
-- Single-threaded worlds use `ArrayBuffer`. A request for ECS workers falls back to one thread when shared memory is unavailable.
+## Configure the builder
 
-The built world exposes `registry`, `queries`, `events`, `commands`, `threads`, `systems`, `sync`, and `resources`.
+Register the components, systems, resources, and events that the world uses. Supply a singleton's initial value in `registerComponent()`. Use `addPlugin()` to add a [plugin](plugins.md) that groups registrations and startup callbacks for a feature.
 
-## Tick lifecycle
+| Builder method | Use |
+| --- | --- |
+| `registerComponent(Component)` | Make an entity component, tag, or relationship available to the world. |
+| `registerComponent(Singleton, initialValue)` | Set the starting value of a singleton. |
+| `registerSystem(system)` | Add a system to the schedule. |
+| `registerResource(Resource)` | Create a resource when the world builds. |
+| `registerEvent(Event)` | Make an event stream available to producers and readers. |
+| `registerThread(Thread)` | Make a dedicated worker available to main-thread systems. |
+| `addPlugin(callback)` | Call a function that configures feature registrations on the same builder. |
 
-Call `world.tick(deltaTime)` to advance the world. Calls made during an active tick return the same promise. The first call supplies the delta time for that tick. Call `tick()` again after it settles to advance the simulation.
+## Seed a world and run one-off work
 
-If a tick fails, its callers receive the same rejection. The world rejects further ticks and command commits. Dispose it and build a new world to continue.
+The clock system advances a singleton once per tick. The map plugin registers positions and places the first entity during startup. Application code places a second entity through `world.execute()` and reads back the clock and positions.
 
-Await `world.tick()` and `world.dispose()` from the code that drives the world. Disposal blocks new work, waits for accepted ticks and operations and any in-flight commit, then disposes resources and workers. Repeated disposal calls return the same promise.
+<!-- language-tabs -->
 
-`world.systems` exposes `enable()`, `disable()`, `pause()`, and `resume()`. The world calls the configured executor's `run()` and manages its lifecycle, including for custom executors.
+#### JavaScript
 
-## One-off callbacks
+```js
+import { EntityCommands, component, createWorld, f32, query, read, singleton, system, u32, write } from '@dark-star/ecs';
 
-`builder.onStartup(dependencies, callback)` runs once per main-world build. Startup callbacks run in registration order after singleton and resource initialization. Each callback's deferred entity commands are applied before the next callback. The initial worker snapshot includes the resulting state.
+const Clock = singleton({ tick: u32 });
+const Position = component({ x: f32 });
+const advanceClock = system([write(Clock)], (clock) => {
+	clock.tick++;
+});
+const positions = query()
+	.with(Position)
+	.select(read(Position));
 
-`world.execute(dependencies, callback)` runs on main at idle or after the active tick commits. Accepted operations and ticks execute serially. It returns a promise for the callback's result, after deferred commands and worker publication complete. The world stays at that boundary while an async callback runs. A callback failure rejects the operation and publishes changes already made. Await `execute()` from outside callbacks and systems that currently own the world boundary.
+const mapPlugin = (builder) => {
+	builder
+		.registerComponent(Position)
+		.onStartup([EntityCommands], (commands) => {
+			commands.spawn([Position], (position) => {
+				position.x = 20;
+			});
+		});
+};
 
-`world.onDispose(dependencies, callback)` registers shutdown work and returns a function that unregisters it. Hooks can read the world and its resources after active work finishes, before those services are released. Subsequent hooks and service cleanup continue if a hook fails.
-
-All three resolve system parameters when the callback runs. For a partitioned resource, inject the parent descriptor and select the region inside the callback. Systems receive their partition from the executor.
-
-```ts
 const world = await createWorld()
-	.registerComponent(Position)
-	.onStartup([EntityCommands], (commands) => {
-		commands.spawn([Position]);
-	})
+	.registerComponent(Clock, { tick: 0 })
+	.registerSystem(advanceClock)
+	.addPlugin(mapPlugin)
 	.build();
 
-const count = await world.execute([query().with(Position).select(Entity)], (rows) => {
+await world.tick(1 / 60);
+
+await world.execute([EntityCommands], (commands) => {
+	commands.spawn([Position], (position) => {
+		position.x = 24;
+	});
+});
+
+await world.execute([read(Clock), positions], (clock, rows) => {
+	console.log(clock.tick); // 1
+	rows.each((position) => {
+		console.log(position.x); // 20, then 24
+	});
+});
+```
+
+#### TypeScript
+
+```ts
+import { EntityCommands, component, createWorld, f32, query, read, singleton, system, u32, write } from '@dark-star/ecs';
+import type { WorldBuilder } from '@dark-star/ecs';
+
+const Clock = singleton({ tick: u32 });
+const Position = component({ x: f32 });
+const advanceClock = system([write(Clock)], (clock) => {
+	clock.tick++;
+});
+const positions = query()
+	.with(Position)
+	.select(read(Position));
+
+const mapPlugin = (builder: WorldBuilder) => {
+	builder
+		.registerComponent(Position)
+		.onStartup([EntityCommands], (commands) => {
+			commands.spawn([Position], (position) => {
+				position.x = 20;
+			});
+		});
+};
+
+const world = await createWorld()
+	.registerComponent(Clock, { tick: 0 })
+	.registerSystem(advanceClock)
+	.addPlugin(mapPlugin)
+	.build();
+
+await world.tick(1 / 60);
+
+await world.execute([EntityCommands], (commands) => {
+	commands.spawn([Position], (position) => {
+		position.x = 24;
+	});
+});
+
+await world.execute([read(Clock), positions], (clock, rows) => {
+	console.log(clock.tick); // 1
+	rows.each((position) => {
+		console.log(position.x); // 20, then 24
+	});
+});
+```
+
+<!-- /language-tabs -->
+
+## Ticks and application actions
+
+- **Advance.** Await `world.tick(deltaTime)` to run the next step. Pass elapsed time in seconds. If a tick is already running, another call waits for that same tick. The first call supplies its elapsed time.
+- **Execute.** Use `world.execute(dependencies, callback)` for one-off work, such as placing a tower after a click. The callback runs on main when the world is idle. Its promise finishes after the ECS applies queued changes and shares them with workers. If the callback throws, the promise rejects. Changes it already made still take effect.
+
+A tick failure rejects that tick and prevents further ticks and command commits on the failed world.
+
+## Startup callbacks
+
+Use `onStartup(parameters, callback)` for work that runs once when main builds a world. Use it to seed an arena, load initial application state into a resource, or spawn the first wave of enemies. Startup runs after configured singleton values and resources are ready.
+
+Startup callbacks run in registration order. The ECS applies each callback's queued commands before starting the next callback. Use two callbacks to create a parent and its children.
+
+1. Spawn the parent in the first callback.
+2. Pass a selector for the parent to the second callback and read its live ID.
+3. Spawn the children with links to the parent. See [Relationships](relationships.md#attach-and-remove-a-link).
+
+Workers receive the resulting world state when they start.
+
+## System controls
+
+Use `world.systems` with a registered system to temporarily stop or resume its work. This continues the clock example above.
+
+```js
+world.systems.pause(advanceClock);
+await world.tick(1 / 60); // The clock system does not run.
+world.systems.resume(advanceClock);
+```
+
+Use `disable()` and `enable()` when deactivating and reactivating a system for a game mode. Disabling resets the system's cadence counters. Pausing retains them.
+
+## Build a world with workers
+
+The bootstrap defines a position component, registers a parallel movement system, and spawns 16,384 entities. The startup callback runs once on main. When the world ticks, the executor distributes batches from the movement query across the available threads.
+
+`useThreads(4, import.meta.url)` requests four workers alongside main. Use `useThreads(1)` to run on the calling thread. The modules below use the same code in both languages. Use `.mjs` for JavaScript or compile `.mts` sources to the shown `.mjs` files for TypeScript.
+
+**`simulation.mjs`**
+
+```js
+import { EntityCommands, component, createWorld, f32, query, read, write } from '@dark-star/ecs';
+
+const Position = component({ x: f32 });
+export const positions = query()
+	.with(Position)
+	.select(read(Position));
+
+const move = query()
+	.with(Position)
+	.select(write(Position))
+	.system((rows) => {
+		for (const [count, position] of rows) {
+			for (let row = 0; row < count; row++) {
+				position.x[row] += 1;
+			}
+		}
+	})
+	.parallel();
+
+export default createWorld()
+	.useThreads(4, import.meta.url)
+	.registerComponent(Position)
+	.registerSystem(move)
+	.onStartup([EntityCommands], (commands) => {
+		commands.spawn(16_384, [Position], (position, index) => {
+			position.x = index;
+		});
+	});
+```
+
+Build and tick the world from the application's entry point. The inspection counts positions greater than zero. The entity that started at zero should now count alongside the other entities.
+
+**`main.mjs`**
+
+```js
+import simulation, { positions } from './simulation.mjs';
+
+const world = await simulation.build();
+await world.tick();
+
+const moved = await world.execute([positions], (rows) => {
 	let total = 0;
-	for (const [size] of rows) {
-		total += size;
+	for (const [count, position] of rows) {
+		for (let row = 0; row < count; row++) {
+			if (position.x[row] > 0) {
+				total++;
+			}
+		}
 	}
 	return total;
 });
 
-world.onDispose([], () => renderer.dispose());
+console.log(moved); // 16384
 ```
 
-## Resources
+See [Multithreading](threading.md) for how the scheduler distributes work and the browser shared-memory requirements.
 
-Use `resource(create, options?)` or `resource(dependencies, create, options?)`. Register the returned `ResourceDescriptor` with `registerResource()` and pass it to systems with `read()` or `write()`.
-
-```ts
-const Config = singleton({ cellSize: f32 });
-
-const GridSettings = resource(
-	[read(Config)],
-	(config) => ({ cellSize: config.cellSize }),
-	{ mainThreadOnly: false },
-);
-
-const builder = createWorld()
-	.useThreads(4, import.meta.url)
-	.registerComponent(Config, { cellSize: 16 })
-	.registerResource(GridSettings);
-
-export default builder;
-```
-
-Resources default to main-thread-only. Set `mainThreadOnly: false` to create an instance in each ECS worker as well. Those factories require worker-resolvable dependencies. `world.resources.get(descriptor)` retrieves the local instance.
-
-On main, `build()` registers components and attaches configured singleton values before calling every resource factory in dependency order. Each resolved dependency is passed as a positional argument in the order declared. After every main-world instance exists, the world calls any synchronous `init()` hooks in dependency order. A factory can retain a dependency and then read its initialized state in `init()`.
-
-Pass resource descriptors directly as creation dependencies. For singleton components, `read(Config)` or `write(Config)` selects the view passed to the factory. Systems that use a live dependency should declare it as a parameter alongside the resource.
-
-Two readers of the same resource can share a stage. A writer runs in a separate stage from other users of that resource. Passing the descriptor directly to a system declares write access. An optional `conflictsWith(other, access)` callback adds conflicts when two descriptors access the same storage.
-
-The main world publishes startup changes after its `init()` pass. Workers create their instances from the same factories and load startup state through `applyChanges(delta)`. Each worker applies a resource's initial delta before creating its dependents. Workers use the same hook for later `WorldSync` updates. Deltas can contain cloneable values and shared buffer references.
-
-The runtime publishes deltas from main and workers before the next stage. `drainChanges()` returns pending local edits, and `applyChanges()` incorporates edits received from other threads. Each producer already holds its own edits. Keep order-dependent updates on one producer per stage. Concurrent producers should update disjoint regions or emit deltas that can be merged in any order.
-
-A parallel writer must follow the resource's concurrency rules. For scheduler conflict checks, the resource receives the other parameter and its own access mode.
-
-`ResourceLifecycle` describes optional `init()` and `dispose()` hooks. `ResourceChanges<TDelta>` describes the paired `drainChanges()` and `applyChanges(delta)` hooks. A worker-capable resource can provide both change hooks or omit both. A factory can return any instance that satisfies the hooks it provides.
-
-Resources can define a synchronous `dispose()` or `[Symbol.dispose]()` on the instance. Each world runs its resource disposers in reverse dependency order during shutdown.
+See [`WorldBuilder`](https://ana73l.github.io/dark-star/api/dark-star/ecs/classes/worldbuilder/) and [`World`](https://ana73l.github.io/dark-star/api/dark-star/ecs/interfaces/world/) in the API Reference.

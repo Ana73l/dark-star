@@ -11,7 +11,6 @@ import { ThreadHandle } from '@dark-star/threads';
 
 const thread = new ThreadHandle(new URL('./worker.ts', import.meta.url), { type: 'module' });
 const value = await thread.api.work();
-thread.terminate();
 ```
 
 ```js
@@ -20,7 +19,6 @@ import { ThreadHandle } from '@dark-star/threads';
 const run = async () => {
 	const thread = new ThreadHandle(new URL('./worker.js', import.meta.url), { type: 'module' });
 	const value = await thread.api.work();
-	thread.terminate();
 };
 
 run();
@@ -39,7 +37,7 @@ The payload contains a non-serializable value. Only structured clone values or t
 The worker might not be running, the method name might not be exposed, or the worker may have crashed. Verify the worker script path and the object passed to `expose`.
 
 **What happens when a worker crashes?**
-`ThreadHandle` rejects all pending calls and marks the handle as terminated. A `ThreadPool` can respawn workers when `respawn` is enabled.
+`ThreadHandle` rejects all pending calls. A `ThreadPool` can respawn workers when `respawn` is enabled.
 
 **Should I use a pool or a single handle?**
 Use `ThreadHandle` for serialized work or single long-running tasks. Use `ThreadPool` for parallelizable work.

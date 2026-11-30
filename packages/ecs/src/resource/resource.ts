@@ -301,15 +301,21 @@ export class ResourceDescriptor<
 	 *
 	 * const Counters = resource(() => ({ chunks: [new Uint32Array(64), new Uint32Array(64)] }));
 	 * const Chunks = Counters.partition((counters) => counters.chunks);
-	 * const increment = system([write(Chunks)], (chunk) => {
-	 * 	for (let index = 0; index < chunk.length; index++) {
-	 * 		chunk[index]++;
+	 * const increment = system(
+	 * 	[write(Chunks)],
+	 * 	(chunk) => {
+	 * 		for (let index = 0; index < chunk.length; index++) {
+	 * 			chunk[index]++;
+	 * 		}
 	 * 	}
-	 * }).parallel();
+	 * )
+	 * 	.parallel();
 	 *
-	 * const world = await createWorld().registerResource(Counters).registerSystem(increment).build();
+	 * const world = await createWorld()
+	 * 	.registerResource(Counters)
+	 * 	.registerSystem(increment)
+	 * 	.build();
 	 * await world.tick();
-	 * await world.dispose();
 	 * ```
 	 */
 	public partition<TPartition>(

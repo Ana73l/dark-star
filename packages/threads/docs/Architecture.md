@@ -11,7 +11,6 @@ import { ThreadHandle } from '@dark-star/threads';
 
 const thread = new ThreadHandle(new URL('./worker.ts', import.meta.url), { type: 'module' });
 const value = await thread.call('work', [1, 2]);
-thread.terminate();
 ```
 
 ```js
@@ -19,7 +18,6 @@ import { ThreadHandle } from '@dark-star/threads';
 
 const thread = new ThreadHandle(new URL('./worker.js', import.meta.url), { type: 'module' });
 const value = await thread.call('work', [1, 2]);
-thread.terminate();
 ```
 
 ## Architecture
@@ -46,10 +44,10 @@ Requests and responses use a stable shape:
 
 ### Thread pool scheduling
 
-- Each worker handles one in-flight call at a time.
-- Calls are dispatched round-robin across idle workers.
-- When all workers are busy, calls are queued FIFO.
-- `all()` waits for the pool to become idle, dispatches to all workers, and blocks the queue until completion.
+- Each worker handles one call at a time.
+- The pool takes turns assigning work to idle workers.
+- When all workers are busy, calls wait in the order they were submitted.
+- `all()` waits for the pool to finish its current work, calls every worker, and holds new work until those calls finish.
 
 ## Gotchas / Performance
 

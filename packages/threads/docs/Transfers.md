@@ -1,83 +1,100 @@
-# Transfers
+# Buffer transfers
 
-## Summary
+By default, sending a typed array copies its bytes. To move the buffer to a worker, send the array as an argument and list its `ArrayBuffer` in the third argument to `call()`. Use `transfer(value, transferList)` in the worker to move the buffer back.
 
-Transfers let large buffers move between threads without copying. Use transfer lists on requests and the `transfer(...)` helper for responses.
+## Normalize an audio buffer in place
 
-## API usage
+Normalize a recording so its loudest sample reaches full scale. `normalizeAudio()` transfers ownership of the input buffer and returns the normalized samples.
 
-### TypeScript
+<!-- language-tabs -->
 
-`worker.ts`
+#### JavaScript
 
-```ts
+**`audio.worker.mjs`**
+
+```js
 import { expose, transfer } from '@dark-star/threads';
 
-const api = {
-	process: (buffer: ArrayBuffer): ArrayBuffer => {
-		const view = new Uint8Array(buffer);
-		for (let i = 0; i < view.length; i++) {
-			view[i] = view[i] ^ 0xff;
+export default expose({
+	normalize(samples) {
+		let peak = 0;
+		for (const sample of samples) {
+			peak = Math.max(peak, Math.abs(sample));
 		}
-		return transfer(buffer, [buffer]);
+
+		if (peak > 0) {
+			for (let index = 0; index < samples.length; index++) {
+				samples[index] /= peak;
+			}
+		}
+
+		return transfer(samples, [samples.buffer]);
 	}
-};
-
-export default expose(api);
+});
 ```
 
-`main.ts`
-
-```ts
-import { ThreadHandle } from '@dark-star/threads';
-
-const thread = new ThreadHandle<typeof import('./worker').default>(
-	new URL('./worker.ts', import.meta.url),
-	{ type: 'module' }
-);
-
-const buffer = new ArrayBuffer(1024);
-const result = await thread.call('process', [buffer], [buffer]);
-
-thread.terminate();
-```
-
-### JavaScript
+**`audio.mjs`**
 
 ```js
 import { ThreadHandle } from '@dark-star/threads';
 
-const run = async () => {
-	const thread = new ThreadHandle(
-		new URL('./worker.js', import.meta.url),
-		{ type: 'module' }
-	);
+const thread = new ThreadHandle(new URL('./audio.worker.mjs', import.meta.url));
 
-	const buffer = new ArrayBuffer(1024);
-	const result = await thread.call('process', [buffer], [buffer]);
+export const normalizeAudio = (samples) => thread.call('normalize', [samples], [samples.buffer]);
 
-	thread.terminate();
-};
-
-run();
+const normalized = await normalizeAudio(new Float32Array([0.25, -0.5]));
+console.log(normalized); // Float32Array [0.5, -1]
 ```
 
-## Architecture
+#### TypeScript
 
-Transfers are forwarded to the platform `postMessage` call. When a value is transferred, ownership moves to the receiver, and the sender sees a detached buffer.
+**`audio.worker.mts`**
 
-## Gotchas / Performance
+```ts
+import { expose, transfer } from '@dark-star/threads';
 
-- Transferred buffers are detached on the sender side.
-- Only transferable values are allowed in transfer lists (ArrayBuffer, MessagePort, etc).
-- `SharedArrayBuffer` is not transferable; it is shared by design.
+export default expose({
+	normalize(samples: Float32Array<ArrayBuffer>) {
+		let peak = 0;
+		for (const sample of samples) {
+			peak = Math.max(peak, Math.abs(sample));
+		}
 
-## Related links
+		if (peak > 0) {
+			for (let index = 0; index < samples.length; index++) {
+				samples[index] /= peak;
+			}
+		}
 
-- [Expose](Expose.md)
-- [ThreadHandle](ThreadHandle.md)
-- [ThreadPool](ThreadPool.md)
-- [Errors](Errors.md)
-- [Runtime](Runtime.md)
-- [Architecture](Architecture.md)
-- [@dark-star/web-worker](../../web-worker/README.md)
+		return transfer(samples, [samples.buffer]);
+	}
+});
+```
+
+**`audio.mts`**
+
+```ts
+import { ThreadHandle } from '@dark-star/threads';
+
+const thread = new ThreadHandle(new URL('./audio.worker.mjs', import.meta.url));
+
+export const normalizeAudio = async (samples: Float32Array<ArrayBuffer>) => {
+	const normalized = await thread.call('normalize', [samples], [samples.buffer]);
+	return normalized as Float32Array<ArrayBuffer>;
+};
+
+const normalized = await normalizeAudio(new Float32Array([0.25, -0.5]));
+console.log(normalized[0], normalized[1]); // 0.5 -1
+```
+
+<!-- /language-tabs -->
+
+Once the worker receives the buffer, the original array can no longer read those bytes. Use the array returned by the worker to access the samples.
+
+## Work with transferred data
+
+- **Send.** Include the typed array in the argument list and its buffer in the transfer list. The sender gives up access to the buffer.
+- **Return.** Put the result in `transfer()` on the worker side. The call resolves with the returned value.
+- **Pool calls.** Use one transferable buffer per destination. For a broadcast, supply separate transfer lists indexed by worker.
+
+Use [a dedicated worker](ThreadHandle.md) when the same thread should retain state between calls.

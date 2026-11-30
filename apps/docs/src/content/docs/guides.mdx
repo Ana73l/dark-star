@@ -1,0 +1,36 @@
+---
+title: Guide
+description: Learn the @dark-star ECS by topic, from defining components to running systems across workers.
+---
+
+import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+## Getting started
+
+<CardGrid>
+	<LinkCard title="Quickstart" href="/dark-star/guides/ecs/" description="Install the ECS, create a world, and run a movement system." />
+</CardGrid>
+
+## Core concepts
+
+- [Entities](./ecs/entities/). Create entities, keep their IDs, and address them from later callbacks.
+- [Components](./ecs/components/). Define typed fields, tags, and singleton data.
+- [Systems](./ecs/systems/). Declare parameters and order reads and writes within a tick.
+- [Queries](./ecs/queries/). Filter entities and select the data to read or update.
+- [World](./ecs/world/). Configure a world with the builder, seed it at startup, and advance it from application code.
+- [Plugins](./ecs/plugins/). Group a feature's registrations and reuse them in different worlds.
+- [Archetypes](./ecs/archetypes/). Reuse component sets for spawning and querying.
+- [Resources](./ecs/resources/). Inject application services and share partitioned data across workers.
+- [Multithreading](./ecs/threading/). Bootstrap workers and distribute simulation work.
+- [Relationships](./ecs/relationships/). Build a hierarchy with commands, then query its children and descendants.
+- [Commands](./ecs/commands/). Defer spawning, removal, and component changes until a sync point.
+- [Events](./ecs/events/). Publish and read event data from systems.
+
+Each chapter shows one part of the ECS. See [World](./ecs/world/) to set up a complete simulation. A single code block works in both JavaScript and TypeScript. When the code differs, choose a language tab.
+
+## Follow a projectile across ticks
+
+1. A firing [system](./ecs/systems/) queues a spawn from the projectile [archetype](./ecs/archetypes/). The world applies the command at the end of the tick.
+2. On the next tick, a [query](./ecs/queries/) finds the projectile. Movement reads its velocity and writes its position.
+3. An impact system runs after movement. It reads the new position, emits a hit [event](./ecs/events/), and queues destruction. An ordered damage system reads that event and updates the target's health.
+4. The tick-end commit removes the projectile. Queries on the next tick see the surviving entities.

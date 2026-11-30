@@ -1,0 +1,136 @@
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, posix, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { visit } from 'unist-util-visit';
+
+const repository = 'https://github.com/Ana73l/dark-star';
+const blobRoot = `${repository}/blob/master/`;
+const workspace = new URL('../../', import.meta.url);
+const docs = new URL('./src/content/docs/', import.meta.url);
+const generatedGuides = new URL('guides/', docs);
+const languageTabs = /^<!-- language-tabs -->\r?\n\r?\n#### JavaScript\r?\n([\s\S]*?)^#### TypeScript\r?\n([\s\S]*?)^<!-- \/language-tabs -->\r?$/gm;
+
+export const packageDocs = [
+	{
+		name: 'ecs',
+		entry: 'quickstart',
+		pages: ['entities', 'components', 'systems', 'queries', 'world', 'plugins', 'archetypes', 'resources', 'threading', 'relationships', 'commands', 'events'],
+	},
+	{ name: 'entities', pages: ['components', 'archetypes', 'registry', 'relationships', 'queries', 'entity-ids'] },
+	{ name: 'schema', pages: ['Fields', 'AoS', 'SoA', 'AlignmentAndSize'] },
+	{ name: 'threads', pages: ['ThreadHandle', 'ThreadPool', 'Transfers', 'Errors', 'Runtime'] },
+	{ name: 'web-worker', pages: ['messaging', 'runtime'] },
+];
+
+const sources = new Map();
+
+for (const { name, entry = 'Docs', pages } of packageDocs) {
+	sources.set(`packages/${name}/docs/${entry}.md`, `guides/${name}`);
+	for (const page of pages) {
+		sources.set(`packages/${name}/docs/${page}.md`, `guides/${name}/${page.toLowerCase()}`);
+	}
+}
+
+const guideSources = new Map(Array.from(sources, ([source, route]) => [route, source]));
+
+async function writeGuide(source, route) {
+	const markdown = await readFile(new URL(source, workspace), 'utf8');
+	const heading = /^# (.+)\r?\n/.exec(markdown);
+	if (!heading) {
+		throw new Error(`Expected a top-level heading in ${source}`);
+	}
+
+	const title = JSON.stringify(heading[1].trim());
+	const editUrl = JSON.stringify(`${repository}/edit/master/${source}`);
+	const body = markdown.slice(heading[0].length);
+	const tabbedBody = body.replace(languageTabs, (_, javascript, typescript) => {
+		const panels = [
+			`<TabItem label="JavaScript">\n\n${javascript.trim()}\n\n</TabItem>`,
+			`<TabItem label="TypeScript">\n\n${typescript.trim()}\n\n</TabItem>`,
+		];
+		return `<Tabs syncKey="example-language">\n${panels.join('\n')}\n</Tabs>`;
+	});
+	const usesTabs = tabbedBody !== body;
+	const imports = usesTabs ? "\nimport { Tabs, TabItem } from '@astrojs/starlight/components';\n" : '';
+	const output = new URL(`${route}.${usesTabs ? 'mdx' : 'md'}`, docs);
+
+	await mkdir(dirname(fileURLToPath(output)), { recursive: true });
+	await writeFile(output, `---\ntitle: ${title}\neditUrl: ${editUrl}\n---\n${imports}${tabbedBody}`);
+	await rm(new URL(`${route}.${usesTabs ? 'md' : 'mdx'}`, docs), { force: true });
+}
+
+export function prepareGuides() {
+	return {
+		name: 'package-guides',
+		hooks: {
+			async 'astro:config:setup'({ command, logger, updateConfig }) {
+				if (command === 'preview') {
+					return;
+				}
+
+				if (command === 'dev') {
+					const inputs = new Map(Array.from(sources, ([source, route]) => [
+						fileURLToPath(new URL(source, workspace)),
+						[source, route],
+					]));
+
+					updateConfig({
+						vite: {
+							plugins: [
+								{
+									name: 'watch-package-guides',
+									configureServer(server) {
+										let pending = Promise.resolve();
+										server.watcher.add([...inputs.keys()]);
+										server.watcher.on('change', (file) => {
+											const entry = inputs.get(resolve(file));
+											if (entry) {
+												pending = pending.then(() => writeGuide(...entry)).catch((error) => {
+													logger.error(String(error));
+												});
+											}
+										});
+									},
+								},
+							],
+						},
+					});
+				}
+
+				await rm(generatedGuides, { recursive: true, force: true });
+				await Promise.all(Array.from(sources, ([source, route]) => writeGuide(source, route)));
+			},
+		},
+	};
+}
+
+export function linkPackageDocs({ site, base }) {
+	const published = `${site}${base}/`;
+
+	return (tree, file) => {
+		const route = relative(fileURLToPath(docs), file.path).split(sep).join('/').replace(/\.mdx?$/, '');
+		const source = guideSources.get(route);
+
+		visit(tree, ['link', 'definition'], (node) => {
+			let url = node.url;
+			if (url.startsWith(published)) {
+				node.url = url.slice(site.length);
+				return;
+			}
+
+			if (url.startsWith(blobRoot)) {
+				url = url.slice(blobRoot.length);
+			} else if (source && /^(?:\.\.?\/)?[^:/?#]+(?:\/[^:/?#]+)*\.md(?:#.*)?$/i.test(url)) {
+				url = posix.join(posix.dirname(source), url);
+			} else {
+				return;
+			}
+
+			const [path, fragment] = url.split('#');
+			const target = sources.get(path);
+			const suffix = fragment ? `#${fragment}` : '';
+
+			node.url = target ? `${base}/${target}/${suffix}` : `${blobRoot}${url}`;
+		});
+	};
+}

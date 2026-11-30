@@ -1,98 +1,36 @@
-# Schema Docs
+# Binary schemas
 
-## Summary
+A schema describes what goes into a binary record. For example, a waypoint might have two floating-point coordinates and a text label. A view reads and writes those values as JavaScript properties. TypeScript gets their types from the schema.
 
-`@dark-star/schema` defines field descriptors and view factories for Array-of-Structs (AoS) and Struct-of-Arrays (SoA) layouts. It focuses on data layout, alignment, and buffer-backed access.
+## Install
 
-## API usage
-
-```ts
-import {
-	createMutableSchemaViewClassAoS,
-	createMutableSchemaViewClassSoA,
-	float32,
-	normalizeSchema,
-	sizeOf
-} from '@dark-star/schema';
-
-const Point = normalizeSchema({ x: float32, y: float32 });
-
-const AoSView = createMutableSchemaViewClassAoS(Point);
-const buffer = new ArrayBuffer(sizeOf(Point));
-const aos = new AoSView(new DataView(buffer));
-
-aos.x = 1;
-aos.y = 2;
-
-const SoAView = createMutableSchemaViewClassSoA(Point);
-const arrays = { x: new Float32Array(4), y: new Float32Array(4) };
-const soa = new SoAView(arrays, 0);
-
-soa.x = 3;
-soa.y = 4;
+```sh
+npm install @dark-star/schema
 ```
 
-```js
-import {
-	createMutableSchemaViewClassAoS,
-	createMutableSchemaViewClassSoA,
-	float32,
-	normalizeSchema,
-	sizeOf
-} from '@dark-star/schema';
-
-const Point = normalizeSchema({ x: float32, y: float32 });
-
-const AoSView = createMutableSchemaViewClassAoS(Point);
-const buffer = new ArrayBuffer(sizeOf(Point));
-const aos = new AoSView(new DataView(buffer));
-
-aos.x = 1;
-aos.y = 2;
-
-const SoAView = createMutableSchemaViewClassSoA(Point);
-const arrays = { x: new Float32Array(4), y: new Float32Array(4) };
-const soa = new SoAView(arrays, 0);
-
-soa.x = 3;
-soa.y = 4;
+```sh
+pnpm add @dark-star/schema
 ```
 
-## Architecture
+Use a runtime with [`Float16Array` support](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Float16Array).
 
-A schema is a map of field names to field descriptors. View class factories apply property descriptors for each field, so reads and writes map to buffer offsets (AoS) or array indices (SoA). Alignment rules control how fields are laid out in AoS structs and how large each struct is.
+## Choose a storage layout
 
-## Gotchas / Performance
+| Layout | Choose it when | Input to the view |
+| --- | --- | --- |
+| [Array of structs (AoS)](AoS.md) | A file, message, or other format stores every field of a record together. | A `DataView` and a record's byte offset. |
+| [Structure of arrays (SoA)](SoA.md) | Work frequently processes a single field across many records. | A typed array per field and a record index. |
 
-- Use `normalizeSchema` to reduce padding in AoS layouts.
-- `float16` requires `Float16Array` support in the runtime.
-- `string8` and `string16` are fixed-length and may truncate values.
+Use the same field definitions with either layout. Choose a view that matches the way the bytes are stored. A readonly view reads the latest values, including changes made through another view.
 
-## Related links
+## Work with a buffer
 
-### Getting Started
+1. [Define the fields](Fields.md) and their storage widths.
+2. For contiguous records, [calculate the stride and padding](AlignmentAndSize.md) before allocating the buffer.
+3. Open a view over the bytes or columns. Write through a mutable view or use a readonly view to inspect the values.
 
-- [Quickstart](Quickstart.md)
-- [Fields overview](Fields.md)
+See the [Schema API Reference](https://ana73l.github.io/dark-star/api/dark-star/schema/) for view factories and layout helpers.
 
-### Manuals
+## Cleanup
 
-- [Fields](Fields.md)
-- [Normalization](Normalization.md)
-- [AoS views](AoS.md)
-- [SoA views](SoA.md)
-- [Views](Views.md)
-- [Alignment and size](AlignmentAndSize.md)
-- [Strings](Strings.md)
-
-### FAQ / Glossary
-
-- [Glossary](Glossary.md)
-- [FAQ](FAQ.md)
-
-### Cross-package
-
-- [Entities README](../../entities/README.md)
-- [Entities Docs](../../entities/docs/Docs.md)
-- [ECS README](../../ecs/README.md)
-- [ECS Docs](../../ecs/docs/Docs.md)
+Views retain references to the buffers or columns supplied at construction. Release references to both the views and their backing storage when the data is no longer needed. For shared storage, each thread releases its own references.

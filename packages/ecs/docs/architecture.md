@@ -1,19 +1,9 @@
 # Architecture
 
-The ECS runtime is layered:
+`@dark-star/entities` stores entities. It groups entities with the same components into tables and breaks each table into groups of rows called pages. Queries use the tables to find matching data.
 
-1) Entities (@dark-star/entities)
-   - Archetype tables and pages
-   - Component metadata and ids
-   - Query registry and table matching
+`@dark-star/ecs` runs systems on top of that storage. A world can run systems on main or share work with workers. The scheduler uses each system's declared reads, writes, and order to decide which jobs can run together.
 
-2) ECS (@dark-star/ecs)
-   - World lifecycle and builders
-   - System scheduling and execution
-   - Query selectors and results
-   - Command buffers and synchronization
-   - Worker runtime and synchronization payloads
+The ECS applies queued changes at the start and end of a tick. A system can also call `world.sync.commit()` when another system needs those changes in the same tick. Main applies changes to entity storage and tells the workers how to find the affected data. Workers share events and resource updates between groups of systems.
 
-Both executors apply pending main-thread commands before running systems and commit remaining commands at tick end. An ordered system can also call `world.sync.commit()` for mid-tick visibility.
-
-The local executor runs systems in order. The pooled executor dispatches systems and query shards in stages and publishes pending events and resource deltas after each stage. The main thread applies structural changes and publishes new tables, table pages, and entity index pages to the workers.
+See [Architecture](https://ana73l.github.io/dark-star/architecture/) and [Commands](commands.md) for more detail.

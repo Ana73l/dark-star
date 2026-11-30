@@ -11,7 +11,9 @@ pnpm run build
 pnpm --filter @dark-star/example-ecs run dev
 ```
 
-Open [the battlefield](http://127.0.0.1:4174). Select **Build cannon** to reveal the grid across all grass in Ironwood. Click a green cell to build for 75 gold. A cannon inside a bend can cover more than one stretch of road. Turn off build mode and click a cannon to see its stats and upgrade it. Upgrades cost 120 and 190 gold and improve damage, range, and firing rate. Kills pay for reinforcements, and you can build and upgrade between waves and during an assault.
+Open [the battlefield](http://127.0.0.1:4174) and choose **Build cannon**. Click a green cell to place a cannon for 75 gold. A cannon inside a bend can cover more than one stretch of road.
+
+Turn off build mode and click an existing cannon to see its stats and upgrade it. Upgrades cost 120 and 190 gold and improve damage, range, and firing rate. Kills pay for reinforcements. Build and upgrade between waves or during an assault.
 
 Move the pointer to a screen edge to pan in that direction. Drag to orbit, Shift-drag to pan manually, and scroll to zoom. Choose a sector or click a spot in **Overview** to inspect it. **Pause** freezes combat, movement, and wave progression while the camera and presentation continue.
 

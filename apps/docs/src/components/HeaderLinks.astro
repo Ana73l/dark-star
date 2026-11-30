@@ -1,0 +1,48 @@
+---
+import SocialIcons from '@astrojs/starlight/components/SocialIcons.astro';
+
+const { id, siteTitleHref } = Astro.locals.starlightRoute;
+const sections = [
+	{ label: 'Guide', slug: 'guides' },
+	{ label: 'API Reference', slug: 'api' },
+	{ label: 'Architecture', slug: 'architecture' },
+];
+---
+
+<nav aria-label="Documentation sections">
+	{sections.map(({ label, slug }) => (
+		<a href={`${siteTitleHref}${slug}/`} aria-current={id.split('/')[0] === slug ? 'true' : undefined}>
+			{label}
+		</a>
+	))}
+</nav>
+<SocialIcons />
+
+<style>
+	nav {
+		display: none;
+		gap: 0.25rem;
+		white-space: nowrap;
+	}
+
+	nav a {
+		border-radius: 0.45rem;
+		color: var(--sl-color-gray-2);
+		font-size: var(--sl-text-sm);
+		font-weight: 500;
+		padding: 0.35rem 0.65rem;
+		text-decoration: none;
+	}
+
+	nav a:hover,
+	nav a[aria-current] {
+		color: var(--sl-color-accent-high);
+		background: var(--sl-color-accent-low);
+	}
+
+	@media (min-width: 64rem) {
+		nav {
+			display: flex;
+		}
+	}
+</style>

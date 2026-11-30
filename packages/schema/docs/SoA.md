@@ -1,75 +1,68 @@
-# SoA
+# Structure of arrays
 
-## Summary
+A structure of arrays stores each field in a separate typed array. In the example below, `tick[1]` and `voltage[1]` belong to the same record. Use a view to read one record by its index, or work directly with an array to update one field across all records.
 
-SoA views expose schema fields over typed arrays. Each view instance points at an array index across all field arrays.
+## Update a telemetry sample
 
-## API usage
+Correct a voltage reading and set its alarm through a record view. The updated values appear in the backing columns.
 
-```ts
-import {
-	createMutableSchemaViewClassSoA,
-	createReadonlySchemaViewClassSoA,
-	float32
-} from '@dark-star/schema';
+<!-- language-tabs -->
 
-const Vec2 = { x: float32, y: float32 };
-const MutableVec2 = createMutableSchemaViewClassSoA(Vec2);
-const ReadonlyVec2 = createReadonlySchemaViewClassSoA(Vec2);
-
-const arrays = {
-	x: new Float32Array(8),
-	y: new Float32Array(8)
-};
-
-const first = new MutableVec2(arrays, 0);
-const second = new ReadonlyVec2(arrays, 1);
-
-first.x = 5;
-first.y = 6;
-
-const x2 = second.x;
-const y2 = second.y;
-```
+#### JavaScript
 
 ```js
-import {
-	createMutableSchemaViewClassSoA,
-	createReadonlySchemaViewClassSoA,
-	float32
-} from '@dark-star/schema';
+import { bool, createMutableSchemaViewClassSoA, float32, uint32 } from '@dark-star/schema';
 
-const Vec2 = { x: float32, y: float32 };
-const MutableVec2 = createMutableSchemaViewClassSoA(Vec2);
-const ReadonlyVec2 = createReadonlySchemaViewClassSoA(Vec2);
-
-const arrays = {
-	x: new Float32Array(8),
-	y: new Float32Array(8)
+const Reading = { tick: uint32, voltage: float32, alarm: bool };
+const ReadingView = createMutableSchemaViewClassSoA(Reading);
+const columns = {
+	tick: new Uint32Array([100, 101, 102]),
+	voltage: new Float32Array([3.25, 3.5, 3.5]),
+	alarm: new Uint8Array(3)
 };
 
-const first = new MutableVec2(arrays, 0);
-const second = new ReadonlyVec2(arrays, 1);
+const reading = new ReadingView(columns, 1);
+reading.voltage += 0.25;
+reading.alarm = reading.voltage > 3.5;
 
-first.x = 5;
-first.y = 6;
-
-const x2 = second.x;
-const y2 = second.y;
+console.log(reading.tick, reading.voltage, reading.alarm); // 101 3.75 true
+console.log(columns.voltage[1], columns.alarm[1]); // 3.75 1
 ```
 
-## Architecture
+#### TypeScript
 
-SoA views store a reference to the array container in `__arrays` and an `__index` that selects the row. Field descriptors read and write `__arrays[fieldName][__index]`.
+```ts
+import { bool, createMutableSchemaViewClassSoA, float32, uint32 } from '@dark-star/schema';
+import type { SoAContainer } from '@dark-star/schema';
 
-## Gotchas / Performance
+const Reading = { tick: uint32, voltage: float32, alarm: bool };
+const ReadingView = createMutableSchemaViewClassSoA(Reading);
+const columns = {
+	tick: new Uint32Array([100, 101, 102]),
+	voltage: new Float32Array([3.25, 3.5, 3.5]),
+	alarm: new Uint8Array(3)
+} satisfies SoAContainer<typeof Reading>;
 
-- All arrays must be preallocated to the desired element count.
-- Use typed arrays that match each field type.
-- SoA layouts are often cache-friendly for iterating a single field across many rows.
+const reading = new ReadingView(columns, 1);
+reading.voltage += 0.25;
+reading.alarm = reading.voltage > 3.5;
 
-## Related links
+console.log(reading.tick, reading.voltage, reading.alarm); // 101 3.75 true
+console.log(columns.voltage[1], columns.alarm[1]); // 3.75 1
+```
 
-- [AoS](AoS.md)
-- [Views](Views.md)
-- [Fields](Fields.md)
+<!-- /language-tabs -->
+
+## Prepare the columns
+
+| Factory                                    | Returns                                         |
+| ------------------------------------------ | ----------------------------------------------- |
+| `createMutableSchemaViewClassSoA(schema)`  | A view class with writable field properties.    |
+| `createReadonlySchemaViewClassSoA(schema)` | A view class with getter-only field properties. |
+
+- **Columns.** Pass one typed array per field, using the matching storage class from the field table. `SoAContainer<S>` describes the field-to-array map.
+- **Record capacity.** Reserve one array element per record for numeric, boolean, and character fields. For a string field, reserve `count * maxLength` elements.
+- **Record index.** Construct a view with `new View(columns, index)`. The index selects a record across all columns and defaults to `0`.
+- **Column access.** Use the typed arrays directly for column-wide work.
+
+Choose the backing array for each field from [the field table](Fields.md). Allocate enough space for the same number of records in every column. The view reads and writes the supplied arrays in place.

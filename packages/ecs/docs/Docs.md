@@ -1,58 +1,20 @@
-# ECS Docs
+# ECS Guide
 
-## Summary
+Start with the [Quickstart](quickstart.md) to create a world and run a movement system.
 
-Documentation index for `@dark-star/ecs`.
+## Core concepts
 
-## API usage
+- [Entities](entities.md). Spawn entities and use their IDs.
+- [Components](components.md). Define typed fields, tags, and singletons.
+- [Systems](systems.md). Declare access and order systems.
+- [Queries](queries.md). Match entities and select which data to read or write.
+- [World](world.md). Configure a builder and run the world from application code.
+- [Plugins](plugins.md). Group the registrations for a feature and compose plugins.
+- [Archetypes](archetypes.md). Spawn and query reusable component sets.
+- [Resources](resources.md). Inject application state and share data across workers.
+- [Multithreading](threading.md). Bootstrap workers and split work across threads.
+- [Relationships](relationships.md). Connect entities, bind query targets, and traverse a hierarchy.
+- [Commands and structural changes](commands.md). Spawn, update, and remove entities at sync points.
+- [Events](events.md). Publish and read event data from systems.
 
-```ts
-import { MainWorld } from '@dark-star/ecs';
-import { component } from '@dark-star/entities';
-import { f32 } from '@dark-star/schema';
-
-const Position = component({ x: f32, y: f32 });
-const world = await MainWorld.create({ components: [Position] });
-await world.dispose();
-```
-
-```js
-import { MainWorld } from '@dark-star/ecs';
-import { component } from '@dark-star/entities';
-import { f32 } from '@dark-star/schema';
-
-const Position = component({ x: f32, y: f32 });
-const world = await MainWorld.create({ components: [Position] });
-await world.dispose();
-```
-
-## Architecture
-
-The ECS layer builds on entities and schema to provide systems and scheduling.
-
-## Gotchas / Performance
-
-- Parallel execution depends on worker availability and shared memory support.
-
-## Related links
-
-### Getting Started
-
-- [README](../README.md)
-
-### Manuals
-
-- [Overview](overview.md)
-- [World](world.md)
-- [Systems](systems.md)
-- [Queries](queries.md)
-- [Commands](commands.md)
-- [Events](events.md)
-- [Threading](threading.md)
-- [Architecture](architecture.md)
-
-### Cross-package
-
-- [Entities README](../../entities/README.md)
-- [Entities Docs](../../entities/docs/Docs.md)
-- [Schema README](../../schema/README.md)
+See the [API Reference](https://ana73l.github.io/dark-star/api/dark-star/ecs/) for individual types and methods. The [Architecture guide](https://ana73l.github.io/dark-star/architecture/) covers storage, scheduling, and synchronization.

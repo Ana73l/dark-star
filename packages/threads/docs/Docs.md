@@ -1,92 +1,27 @@
-# Threads Documentation
+# Running tasks on workers
 
-## Summary
+`@dark-star/threads` runs functions on background threads. Use `expose()` to list the functions a worker provides. Call them from the main thread and await their results.
 
-`@dark-star/threads` provides a small RPC layer on top of workers plus a simple thread pool. It exposes worker functions as async methods and handles request tracking, responses, errors, and transfer lists.
+## Install
 
-## Getting Started
-
-- [Quickstart](Quickstart.md)
-- [Single worker vs pool](ThreadHandle.md)
-
-## Manuals
-
-- [ThreadHandle](ThreadHandle.md)
-- [ThreadPool](ThreadPool.md)
-- [Expose](Expose.md)
-- [Transfers](Transfers.md)
-- [Errors](Errors.md)
-- [Runtime](Runtime.md)
-
-## FAQ / Glossary
-
-- [Glossary](Glossary.md)
-- [FAQ](FAQ.md)
-
-## API usage
-
-```ts
-import { ThreadHandle, expose } from '@dark-star/threads';
-
-// worker.ts
-const api = {
-	add: (a: number, b: number): number => {
-		return a + b;
-	}
-};
-
-export default expose(api);
-
-// main.ts
-const thread = new ThreadHandle<typeof import('./worker').default>(
-	new URL('./worker.ts', import.meta.url),
-	{ type: 'module' }
-);
-const sum = await thread.api.add(1, 2);
-thread.terminate();
+```sh
+npm install @dark-star/threads
 ```
 
-```js
-import { ThreadHandle, expose } from '@dark-star/threads';
-
-// worker.js
-const api = {
-	add: (a, b) => {
-		return a + b;
-	}
-};
-
-export default expose(api);
-
-// main.js
-const thread = new ThreadHandle(new URL('./worker.js', import.meta.url), { type: 'module' });
-const sum = await thread.api.add(1, 2);
-thread.terminate();
+```sh
+pnpm add @dark-star/threads
 ```
 
-## Architecture
+## Choose how to run the work
 
-The library sends `{ id, method, args }` requests and receives `{ id, ok, value | error }` responses. `ThreadHandle` tracks pending calls by id. `ThreadPool` schedules work using a FIFO queue and one in-flight request per worker. See [Architecture](Architecture.md) for the full protocol and scheduling details.
+| Start here | Use it for |
+| --- | --- |
+| [Dedicated worker](ThreadHandle.md) | Keep state in one worker, or run stages of a computation on the same worker. |
+| [Worker pool](ThreadPool.md) | Distribute independent jobs across several workers with the same API. |
+| [Buffer transfers](Transfers.md) | Move large buffers between the caller and workers. |
+| [Errors and cleanup](Errors.md) | Handle failed calls, worker replacement, and shutdown. |
+| [Runtime setup](Runtime.md) | Load worker modules in browsers, Node.js, and Deno. |
 
-## Gotchas / Performance
+Calls through `.api` copy values into messages using structured cloning. To transfer a buffer with no byte copy, use `call()` with a transfer list. The TypeScript examples get the method types from the worker module's default export.
 
-- Use transfer lists for large buffers to avoid copies.
-- Use a pool when there is parallelizable work; a single handle is best for serialized tasks.
-- Worker startup has a cost, so keep handles/pools alive when used frequently.
-
-## Related links
-
-- [Quickstart](Quickstart.md)
-- [ThreadHandle](ThreadHandle.md)
-- [ThreadPool](ThreadPool.md)
-- [Expose](Expose.md)
-- [Transfers](Transfers.md)
-- [Errors](Errors.md)
-- [Runtime](Runtime.md)
-- [Architecture](Architecture.md)
-- [Glossary](Glossary.md)
-- [FAQ](FAQ.md)
-- [@dark-star/web-worker](../../web-worker/README.md)
-- [@dark-star/web-worker docs](../../web-worker/docs/Docs.md)
-- [@dark-star/ecs](../../ecs/README.md)
-- [@dark-star/ecs docs](../../ecs/docs/Docs.md)
+See the [Threads API Reference](https://ana73l.github.io/dark-star/api/dark-star/threads/).
