@@ -92,8 +92,10 @@
 }
 
 .hero-brand img {
-	inline-size: clamp(2.25rem, 5vw, 3rem);
+	inline-size: clamp(6rem, 17vw, 11rem);
 	block-size: auto;
+	aspect-ratio: 16 / 9;
+	object-fit: cover;
 	flex: none;
 }
 
