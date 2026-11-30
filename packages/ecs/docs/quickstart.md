@@ -30,7 +30,7 @@ The movement system walks batches of matching entities. Each batch starts with t
 
 Start at `(10, 5)` and add a velocity of `(1, 2)`. The spawn initializer writes both components before the first tick.
 
-```js
+```js title="movement.mjs"
 import { EntityCommands, component, createWorld, f32, query, read, write } from '@dark-star/ecs';
 
 const Position = component({ x: f32, y: f32 });

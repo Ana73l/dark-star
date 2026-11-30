@@ -297,25 +297,15 @@ export class ResourceDescriptor<
 	 *
 	 * @example
 	 * ```ts
-	 * import { createWorld, resource, system, write } from '@dark-star/ecs';
+	 * import { resource, system, write } from '@dark-star/ecs';
 	 *
-	 * const Counters = resource(() => ({ chunks: [new Uint32Array(64), new Uint32Array(64)] }));
-	 * const Chunks = Counters.partition((counters) => counters.chunks);
-	 * const increment = system(
-	 * 	[write(Chunks)],
-	 * 	(chunk) => {
-	 * 		for (let index = 0; index < chunk.length; index++) {
-	 * 			chunk[index]++;
-	 * 		}
+	 * const Wetlands = resource(() => ({ plots: [Float32Array.of(0.4, 0.9), Float32Array.of(0.3, 0.8)] }));
+	 * const WetlandPlots = Wetlands.partition((wetlands) => wetlands.plots);
+	 * const evaporate = system([write(WetlandPlots)], (moisture) => {
+	 * 	for (let cell = 0; cell < moisture.length; cell++) {
+	 * 		moisture[cell] = Math.max(0, moisture[cell] - 0.02);
 	 * 	}
-	 * )
-	 * 	.parallel();
-	 *
-	 * const world = await createWorld()
-	 * 	.registerResource(Counters)
-	 * 	.registerSystem(increment)
-	 * 	.build();
-	 * await world.tick();
+	 * });
 	 * ```
 	 */
 	public partition<TPartition>(
@@ -337,7 +327,7 @@ export class ResourceDescriptor<
  * ```ts
  * import { resource } from '@dark-star/ecs';
  *
- * const FrameStats = resource(() => ({ frames: 0 }));
+ * const PathCache = resource(() => new Map<string, readonly { x: number; y: number }[]>());
  * ```
  */
 export function resource<TResource>(
@@ -391,12 +381,15 @@ export function resource<const TDependencies extends SystemParameters, TResource
  *
  * @example
  * ```ts
- * import { resource } from '@dark-star/ecs';
+ * import { f32, read, resource, singleton } from '@dark-star/ecs';
  *
- * const CollisionsConfig = resource(() => ({ cellSize: 16 }), { mainThreadOnly: false });
- * const CollisionsGrid = resource(
- * 	[CollisionsConfig],
- * 	(config) => ({ cellSize: config.cellSize }),
+ * const Lighting = singleton({ maxDistance: f32 });
+ * const LightFalloff = resource(
+ * 	[read(Lighting)],
+ * 	({ maxDistance }) => Float32Array.from({ length: 256 }, (_, index) => {
+ * 		const distance = (index / 255) * maxDistance;
+ * 		return 1 / (1 + distance * distance);
+ * 	}),
  * 	{ mainThreadOnly: false },
  * );
  * ```

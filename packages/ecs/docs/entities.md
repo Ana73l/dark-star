@@ -45,26 +45,22 @@ The row view exposes the ID as `entity.id`. In batch iteration, the `Entity` sel
 
 ## Keep a reference across callbacks
 
-Store the ID when later work needs to address the same entity. This selection system chooses a low-battery drone and stores its ID in a resource. The inspection system looks up that entity after selection. It checks for a missing component or a destroyed entity through the result of `get()`.
-
-<!-- language-tabs -->
-
-#### JavaScript
+Store the ID when later work needs to address the same entity. This selection system chooses a low-battery drone and stores its ID in a singleton. Register `DroneSelection` with `NIL_ID` as its starting value. The inspection system then looks up the selected entity and checks whether its battery is still available.
 
 ```js
-import { Entity, component, entityLookup, f32, query, read, resource, system, write } from '@dark-star/ecs';
+import { Entity, NIL_ID, component, entityLookup, f32, query, read, singleton, system, u64, write } from '@dark-star/ecs';
 
 const Battery = component({ charge: f32 });
-const DroneSelection = resource(() => ({ id: undefined }));
+const DroneSelection = singleton({ id: u64 });
 const batteries = entityLookup(read(Battery));
 
 const selectLowBatteryDrone = query()
 	.with(Battery)
 	.select(Entity, read(Battery))
 	.system([write(DroneSelection)], (rows, selection) => {
-		selection.id = undefined;
+		selection.id = NIL_ID;
 		rows.each((entity, battery) => {
-			if (selection.id === undefined && battery.charge < 20) {
+			if (selection.id === NIL_ID && battery.charge < 20) {
 				selection.id = entity.id;
 			}
 		});
@@ -73,7 +69,7 @@ const selectLowBatteryDrone = query()
 const inspectSelection = system(
 	[read(DroneSelection), batteries],
 	(selection, lookup) => {
-		if (selection.id !== undefined) {
+		if (selection.id !== NIL_ID) {
 			const battery = lookup.get(selection.id, Battery);
 			if (battery) {
 				console.log('Selected drone charge:', battery.charge);
@@ -83,44 +79,6 @@ const inspectSelection = system(
 )
 	.after(selectLowBatteryDrone);
 ```
-
-#### TypeScript
-
-```ts
-import { Entity, component, entityLookup, f32, query, read, resource, system, write } from '@dark-star/ecs';
-import type { EntityId } from '@dark-star/ecs';
-
-const Battery = component({ charge: f32 });
-const DroneSelection = resource((): { id: EntityId | undefined } => ({ id: undefined }));
-const batteries = entityLookup(read(Battery));
-
-const selectLowBatteryDrone = query()
-	.with(Battery)
-	.select(Entity, read(Battery))
-	.system([write(DroneSelection)], (rows, selection) => {
-		selection.id = undefined;
-		rows.each((entity, battery) => {
-			if (selection.id === undefined && battery.charge < 20) {
-				selection.id = entity.id;
-			}
-		});
-	});
-
-const inspectSelection = system(
-	[read(DroneSelection), batteries],
-	(selection, lookup) => {
-		if (selection.id !== undefined) {
-			const battery = lookup.get(selection.id, Battery);
-			if (battery) {
-				console.log('Selected drone charge:', battery.charge);
-			}
-		}
-	}
-)
-	.after(selectLowBatteryDrone);
-```
-
-<!-- /language-tabs -->
 
 An `EntityId` is a `bigint` that belongs to the world that created it. Keep the whole ID. Part of it, called the generation, helps tell an old entity apart from a new one that reuses the same slot. Use `lookup.exists(id)` to check whether the entity is still alive and `lookup.has(id, Component)` to check whether it has a component.
 

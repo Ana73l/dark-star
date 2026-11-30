@@ -14,7 +14,7 @@ export const packageDocs = [
 	{
 		name: 'ecs',
 		entry: 'quickstart',
-		pages: ['entities', 'components', 'systems', 'queries', 'world', 'plugins', 'archetypes', 'resources', 'threading', 'relationships', 'commands', 'events'],
+		pages: ['entities', 'components', 'systems', 'queries', 'world', 'archetypes', 'resources', 'threading', 'relationships', 'commands', 'events', 'plugins'],
 	},
 	{ name: 'entities', pages: ['components', 'archetypes', 'registry', 'relationships', 'queries', 'entity-ids'] },
 	{ name: 'schema', pages: ['Fields', 'AoS', 'SoA', 'AlignmentAndSize'] },

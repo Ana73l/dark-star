@@ -1,0 +1,34 @@
+---
+import { Code } from '@astrojs/starlight/components';
+
+import quickstart from '../../../../packages/ecs/docs/quickstart.md?raw';
+
+const setup = /^```js title="movement\.mjs"\r?\n([\s\S]*?)\r?\n\r?\nawait world\.tick\(\);/m.exec(quickstart)?.[1];
+if (!setup) {
+	throw new Error('The Quickstart is missing the movement world setup');
+}
+
+const code = `${setup}
+
+const timeStep = 1 / 60;
+let lastFrameTime = performance.now();
+let accumulatedTime = 0;
+
+const frame = async () => {
+	const now = performance.now();
+	const elapsedTime = (now - lastFrameTime) / 1000;
+	lastFrameTime = now;
+	accumulatedTime = Math.min(accumulatedTime + elapsedTime, 4 * timeStep);
+
+	while (accumulatedTime >= timeStep) {
+		await world.tick(timeStep);
+		accumulatedTime -= timeStep;
+	}
+
+	requestAnimationFrame(frame);
+};
+
+requestAnimationFrame(frame);`;
+---
+
+<Code {code} lang="js" />

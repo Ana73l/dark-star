@@ -206,17 +206,17 @@ To process several independent parent entities, split the parents across jobs. G
 
 ## Parallel resource systems
 
-Use a [resource partition](resources.md#resource-partitions) when the work is divided into regions, such as tiles in a grid. This system gets one counter chunk each time it runs.
+Use a [resource partition](resources.md#resource-partitions) when the work can be divided into independent regions. This system fades old threats in a navigation map. Each invocation updates the cell values in one sector of the shared map.
 
 ```js
 import { system, write } from '@dark-star/ecs';
-import { Chunks } from './counters.mjs';
+import { ThreatSectors } from './threat-map.mjs';
 
-const incrementCounters = system(
-	[write(Chunks)],
-	(chunk) => {
-		for (let index = 0; index < chunk.length; index++) {
-			chunk[index]++;
+const fadeThreat = system(
+	[write(ThreatSectors)],
+	(sector) => {
+		for (let cell = 0; cell < sector.length; cell++) {
+			sector[cell] = Math.max(0, sector[cell] - 0.02);
 		}
 	}
 )

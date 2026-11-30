@@ -18,13 +18,13 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 - [Systems](./ecs/systems/). Declare parameters and order reads and writes within a tick.
 - [Queries](./ecs/queries/). Filter entities and select the data to read or update.
 - [World](./ecs/world/). Configure a world with the builder, seed it at startup, and advance it from application code.
-- [Plugins](./ecs/plugins/). Group a feature's registrations and reuse them in different worlds.
 - [Archetypes](./ecs/archetypes/). Reuse component sets for spawning and querying.
 - [Resources](./ecs/resources/). Inject application services and share partitioned data across workers.
 - [Multithreading](./ecs/threading/). Bootstrap workers and distribute simulation work.
 - [Relationships](./ecs/relationships/). Build a hierarchy with commands, then query its children and descendants.
 - [Commands](./ecs/commands/). Defer spawning, removal, and component changes until a sync point.
 - [Events](./ecs/events/). Publish and read event data from systems.
+- [Plugins](./ecs/plugins/). Group a feature's registrations and reuse them in different worlds.
 
 Each chapter shows one part of the ECS. See [World](./ecs/world/) to set up a complete simulation. A single code block works in both JavaScript and TypeScript. When the code differs, choose a language tab.
 
