@@ -1,0 +1,59 @@
+{
+    "name": "@dark-star/transforms2",
+    "version": "0.0.1",
+    "description": "2D position, rotation, and scale components for Dark Star ECS.",
+    "author": "ana73l",
+    "keywords": [
+        "ecs",
+        "entity-component-system",
+        "transforms",
+        "2d",
+        "game-development",
+        "simulation",
+        "typescript"
+    ],
+    "license": "Apache-2.0",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/Ana73l/dark-star.git",
+        "directory": "packages/plugins/transforms2"
+    },
+    "bugs": {
+        "url": "https://github.com/Ana73l/dark-star/issues"
+    },
+    "main": "dist/cjs/index.js",
+    "module": "dist/esm/index.js",
+    "types": "dist/esm/index.d.ts",
+    "exports": {
+        ".": {
+            "import": {
+                "types": "./dist/esm/index.d.ts",
+                "default": "./dist/esm/index.js"
+            },
+            "require": {
+                "types": "./dist/cjs/index.d.ts",
+                "default": "./dist/cjs/index.js"
+            }
+        }
+    },
+    "files": [
+        "dist",
+        "README.md",
+        "LICENSE"
+    ],
+    "sideEffects": false,
+    "scripts": {
+        "build": "pnpm run build:cjs && pnpm run build:esm",
+        "build:cjs": "node ../../../scripts/build-package.cjs cjs",
+        "build:esm": "node ../../../scripts/build-package.cjs esm"
+    },
+    "peerDependencies": {
+        "@dark-star/ecs": "^0.0.1"
+    },
+    "devDependencies": {
+        "@dark-star/ecs": "workspace:*"
+    },
+    "publishConfig": {
+        "access": "public"
+    }
+}

@@ -74,6 +74,13 @@ importers:
       '@dark-star/ecs':
         specifier: workspace:*
         version: link:../../../packages/ecs
+      '@dark-star/transforms3':
+        specifier: workspace:*
+        version: link:../../../packages/plugins/transforms3
+    devDependencies:
+      vite:
+        specifier: ^7.3.8
+        version: 7.3.8(@types/node@26.6.11)(yaml@2.9.1)
 
   examples/threads/thread-pool-schema:
     dependencies:
@@ -129,6 +136,18 @@ importers:
         version: link:../misc
 
   packages/misc: {}
+
+  packages/plugins/transforms2:
+    devDependencies:
+      '@dark-star/ecs':
+        specifier: workspace:*
+        version: link:../../ecs
+
+  packages/plugins/transforms3:
+    devDependencies:
+      '@dark-star/ecs':
+        specifier: workspace:*
+        version: link:../../ecs
 
   packages/schema:
     devDependencies:

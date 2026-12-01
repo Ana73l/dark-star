@@ -1,15 +1,15 @@
 import { Entity, EntityCommands, archetype, query, read, system, write } from '@dark-star/ecs';
+import { Position3 } from '@dark-star/transforms3';
 
 import { applyDamage } from '../combat/apply-damage.system';
 import { Time } from '../core/time.component';
 import { ProjectileHit } from '../projectiles/projectile-hit.event';
-import { Position } from '../transforms/position.component';
 
 import { Impact } from './impact.component';
 import { Material } from './material.component';
 import { Mesh, MeshAsset } from './mesh.component';
 
-const ImpactShape = archetype(Position, Impact, Mesh, Material);
+const ImpactShape = archetype(Position3, Impact, Mesh, Material);
 
 export const showImpacts = system([write(ProjectileHit), EntityCommands], (hits, commands) => {
 	if (hits.count === 0) {

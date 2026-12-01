@@ -3,11 +3,16 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "build": "tsc -p tsconfig.json",
-        "dev": "node serve.mjs",
+        "build": "tsc -p tsconfig.json --noEmit && vite build",
+        "dev": "vite",
+        "preview": "vite preview",
         "typecheck": "tsc -p tsconfig.json --noEmit"
     },
     "dependencies": {
-        "@dark-star/ecs": "workspace:*"
+        "@dark-star/ecs": "workspace:*",
+        "@dark-star/transforms3": "workspace:*"
+    },
+    "devDependencies": {
+        "vite": "^7.3.8"
     }
 }

@@ -112,7 +112,7 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
 	 * unavailable, the world falls back to running on the main thread.
 	 *
 	 * @param count - Worker count when greater than one, or one for main-thread execution.
-	 * @param bootstrapPath - Module URL whose default export is the builder or a world creation function.
+	 * @param bootstrapPath - Module URL whose default export is a builder or a factory returning a builder or world.
 	 * @returns This builder for chaining.
 	 */
 	public useThreads(count: number, bootstrapPath: string): this;

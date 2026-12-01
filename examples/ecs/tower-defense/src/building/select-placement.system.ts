@@ -1,5 +1,6 @@
 import { Entity, NIL_ID, query, read, write } from '@dark-star/ecs';
 import type { EntityId } from '@dark-star/ecs';
+import { Position3 } from '@dark-star/transforms3';
 
 import { MatchPhase, MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
@@ -10,7 +11,6 @@ import { OrbitCamera } from '../renderer/orbit-camera.component';
 import { PerspectiveCamera } from '../renderer/perspective-camera.component';
 import { BUILD_CELL_SIZE } from '../terrain/campaign-terrain';
 import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
-import { Position } from '../transforms/position.component';
 
 import { BuildGrid, CellStatus } from './build-grid';
 import { BuildModeRequested } from './build-mode-requested.event';
@@ -21,7 +21,7 @@ import { BuildResult, Purchase } from './build-result.component';
 import { SelectedTower } from './selected-tower.component';
 import { TURRET_HEIGHT } from './tower';
 
-const pads = query().with(BuildPad, Position).select(Entity, read(Position));
+const pads = query().with(BuildPad, Position3).select(Entity, read(Position3));
 
 /** Picks towers and converts build-mode pointer samples into placement requests. */
 export const selectPlacement = query()

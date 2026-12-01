@@ -1,4 +1,6 @@
 import { getCampaignRoad } from '../terrain/campaign-terrain';
+import { rotationFromAngles } from '../transforms/rotation';
+import type { Quaternion } from '../transforms/rotation';
 
 export type PathWaypoint = Readonly<{ x: number; y: number; z: number }>;
 
@@ -20,11 +22,11 @@ type EnemyPath = Readonly<{
 }>;
 
 // The heading at a waypoint describes the segment leading to it.
-type DirectedWaypoint = PathWaypoint & Readonly<{ yaw: number; pitch: number }>;
+type DirectedWaypoint = PathWaypoint & Readonly<{ rotation: Readonly<Quaternion> }>;
 
 const definePath = (waypoints: readonly PathWaypoint[]): EnemyPath => {
 	const distances = [0];
-	const directed: DirectedWaypoint[] = [{ ...waypoints[0], yaw: 0, pitch: 0 }];
+	const directed: DirectedWaypoint[] = [{ ...waypoints[0], rotation: rotationFromAngles(0, 0) }];
 	let length = 0;
 	for (let index = 1; index < waypoints.length; index++) {
 		const from = waypoints[index - 1];
@@ -35,7 +37,7 @@ const definePath = (waypoints: readonly PathWaypoint[]): EnemyPath => {
 		const horizontal = Math.hypot(dx, dy);
 		length += Math.hypot(horizontal, dz);
 		distances.push(length);
-		directed.push({ ...to, yaw: Math.atan2(dy, dx), pitch: Math.atan2(dz, horizontal) });
+		directed.push({ ...to, rotation: rotationFromAngles(Math.atan2(dy, dx), Math.atan2(dz, horizontal)) });
 	}
 
 	return { waypoints: directed, distances, length };

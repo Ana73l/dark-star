@@ -32,6 +32,7 @@
     },
     "workspaces": [
         "packages/*",
+        "packages/plugins/*",
         "examples/*/*",
         "apps/*"
     ]

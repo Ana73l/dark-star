@@ -1,5 +1,6 @@
 import { archetype } from '@dark-star/ecs';
 import type { EntityId, World } from '@dark-star/ecs';
+import { Position3, Rotation3 } from '@dark-star/transforms3';
 
 import { Damage } from '../combat/damage.component';
 import { FireCooldown } from '../combat/fire-cooldown.component';
@@ -9,8 +10,7 @@ import { Target } from '../combat/target.component';
 import { Turret } from '../combat/turret.component';
 import { Material } from '../renderer/material.component';
 import { Mesh, MeshAsset } from '../renderer/mesh.component';
-import { Position } from '../transforms/position.component';
-import { Rotation } from '../transforms/rotation.component';
+import { rotationFromAngles } from '../transforms/rotation';
 
 import { ChildOf } from './child-of.relationship';
 import { TowerBase } from './tower-base.tag';
@@ -20,8 +20,8 @@ import { TOWER_LEVELS } from './tower-levels';
 export const TURRET_HEIGHT = 5.2;
 export const MUZZLE_LENGTH = 6.7;
 
-const BaseShape = archetype(TowerBase, Position, Mesh, Material);
-const TurretShape = archetype(Position, Rotation, Mesh, Material, Range, Target, FireRate, FireCooldown, Damage, Turret, TowerLevel);
+const BaseShape = archetype(TowerBase, Position3, Mesh, Material);
+const TurretShape = archetype(Position3, Rotation3, Mesh, Material, Range, Target, FireRate, FireCooldown, Damage, Turret, TowerLevel);
 
 /** Builds a foundation and a separately aimed turret attached to it. */
 export const createTower = (registry: World['registry'], x: number, y: number, z: number, yaw: number): EntityId => {
@@ -39,8 +39,9 @@ export const createTower = (registry: World['registry'], x: number, y: number, z
 		position.x = x;
 		position.y = y;
 		position.z = z + TURRET_HEIGHT;
-		rotation.radians = turret.yaw = turret.homeYaw = yaw;
-		rotation.pitch = turret.pitch = 0;
+		turret.currentYaw = turret.yaw = turret.homeYaw = yaw;
+		turret.currentPitch = turret.pitch = 0;
+		rotationFromAngles(turret.currentYaw, turret.currentPitch, rotation);
 		mesh.asset = MeshAsset.Turret;
 		material.red = material.green = material.blue = 1;
 		range.value = stats.range;

@@ -1,7 +1,9 @@
-import { Entity, query, read, write } from '@dark-star/ecs';
+import { Entity, query, read, World, write } from '@dark-star/ecs';
 import { expect, it } from 'vitest';
+import { Position3, Rotation3 } from '@dark-star/transforms3';
 
-import game from '../src/bootstrap';
+import { populateBattlefield } from '../src/battlefield';
+import createGame from '../src/bootstrap';
 import { BuildGrid } from '../src/building/build-grid';
 import { BuildRequested } from '../src/building/build-requested.event';
 import { SelectedTower } from '../src/building/selected-tower.component';
@@ -13,6 +15,7 @@ import { Enemy } from '../src/combat/enemy.tag';
 import { FireRate } from '../src/combat/fire-rate.component';
 import { Range } from '../src/combat/range.component';
 import { Target } from '../src/combat/target.component';
+import { Turret } from '../src/combat/turret.component';
 import { MatchPhase, MatchState } from '../src/core/match-state.component';
 import { Gold } from '../src/economy/gold.component';
 import { PathId } from '../src/enemy-ai/path-id.component';
@@ -24,14 +27,24 @@ import { MoveSpeed } from '../src/movement/move-speed.component';
 import { Movement } from '../src/movement/movement.component';
 import { Lifetime } from '../src/projectiles/lifetime.component';
 import { Projectile } from '../src/projectiles/projectile.tag';
-import { Position } from '../src/transforms/position.component';
-import { Rotation } from '../src/transforms/rotation.component';
 import { Velocity } from '../src/transforms/velocity.component';
 
 const STEP = 1 / 64;
 
+it('seeds stress enemies from main after the world is built', async () => {
+	const world = await createGame().useThreads(1).build();
+	try {
+		const enemies = query().with(Enemy).select(Entity).resolve(world);
+		expect([...enemies]).toHaveLength(0);
+		await world.execute([World], (world) => populateBattlefield(world, 32));
+		expect([...enemies].reduce((total, [count]) => total + count, 0)).toBe(32);
+	} finally {
+		await world.dispose();
+	}
+});
+
 it('starts a wave automatically and respects an explicit pause', async () => {
-	const world = await game.useThreads(1).build();
+	const world = await createGame().useThreads(1).build();
 	try {
 		const match = write(MatchState).resolve(world);
 		const wave = write(WaveConfig).resolve(world);
@@ -54,14 +67,15 @@ it('starts a wave automatically and respects an explicit pause', async () => {
 });
 
 it('lets shots travel and turrets settle during an intermission', async () => {
-	const world = await game.useThreads(1).build();
+	const world = await createGame().useThreads(1).build();
 	try {
 		const { registry } = world;
 		const tower = createTower(registry, 100, 100, 22, 0.25);
-		const rotation = registry.getComponent(tower, Rotation)!;
-		rotation.radians = 1;
-		rotation.pitch = -0.5;
-		const shot = registry.createEntity([Projectile, Position, Movement, Velocity, Lifetime, Damage]);
+		const turret = registry.getComponent(tower, Turret)!;
+		const rotation = registry.getComponent(tower, Rotation3)!;
+		turret.currentYaw = 1;
+		turret.currentPitch = -0.5;
+		const shot = registry.createEntity([Projectile, Position3, Movement, Velocity, Lifetime, Damage]);
 		registry.setComponent(shot, Velocity, { x: 10, y: 0, z: 0 });
 		registry.setComponent(shot, Lifetime, { seconds: 0.25 });
 		const match = write(MatchState).resolve(world);
@@ -71,23 +85,26 @@ it('lets shots travel and turrets settle during an intermission', async () => {
 		await world.tick(STEP);
 		expect(match.phase).toBe(MatchPhase.Preparation);
 		expect(wave.countdown).toBe(NEXT_WAVE_DELAY);
+		expect(2 * (rotation.x * rotation.z - rotation.w * rotation.y)).toBeCloseTo(Math.sin(turret.currentPitch));
 
 		await world.tick(STEP);
-		expect(registry.getComponent(shot, Position)!.x).toBeGreaterThan(0);
+		expect(registry.getComponent(shot, Position3)!.x).toBeGreaterThan(0);
 		for (let i = 0; i < 24; i++) {
 			await world.tick(STEP);
 		}
-		expect(registry.getComponent(shot, Position)).toBeNull();
+		expect(registry.getComponent(shot, Position3)).toBeNull();
 		expect(registry.getComponent(tower, Target)!.entity).toBe(0n);
-		expect(rotation.radians).toBeCloseTo(0.25);
-		expect(rotation.pitch).toBeCloseTo(0);
+		expect(turret.currentYaw).toBeCloseTo(0.25);
+		expect(turret.currentPitch).toBeCloseTo(0);
+		expect(rotation.z).toBeCloseTo(Math.sin(0.25 / 2));
+		expect(rotation.w).toBeCloseTo(Math.cos(0.25 / 2));
 	} finally {
 		await world.dispose();
 	}
 });
 
 it('charges for cannon upgrades and updates the live turret stats', async () => {
-	const world = await game.useThreads(1).build();
+	const world = await createGame().useThreads(1).build();
 	try {
 		const { registry } = world;
 		const grid = world.resources.get(BuildGrid);
@@ -115,7 +132,7 @@ it('charges for cannon upgrades and updates the live turret stats', async () => 
 });
 
 it('stops fast enemies at a waypoint so they can turn on the next tick', async () => {
-	const world = await game.useThreads(1).build();
+	const world = await createGame().useThreads(1).build();
 	try {
 		const { registry } = world;
 		write(WaveConfig).resolve(world).countdown = 0;
@@ -124,14 +141,22 @@ it('stops fast enemies at a waypoint so they can turn on the next tick', async (
 		const [, ids] = [...enemies][0];
 		const id = ids[0];
 		const lane = registry.getComponent(id, PathId)!.value;
-		const turn = getPath(lane).waypoints[1];
+		const [, turn, next] = getPath(lane).waypoints;
 		registry.setComponent(id, MoveSpeed, { value: 22 });
 		registry.setComponent(id, Movement, { x: turn.x - 0.15, y: turn.y, z: turn.z });
 
 		await world.tick(STEP);
-		expect(registry.getComponent(id, Position)!.x).toBe(turn.x);
+		expect(registry.getComponent(id, Position3)!.x).toBe(turn.x);
 		await world.tick(STEP);
 		expect(registry.getComponent(id, WaypointIndex)!.value).toBe(2);
+		const { x, y, z, w } = registry.getComponent(id, Rotation3)!;
+		const dx = next.x - turn.x;
+		const dy = next.y - turn.y;
+		const dz = next.z - turn.z;
+		const length = Math.hypot(dx, dy, dz);
+		expect(1 - 2 * (y * y + z * z)).toBeCloseTo(dx / length);
+		expect(2 * (x * y + w * z)).toBeCloseTo(dy / length);
+		expect(2 * (x * z - w * y)).toBeCloseTo(dz / length);
 	} finally {
 		await world.dispose();
 	}

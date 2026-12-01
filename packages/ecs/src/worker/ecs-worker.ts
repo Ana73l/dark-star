@@ -90,13 +90,13 @@ function createWorkerApi() {
 			const module = await import(payload.bootstrapPath);
 			const exported = module?.default;
 			const bootstrap = typeof exported === 'function' ? exported : exported?.default ?? exported;
-			if (typeof bootstrap === 'function') {
-				world = await bootstrap();
-			} else {
-				assert(typeof bootstrap?.build === 'function', 'Worker bootstrap default export must be a builder or a function');
+			const result = typeof bootstrap === 'function' ? await bootstrap() : bootstrap;
+			assert(
+				typeof bootstrap === 'function' || typeof result?.build === 'function',
+				'Worker bootstrap default export must be a builder or a factory'
+			);
 
-				world = await bootstrap.build();
-			}
+			world = typeof result?.build === 'function' ? await result.build() : result;
 			const worker = getWorld();
 
 			worker.syncComponentIds(payload.componentIds);

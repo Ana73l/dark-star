@@ -1,11 +1,11 @@
 import { Entity, NIL_ID, entityLookup, query, read, write } from '@dark-star/ecs';
+import { Position3 } from '@dark-star/transforms3';
 
 import { ChildOf } from '../building/child-of.relationship';
 import { MUZZLE_LENGTH, TURRET_HEIGHT } from '../building/tower';
 import { TowerBase } from '../building/tower-base.tag';
 import { MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
-import { Position } from '../transforms/position.component';
 import { Velocity } from '../transforms/velocity.component';
 
 import { Range } from './range.component';
@@ -15,10 +15,10 @@ import { EnemyGrid } from './enemy-grid';
 import { rebuildEnemyGrid } from './rebuild-enemy-grid.system';
 
 export const PROJECTILE_SPEED = 92;
-const children = query().with(Turret, Position, ChildOf('$base')).select(write(Position));
-const targetLookup = entityLookup(read(Position), read(Velocity));
+const children = query().with(Turret, Position3, ChildOf('$base')).select(write(Position3));
+const targetLookup = entityLookup(read(Position3), read(Velocity));
 
-export const positionTurrets = query().with(TowerBase, Position).select(Entity, read(Position))
+export const positionTurrets = query().with(TowerBase, Position3).select(Entity, read(Position3))
 	.system([children, read(MatchState)], (bases, turrets, match) => {
 		if (!simulating(match)) {
 			return;
@@ -36,8 +36,8 @@ export const positionTurrets = query().with(TowerBase, Position).select(Entity, 
 		}
 	});
 
-export const aimTurrets = query().with(Turret, Position, Range, Target)
-	.select(read(Position), read(Range), write(Target), write(Turret))
+export const aimTurrets = query().with(Turret, Position3, Range, Target)
+	.select(read(Position3), read(Range), write(Target), write(Turret))
 	.system([read(EnemyGrid), targetLookup, read(MatchState)], (towers, grid, lookup, match) => {
 		if (!simulating(match)) {
 			return;
@@ -49,11 +49,11 @@ export const aimTurrets = query().with(Turret, Position, Range, Target)
 				const z = position.z[row];
 				const range = ranges.value[row];
 				let id = targets.entity[row];
-				let target = id === NIL_ID ? null : lookup.get(id, Position);
+				let target = id === NIL_ID ? null : lookup.get(id, Position3);
 				if (!target || (target.x - x) ** 2 + (target.y - y) ** 2 + (target.z - z) ** 2 > range ** 2) {
 					id = grid.nearest(x, y, z, range);
 					targets.entity[row] = id;
-					target = id === NIL_ID ? null : lookup.get(id, Position);
+					target = id === NIL_ID ? null : lookup.get(id, Position3);
 				}
 				if (!target) {
 					aim.yaw[row] = aim.homeYaw[row];

@@ -1,0 +1,30 @@
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vite';
+
+const server = {
+	host: '127.0.0.1',
+	port: Number(process.env.ECS_SHOWCASE_PORT ?? 4174),
+	strictPort: true,
+	headers: {
+		'Cross-Origin-Opener-Policy': 'same-origin',
+		'Cross-Origin-Embedder-Policy': 'require-corp',
+		'Cross-Origin-Resource-Policy': 'same-origin'
+	}
+};
+
+export default defineConfig({
+	base: './',
+	build: {
+		target: 'es2022',
+		rollupOptions: {
+			input: {
+				app: fileURLToPath(new URL('./index.html', import.meta.url)),
+				bootstrap: fileURLToPath(new URL('./src/bootstrap.ts', import.meta.url))
+			},
+			// The module at the bootstrap's import.meta.url must export the builder.
+			preserveEntrySignatures: 'allow-extension'
+		}
+	},
+	server,
+	preview: server
+});

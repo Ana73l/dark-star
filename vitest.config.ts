@@ -15,7 +15,8 @@ export default defineConfig({
 			'@dark-star/entities': resolve(__dirname, 'packages/entities/src/index.ts'),
 			'@dark-star/threads': resolve(__dirname, 'packages/threads/src/index.ts'),
 			'@dark-star/web-worker': resolve(__dirname, 'packages/web-worker/src/index.ts'),
-			'@dark-star/ecs': resolve(__dirname, 'packages/ecs/src/index.ts')
+			'@dark-star/ecs': resolve(__dirname, 'packages/ecs/src/index.ts'),
+			'@dark-star/transforms3': resolve(__dirname, 'packages/plugins/transforms3/src/index.ts')
 		}
 	},
 	test: {

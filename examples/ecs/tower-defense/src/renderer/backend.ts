@@ -1,4 +1,6 @@
-export const INSTANCE_FIELDS = 8;
+export const INSTANCE_ROTATION_OFFSET = 3;
+export const INSTANCE_TINT_OFFSET = INSTANCE_ROTATION_OFFSET + 4;
+export const INSTANCE_FIELDS = INSTANCE_TINT_OFFSET + 3;
 
 export type DrawBatch = {
 	vertices: Float32Array;

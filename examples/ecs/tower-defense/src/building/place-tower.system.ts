@@ -1,10 +1,10 @@
 import { World, read, system, write } from '@dark-star/ecs';
+import { Position3 } from '@dark-star/transforms3';
 
 import { MatchPhase, MatchState } from '../core/match-state.component';
 import { Gold } from '../economy/gold.component';
 import { cellCenter } from '../terrain/campaign-terrain';
 import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
-import { Position } from '../transforms/position.component';
 
 import { BuildGrid, CellStatus } from './build-grid';
 import { BuildRequested } from './build-requested.event';
@@ -38,7 +38,7 @@ export const placeTower = system(
 			}
 
 			if (stress) {
-				const { x, y, z } = registry.getComponent(pad, Position)!;
+				const { x, y, z } = registry.getComponent(pad, Position3)!;
 				createTower(registry, x, y, z, 0);
 				registry.destroyEntity(pad);
 			} else {

@@ -1,6 +1,6 @@
 import { assert } from '@dark-star/ecs';
 
-import { INSTANCE_FIELDS } from './backend';
+import { INSTANCE_FIELDS, INSTANCE_ROTATION_OFFSET, INSTANCE_TINT_OFFSET } from './backend';
 import type { DrawBatch, GraphicsBackend } from './backend';
 
 // The structural subset used here keeps the backend independent of ambient GPU declarations.
@@ -62,20 +62,16 @@ const shader = `
 	override billboard: bool = false;
 	@vertex fn vertex(
 		@location(0) position: vec3f, @location(1) color: vec3f,
-		@location(2) instance: vec4f, @location(3) style: vec4f
+		@location(2) translation: vec3f, @location(3) rotation: vec4f, @location(4) tint: vec3f
 	) -> Varying {
-		let c = cos(instance.w);
-		let s = sin(instance.w);
-		let cp = cos(style.x);
-		let sp = sin(style.x);
-		let p = vec3f(cp*position.x - sp*position.z, position.y, sp*position.x + cp*position.z);
-		var local = vec3f(c*p.x - s*p.y, s*p.x + c*p.y, p.z);
+		let t = 2.0 * cross(rotation.xyz, position);
+		var local = position + rotation.w * t + cross(rotation.xyz, t);
 		if (billboard) { local = view.right.xyz * position.x + view.up.xyz * position.y; }
-		let relative = instance.xyz + local - view.eye.xyz;
+		let relative = translation + local - view.eye.xyz;
 		let depth = dot(relative, view.forward.xyz);
 		let scale = view.projection;
 		return Varying(vec4f(dot(relative, view.right.xyz)*scale.x, dot(relative, view.up.xyz)*scale.y,
-			depth*scale.z - scale.w, depth), color * style.yzw);
+			depth*scale.z - scale.w, depth), color * tint);
 	}
 	@fragment fn fragment(input: Varying) -> @location(0) vec4f { return vec4f(input.color, 1); }
 `;
@@ -114,8 +110,9 @@ export const createWebGpu = async (canvas: HTMLCanvasElement, profile = false): 
 					{ shaderLocation: 1, offset: 12, format: 'float32x3' }
 				] },
 				{ arrayStride: INSTANCE_FIELDS * 4, stepMode: 'instance', attributes: [
-					{ shaderLocation: 2, offset: 0, format: 'float32x4' },
-					{ shaderLocation: 3, offset: 16, format: 'float32x4' }
+					{ shaderLocation: 2, offset: 0, format: 'float32x3' },
+					{ shaderLocation: 3, offset: INSTANCE_ROTATION_OFFSET * 4, format: 'float32x4' },
+					{ shaderLocation: 4, offset: INSTANCE_TINT_OFFSET * 4, format: 'float32x3' }
 				] }
 			]
 		},

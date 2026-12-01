@@ -1,4 +1,5 @@
 import { query, read, write } from '@dark-star/ecs';
+import { Rotation3 } from '@dark-star/transforms3';
 
 import { MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
@@ -6,7 +7,6 @@ import { Time } from '../core/time.component';
 import { applyVelocity } from '../movement/apply-velocity.system';
 import { MoveSpeed } from '../movement/move-speed.component';
 import { Movement } from '../movement/movement.component';
-import { Rotation } from '../transforms/rotation.component';
 import { Velocity } from '../transforms/velocity.component';
 
 import { PathId } from './path-id.component';
@@ -18,7 +18,7 @@ const ARRIVAL_EPSILON = 0.14;
 const ARRIVAL_EPSILON_SQ = ARRIVAL_EPSILON * ARRIVAL_EPSILON;
 
 export const followPath = query()
-	.with(PathId, WaypointIndex, Movement, Velocity, MoveSpeed, PathProgress, Rotation)
+	.with(PathId, WaypointIndex, Movement, Velocity, MoveSpeed, PathProgress, Rotation3)
 	.select(
 		read(PathId),
 		write(WaypointIndex),
@@ -26,7 +26,7 @@ export const followPath = query()
 		write(Velocity),
 		read(MoveSpeed),
 		write(PathProgress),
-		write(Rotation)
+		write(Rotation3)
 	)
 	.system([read(MatchState), read(Time)], (followers, match, time) => {
 		if (!simulating(match)) {
@@ -65,8 +65,11 @@ export const followPath = query()
 						continue;
 					}
 
-					rotations.radians[i] = waypoint.yaw;
-					rotations.pitch[i] = waypoint.pitch;
+					const rotation = waypoint.rotation;
+					rotations.x[i] = rotation.x;
+					rotations.y[i] = rotation.y;
+					rotations.z[i] = rotation.z;
+					rotations.w[i] = rotation.w;
 					progress.value[i] = waypointIndex / (waypoints.length - 1);
 					dx = waypoint.x - movements.x[i];
 					dy = waypoint.y - movements.y[i];

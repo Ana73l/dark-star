@@ -238,23 +238,27 @@ Choose either elapsed time or tick rate for a system. The executor runs a due sy
 
 ## Asynchronous systems
 
-A system can refresh browser match status from an HTTP endpoint. Use an `async` callback when the scheduler needs to wait for an operation to finish before allowing dependent work to continue.
+In a tower-defense game, placing a tower can block a route. A pathfinding worker can rebuild the flow field that tells agents which direction to move from each cell. The steering system needs the updated field on the same tick so agents steer around the new obstacle.
+
+This example uses a [dedicated thread](systems/parameters/dedicated-threads.md) whose `buildFlowField()` method takes the blocked cells, grid width, and goal cell, then returns one direction per cell. The placement system marks the map dirty whenever it changes the blocked cells.
 
 ```js
-import { singleton, system, u32, write } from '@dark-star/ecs';
+import { resource, system, thread, write } from '@dark-star/ecs';
+const PathWorker = thread(new URL('./navigation.worker.mjs', import.meta.url));
+const width = 128;
+const Routes = resource(() => ({
+	blocked: new Uint8Array(width * width),
+	goalCell: width * width - 1,
+	directions: null,
+	dirty: true
+}));
 
-const MatchStatus = singleton({ connectedPlayers: u32 });
-const refreshStatus = system([write(MatchStatus)], async (status) => {
-	const response = await fetch('/match/status');
-	if (response.ok) {
-		const match = await response.json();
-		status.connectedPlayers = match.connectedPlayers;
+const refreshPaths = system([PathWorker, write(Routes)], async (path, map) => {
+	if (map.dirty) {
+		map.directions = await path.api.buildFlowField(map.blocked, width, map.goalCell);
+		map.dirty = false;
 	}
-})
-	.interval(5)
-	.forceOnMainThread();
+});
 ```
 
-Waiting for a network reply inside a system can delay a tick. To keep the simulation running while the request is in flight, fetch in application code and pass the result back with [`world.execute()`](world.md#seed-a-world-and-run-one-off-work).
-
-See [`system()`](https://ana73l.github.io/dark-star/api/dark-star/ecs/functions/system/) and [`QuerySystem`](https://ana73l.github.io/dark-star/api/dark-star/ecs/classes/querysystem/) in the API Reference.
+Register `PathWorker`, `Routes`, and `refreshPaths` with the world builder. Use `.after()` to order the refresh after placement and `.before()` to order it before steering. The path calculation runs on the dedicated worker, and the scheduler waits for `refreshPaths` to store the result before the steering system reads `Routes`.

@@ -4,6 +4,39 @@
 
 The scheduler can also split an eligible `.parallel()` system into jobs. For example, it can divide a movement query into groups so different threads update different entities. See the [worker setup in World](world.md#build-a-world-with-workers).
 
+## Share a bootstrap across threads
+
+A multithreaded world **requires a separate bootstrap module** that the application entry point and every ECS worker can import. Register the world's components, systems, events, resources, and plugins through this module. Export a default function that returns the configured builder.
+
+**`bootstrap.mjs`**
+
+```js
+import { component, createWorld, f32 } from '@dark-star/ecs';
+
+const Position = component({ x: f32, y: f32 });
+
+export default () => createWorld()
+	.useThreads(4, import.meta.url)
+	.registerComponent(Position);
+```
+
+Pass the bootstrap's own `import.meta.url` to `.useThreads()`. The count `4` requests four ECS workers alongside the main thread. Use `.useThreads(1)` for a single-threaded world.
+
+**`main.mjs`**
+
+```js
+import createSimulation from './bootstrap.mjs';
+
+const builder = createSimulation();
+const world = await builder.build();
+await world.tick();
+await world.dispose();
+```
+
+When the main thread builds the world, the ECS starts its workers. Each worker imports the same bootstrap URL, calls the default factory, and builds its local world view. Register definitions in the same order on every invocation so the main thread and workers agree on their IDs.
+
+Keep application startup, browser input, DOM access, and the frame loop in the main entry file. Use `world.execute()` there to seed the world before the first tick. See [World](world.md#build-a-world-with-workers) for a complete example with a parallel system.
+
 ## Run independent systems concurrently
 
 Platforms marked `Kinematic` get their velocity from one system, while the gravity system updates entities without that tag. Both systems write `Velocity`, but their filters guarantee that they work on different entities, so they can run together.
@@ -58,18 +91,12 @@ An impact system can use positions updated by a movement system on another threa
 
 Spawning, destroying, and changing which components an entity has are queued actions. The main thread applies them at a [commit](commands.md#when-changes-become-visible).
 
-## Share a bootstrap across threads
-
-A worker must interpret system IDs the same way the main thread does. Both load the same setup file so they register definitions in the same order. Keep browser input, DOM access, and the frame loop in the main entry file. Startup work runs on the main thread, and workers receive the resulting state when they start.
-
-Request four workers alongside the main thread with `useThreads(4, bootstrapUrl)`. For calling-thread execution, use `useThreads(1)`. See [World](world.md#build-a-world-with-workers) for the configuration and entry-point code.
-
 ## Shared memory and deployment
 
 Workers operate on shared component data so they can update their assigned rows without copying them between threads. The runtime must expose shared memory before the world can use this execution model.
 
 - **Buffers.** Workers use `SharedArrayBuffer` for component and event data. When shared memory is unavailable, the world uses `ArrayBuffer` and runs on the calling thread.
-- **Browsers.** Serve the page with cross-origin isolation for shared memory. Serve the ECS worker entry and make its imports resolvable in the worker build.
+- **Browsers.** Enable cross-origin isolation for shared memory. The ECS starts its packaged worker entry and passes the bootstrap URL during initialization. In a bundled app, the build must emit the worker asset and preserve the bootstrap's default export at its runtime URL. Vite emits the worker asset in production through the package's static `new URL(..., import.meta.url)` reference. If the Vite dev server prebundles `@dark-star/ecs`, add the package to `optimizeDeps.exclude` to preserve the worker URL.
 - **Errors.** An unexpected worker error or exit rejects the active tick. Subsequent ticks on that world also reject.
 
 See [`WorldBuilder`](https://ana73l.github.io/dark-star/api/dark-star/ecs/classes/worldbuilder/) for `useThreads()`.

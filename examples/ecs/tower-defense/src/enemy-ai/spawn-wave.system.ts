@@ -81,8 +81,10 @@ export const spawnWave = system(
 			position.x = movement.x = from.x;
 			position.y = movement.y = from.y;
 			position.z = movement.z = from.z;
-			rotation.radians = to.yaw;
-			rotation.pitch = to.pitch;
+			rotation.x = to.rotation.x;
+			rotation.y = to.rotation.y;
+			rotation.z = to.rotation.z;
+			rotation.w = to.rotation.w;
 			velocity.x = velocity.y = velocity.z = 0;
 			speed.value = moveSpeed;
 			health.current = health.max = maxHealth;

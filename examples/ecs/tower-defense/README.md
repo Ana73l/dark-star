@@ -24,13 +24,13 @@ Use the **Graphics** menu to choose WebGL2 or WebGPU. Both use the same camera, 
 - [200,000 enemies with WebGL2](http://127.0.0.1:4174/?mode=stress&renderer=webgl2&profile=1)
 - [200,000 enemies with WebGPU](http://127.0.0.1:4174/?mode=stress&renderer=webgpu&profile=1)
 
-The stress preset starts with formations on 288 lanes across the 4,096 × 3,072-unit map and seeded towers and blue build pads on the high ground. Compare sector and overview timing at the same resolution and worker count. The HUD reports tick time and CPU render preparation and submission. The `profile` option adds asynchronous GPU render timing when available. Use `workers=1` for single-threaded simulation or `enemies=20000` for a smaller stress population.
+The stress preset starts with formations on 288 lanes across the 4,096 × 3,072-unit map and seeded towers and blue build pads on the high ground. Compare sector and overview timing at the same resolution. The HUD reports tick time and CPU render preparation and submission. The `profile` option adds asynchronous GPU render timing when available. Use `enemies=20000` for a smaller stress population.
 
 ## ECS structure
 
-- [Battlefield](src/battlefield.plugin.ts) initializes the match and seeds the stress preset. The wave system owns the campaign countdown and dispatches enemies along the lower road.
+- [Battlefield](src/battlefield.plugin.ts) registers the match defaults. The [browser entry](src/browser/main.ts) sets up the scene and seeds the stress preset with `world.execute()`. The wave system owns the campaign countdown and dispatches enemies along the lower road.
 - [Building](src/building/building.plugin.ts) validates placement, selects cannons by grid cell, and applies upgrades. Each tower has a base and turret connected by `ChildOf`.
 - [Combat](src/combat/combat.plugin.ts) positions, aims, and rotates turrets before firing from the barrel tip. Projectile hits publish contact data for damage and impact effects. Kills publish rewards for the economy system.
 - [Rendering](src/renderer/renderer.plugin.ts) owns mesh, material, and camera components. The controller consumes camera input, and the presentation callback batches the committed ECS scene once per display frame. The browser supplies the canvas, input, and frame timing.
 
-The browser and workers share the same bootstrap. The local server enables cross-origin isolation so the ECS can share buffers across workers.
+The browser and workers share the same [bootstrap](src/bootstrap.ts), which configures four ECS workers per world. Vite emits the packaged ECS worker as a static asset. To deploy the example, run `pnpm --filter @dark-star/example-ecs run build` and serve `dist/` with the cross-origin isolation headers from [vite.config.mjs](vite.config.mjs).

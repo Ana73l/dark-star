@@ -7,6 +7,10 @@ import { PauseRequested } from './pause-requested.event';
 import { updatePause } from './update-pause.system';
 
 export const CorePlugin = (builder: WorldBuilder<WorldContext>): void => {
-	builder.registerComponent(BaseHealth).registerComponent(Time).registerComponent(MatchState)
-		.registerEvent(PauseRequested).registerSystem(updatePause);
+    builder
+        .registerComponent(BaseHealth)
+        .registerComponent(Time)
+        .registerComponent(MatchState)
+        .registerEvent(PauseRequested)
+        .registerSystem(updatePause);
 };

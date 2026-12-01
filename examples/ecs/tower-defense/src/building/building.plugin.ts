@@ -18,6 +18,9 @@ import { TowerLevel } from './tower-level.component';
 import { UpgradeRequested } from './upgrade-requested.event';
 import { upgradeTower } from './upgrade-tower.system';
 
+selectPlacement.after(updatePause).before(controlCamera, placeTower);
+upgradeTower.after(selectPlacement, placeTower);
+
 export const BuildingPlugin = (builder: WorldBuilder<WorldContext>): void => {
 	builder
 		.registerComponent(BuildPad)
@@ -31,7 +34,7 @@ export const BuildingPlugin = (builder: WorldBuilder<WorldContext>): void => {
 		.registerEvent(BuildModeRequested)
 		.registerEvent(UpgradeRequested)
 		.registerResource(BuildGrid)
-		.registerSystem(selectPlacement.after(updatePause).before(controlCamera, placeTower))
+		.registerSystem(selectPlacement)
 		.registerSystem(placeTower)
-		.registerSystem(upgradeTower.after(selectPlacement, placeTower));
+		.registerSystem(upgradeTower);
 };

@@ -35,7 +35,7 @@ describe('ecs-worker api', () => {
 		expect(() => api.sync({} as any)).toThrowError();
 	});
 
-	it.each(['ecs-worker-bootstrap', 'ecs-worker-builder-bootstrap'])('initializes world from %s and applies sync payloads', async (fixture) => {
+	it.each(['ecs-worker-bootstrap', 'ecs-worker-builder-bootstrap', 'ecs-worker-builder-factory-bootstrap'])('initializes world from %s and applies sync payloads', async (fixture) => {
 		resetState();
 		const bootstrapPath = new URL(`../fixtures/${fixture}.mjs`, import.meta.url).href;
 		const flushBuffer = new ArrayBuffer(8);

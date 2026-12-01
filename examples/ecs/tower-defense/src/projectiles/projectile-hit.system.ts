@@ -1,11 +1,11 @@
 import { Entity, EntityCommands, NIL_ID, query, read, write } from '@dark-star/ecs';
+import { Position3 } from '@dark-star/transforms3';
 
 import { Damage } from '../combat/damage.component';
 import { EnemyGrid } from '../combat/enemy-grid';
 import { rebuildEnemyGrid } from '../combat/rebuild-enemy-grid.system';
 import { MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
-import { Position } from '../transforms/position.component';
 
 import { Lifetime } from './lifetime.component';
 import { Projectile } from './projectile.tag';
@@ -15,8 +15,8 @@ import { projectileMove } from './projectile-move.system';
 const HIT_RADIUS = 1.3;
 
 export const projectileHit = query()
-    .with(Projectile, Position, Damage, Lifetime)
-    .select(Entity, read(Position), read(Damage), read(Lifetime))
+    .with(Projectile, Position3, Damage, Lifetime)
+    .select(Entity, read(Position3), read(Damage), read(Lifetime))
     .system(
         [read(EnemyGrid), EntityCommands, write(ProjectileHit), read(MatchState)],
         (projectiles, grid, commands, hits, match) => {

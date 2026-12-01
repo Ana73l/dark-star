@@ -1,15 +1,15 @@
 import { query, read, write } from '@dark-star/ecs';
+import { Position3 } from '@dark-star/transforms3';
 
 import { MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
-import { Position } from '../transforms/position.component';
 
 import { Movement } from './movement.component';
 import { applyVelocity } from './apply-velocity.system';
 
 export const applyMovement = query()
-	.with(Movement, Position)
-	.select(read(Movement), write(Position))
+	.with(Movement, Position3)
+	.select(read(Movement), write(Position3))
 	.system([read(MatchState)], (moveables, match) => {
 		if (!simulating(match)) {
 			return;

@@ -1,5 +1,6 @@
 import { NIL_ID, query, read, resource, write } from '@dark-star/ecs';
 import type { DataFromSchema, World } from '@dark-star/ecs';
+import { Position3, Rotation3 } from '@dark-star/transforms3';
 
 import { CellStatus } from '../building/build-grid';
 import { BuildPreview } from '../building/build-preview.component';
@@ -8,10 +9,8 @@ import { SelectedTower } from '../building/selected-tower.component';
 import { MatchPhase, MatchState } from '../core/match-state.component';
 import { cellCenter } from '../terrain/campaign-terrain';
 import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
-import { Position } from '../transforms/position.component';
-import { Rotation } from '../transforms/rotation.component';
 
-import { INSTANCE_FIELDS } from './backend';
+import { INSTANCE_FIELDS, INSTANCE_ROTATION_OFFSET, INSTANCE_TINT_OFFSET } from './backend';
 import type { DrawBatch, GraphicsBackend } from './backend';
 import { Camera, INITIAL_ORBIT, isOverview } from './camera';
 import type { OrbitState } from './camera';
@@ -27,10 +26,10 @@ import {
 
 const cameraQuery = query().with(ActiveCamera, OrbitCamera, PerspectiveCamera)
 	.select(read(OrbitCamera), read(PerspectiveCamera));
-const poses = query().with(Position, Mesh, Material).without(Rotation)
-	.select(read(Position), read(Mesh), read(Material));
-const oriented = query().with(Position, Mesh, Material, Rotation)
-	.select(read(Position), read(Mesh), read(Material), read(Rotation));
+const poses = query().with(Position3, Mesh, Material).without(Rotation3)
+	.select(read(Position3), read(Mesh), read(Material));
+const oriented = query().with(Position3, Mesh, Material, Rotation3)
+	.select(read(Position3), read(Mesh), read(Material), read(Rotation3));
 
 type Column = { readonly [row: number]: number };
 type MeshRows = Iterable<readonly [
@@ -38,7 +37,7 @@ type MeshRows = Iterable<readonly [
 	{ x: Column; y: Column; z: Column },
 	{ asset: Column },
 	{ red: Column; green: Column; blue: Column },
-	{ radians: Column; pitch: Column }?
+	{ x: Column; y: Column; z: Column; w: Column }?
 ]>;
 
 const createBatch = (vertices: Float32Array, billboard = false, capacity = 256): DrawBatch =>
@@ -75,8 +74,9 @@ class Presentation {
 		batches[MeshAsset.Projectile] = createBatch(createBillboard(1.1, [1, 0.55, 0.13]), true);
 		batches[MeshAsset.Impact] = createBatch(createBillboard(4.4, [1, 0.91, 0.50]), true);
 		batches[MeshAsset.BuildGrid] = createBatch(createBuildGridMesh(cells), false, 1);
-		batches[MeshAsset.BuildGrid].instances.fill(1, 5, 8);
+		batches[MeshAsset.BuildGrid].instances.fill(1, INSTANCE_ROTATION_OFFSET + 3, INSTANCE_FIELDS);
 		batches[MeshAsset.BuildCursor] = createBatch(createBuildCursorMesh(), false, 1);
+		batches[MeshAsset.BuildCursor].instances[INSTANCE_ROTATION_OFFSET + 3] = 1;
 	}
 
 	/** Extracts the committed ECS view and submits matching instance batches. */
@@ -136,15 +136,19 @@ class Presentation {
 		cursor.instances[0] = cellCenter(column);
 		cursor.instances[1] = cellCenter(row);
 		cursor.instances[2] = DEFENSE_HEIGHT + 0.13;
-		cursor.instances[5] = red;
-		cursor.instances[6] = green;
-		cursor.instances[7] = blue;
+		cursor.instances[INSTANCE_TINT_OFFSET] = red;
+		cursor.instances[INSTANCE_TINT_OFFSET + 1] = green;
+		cursor.instances[INSTANCE_TINT_OFFSET + 2] = blue;
 		cursor.count = 1;
 	}
 
 	#collect(rows: MeshRows): void {
 		const { bounds, distance } = this.#camera;
 		for (const [count, position, mesh, material, rotation] of rows) {
+			const rx = rotation?.x;
+			const ry = rotation?.y;
+			const rz = rotation?.z;
+			const rw = rotation?.w;
 			for (let row = 0; row < count; row++) {
 				let asset = mesh.asset[row];
 				const x = position.x[row];
@@ -173,11 +177,15 @@ class Presentation {
 				data[offset] = x;
 				data[offset + 1] = y;
 				data[offset + 2] = position.z[row];
-				data[offset + 3] = rotation?.radians[row] ?? 0;
-				data[offset + 4] = rotation?.pitch[row] ?? 0;
-				data[offset + 5] = material.red[row];
-				data[offset + 6] = material.green[row];
-				data[offset + 7] = material.blue[row];
+				const orientation = offset + INSTANCE_ROTATION_OFFSET;
+				data[orientation] = rx?.[row] ?? 0;
+				data[orientation + 1] = ry?.[row] ?? 0;
+				data[orientation + 2] = rz?.[row] ?? 0;
+				data[orientation + 3] = rw?.[row] ?? 1;
+				const tint = offset + INSTANCE_TINT_OFFSET;
+				data[tint] = material.red[row];
+				data[tint + 1] = material.green[row];
+				data[tint + 2] = material.blue[row];
 			}
 		}
 	}

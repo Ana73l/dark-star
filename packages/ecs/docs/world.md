@@ -158,16 +158,16 @@ Use `disable()` and `enable()` when a game mode should deactivate a system and r
 
 ## Build a world with workers
 
-Every worker needs the same component and system definitions to process its share of a tick. Put those registrations in a shared setup module, called the **bootstrap**, and export the builder. In this setup, the main thread spawns 16,384 entities once, and the scheduler can split the movement query's batches across the available threads.
+Every worker needs the same component and system definitions to process its share of a tick. Put those registrations in a shared setup module, called the **bootstrap**, and export a function that returns the builder. In this setup, the main thread spawns 16,384 entities once, and the scheduler can split the movement query's batches across the available threads.
 
 `useThreads(4, import.meta.url)` requests four workers alongside main. Use `useThreads(1)` to run on the calling thread. The modules below use the same code in both languages. Use `.mjs` for JavaScript or compile `.mts` sources to the shown `.mjs` files for TypeScript.
 
 **`simulation.mjs`**
 
 ```js
-import { EntityCommands, component, createWorld, f32, query, read, write } from '@dark-star/ecs';
+import { component, createWorld, f32, query, read, write } from '@dark-star/ecs';
 
-const Position = component({ x: f32 });
+export const Position = component({ x: f32 });
 export const positions = query()
 	.with(Position)
 	.select(read(Position));
@@ -184,25 +184,28 @@ const move = query()
 	})
 	.parallel();
 
-export default createWorld()
+export default () => createWorld()
 	.useThreads(4, import.meta.url)
 	.registerComponent(Position)
-	.registerSystem(move)
-	.onStartup([EntityCommands], (commands) => {
-		commands.spawn(16_384, [Position], (position, index) => {
-			position.x = index;
-		});
-	});
+	.registerSystem(move);
 ```
 
-The application's entry point builds the world and advances it by one tick. After movement, even the entity that started at zero has a positive position, so the inspection counts all 16,384 entities.
+The application's entry point builds the world, seeds it with `world.execute()`, and advances it by one tick. After movement, even the entity that started at zero has a positive position, so the inspection counts all 16,384 entities.
 
 **`main.mjs`**
 
 ```js
-import simulation, { positions } from './simulation.mjs';
+import { EntityCommands } from '@dark-star/ecs';
 
-const world = await simulation.build();
+import simulation, { Position, positions } from './simulation.mjs';
+
+const builder = simulation();
+const world = await builder.build();
+await world.execute([EntityCommands], (commands) => {
+	commands.spawn(16_384, [Position], (position, index) => {
+		position.x = index;
+	});
+});
 await world.tick();
 
 const moved = await world.execute([positions], (rows) => {
@@ -218,6 +221,7 @@ const moved = await world.execute([positions], (rows) => {
 });
 
 console.log(moved); // 16384
+await world.dispose();
 ```
 
 See [Multithreading](threading.md) for how the scheduler distributes work and the browser shared-memory requirements.

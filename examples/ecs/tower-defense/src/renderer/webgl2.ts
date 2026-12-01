@@ -1,31 +1,30 @@
 import { assert } from '@dark-star/ecs';
 
-import { INSTANCE_FIELDS } from './backend';
+import { INSTANCE_FIELDS, INSTANCE_ROTATION_OFFSET, INSTANCE_TINT_OFFSET } from './backend';
 import type { DrawBatch, GraphicsBackend } from './backend';
 
 const vertexSource = `#version 300 es
 	layout(location = 0) in vec3 aPosition;
 	layout(location = 1) in vec3 aColor;
-	layout(location = 2) in vec4 aTransform;
-	layout(location = 3) in vec4 aStyle;
+	layout(location = 2) in vec3 aTranslation;
+	layout(location = 3) in vec4 aRotation;
+	layout(location = 4) in vec3 aTint;
 	uniform vec4 uView[5];
 	uniform bool uBillboard;
 	out vec3 vColor;
 	void main() {
-		float c = cos(aTransform.w), s = sin(aTransform.w);
-		float cp = cos(aStyle.x), sp = sin(aStyle.x);
-		vec3 p = vec3(cp*aPosition.x - sp*aPosition.z, aPosition.y, sp*aPosition.x + cp*aPosition.z);
-		vec3 local = vec3(c*p.x - s*p.y, s*p.x + c*p.y, p.z);
+		vec3 t = 2.0 * cross(aRotation.xyz, aPosition);
+		vec3 local = aPosition + aRotation.w * t + cross(aRotation.xyz, t);
 		if (uBillboard) {
 			local = uView[1].xyz * aPosition.x + uView[2].xyz * aPosition.y;
 		}
-		vec3 relative = aTransform.xyz + local - uView[0].xyz;
+		vec3 relative = aTranslation + local - uView[0].xyz;
 		float depth = dot(relative, uView[3].xyz);
 		vec4 projection = uView[4];
 		gl_Position = vec4(dot(relative, uView[1].xyz) * projection.x,
 			dot(relative, uView[2].xyz) * projection.y,
 			depth * (2.0*projection.z - 1.0) - 2.0*projection.w, depth);
-		vColor = aColor * aStyle.yzw;
+		vColor = aColor * aTint;
 	}
 `;
 const fragmentSource = `#version 300 es
@@ -87,9 +86,9 @@ export const createWebGl2 = (canvas: HTMLCanvasElement, profile = false): Graphi
 			gl.vertexAttribPointer(attribute, 3, gl.FLOAT, false, 24, attribute * 12);
 		}
 		gl.bindBuffer(gl.ARRAY_BUFFER, instances);
-		for (let attribute = 2; attribute < 4; attribute++) {
+		for (const [attribute, size, offset] of [[2, 3, 0], [3, 4, INSTANCE_ROTATION_OFFSET], [4, 3, INSTANCE_TINT_OFFSET]]) {
 			gl.enableVertexAttribArray(attribute);
-			gl.vertexAttribPointer(attribute, 4, gl.FLOAT, false, INSTANCE_FIELDS * 4, (attribute - 2) * 16);
+			gl.vertexAttribPointer(attribute, size, gl.FLOAT, false, INSTANCE_FIELDS * 4, offset * 4);
 			gl.vertexAttribDivisor(attribute, 1);
 		}
 		return { vao, vertices, instances, capacity: 0 };
