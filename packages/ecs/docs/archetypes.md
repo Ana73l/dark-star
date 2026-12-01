@@ -62,9 +62,11 @@ import { read } from '@dark-star/ecs';
 
 const markerPositions = Marker.select(read(Position));
 const listMarkers = markerPositions.system((rows) => {
-	rows.each((position) => {
-		console.log(position.x, position.y);
-	});
+	for (const [count, position] of rows) {
+		for (let row = 0; row < count; row++) {
+			console.log(position.x[row], position.y[row]);
+		}
+	}
 });
 ```
 

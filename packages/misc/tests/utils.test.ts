@@ -278,6 +278,26 @@ describe('DenseMap', () => {
 });
 
 describe('DenseMapNumeric', () => {
+	it('keeps moved keys and values paired after deleting rows and reusing storage', () => {
+		const map = new DenseMapInt32();
+		map.set(2, 20).set(5, 0).set(9, -90);
+
+		expect(map.delete(42)).toBe(false);
+		expect(map.delete(2)).toBe(true);
+		expect(map.get(2)).toBeUndefined();
+		expect(map.get(5)).toBe(0);
+		expect(map.get(9)).toBe(-90);
+		expect(map.delete(5)).toBe(true);
+		expect(map.size).toBe(1);
+
+		map.clear();
+		const entries: [number, number][] = [];
+		map.set(2, 22).set(9, -1);
+		map.forEach((value, key) => entries.push([key, value]));
+		expect(entries).toEqual([[2, 22], [9, -1]]);
+		expect(map.get(5)).toBeUndefined();
+	});
+
 	it('stores numeric values in typed arrays', () => {
 		const map = new DenseMapNumeric(Int16Array);
 		map.set(3, 123);

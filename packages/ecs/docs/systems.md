@@ -6,108 +6,9 @@ Systems declare what they read and write so the scheduler can identify work that
 
 ## System parameters
 
-A **system parameter** tells the ECS which value to supply to a callback and how the system will use it. The scheduler can use that declaration to account for access and thread requirements. A scoreboard system can declare read access to `PointsAwarded` and write access to `Score`, then receive the stream and singleton in that order.
+A **system parameter** declares what the ECS passes to a system callback and how the system will use it. A scoreboard system can declare a read of point awards and a write to the score, then receive the event stream and the score view in that order. The scheduler uses those declarations to decide which systems can run together.
 
-```js
-import { event, read, singleton, system, u32, write } from '@dark-star/ecs';
-
-const PointsAwarded = event({ amount: u32 });
-const Score = singleton({ total: u32 });
-
-const applyPoints = system([read(PointsAwarded), write(Score)], (awards, score) => {
-	awards.each(({ amount }) => {
-		score.total += amount;
-	});
-});
-```
-
-In a query system, the query result comes first, followed by the listed parameters. The same parameter lists work with [`onStartup()` and `world.execute()`](world.md#seed-a-world-and-run-one-off-work).
-
-### What can be a parameter
-
-Choose a parameter based on how the system finds its input. A healing system can query groups of entities, look up one target by ID, or read a rule shared by the whole world.
-
-| Declaration | What the callback gets |
-| --- | --- |
-| A selector from `query().select()` or `Archetype.select()` | A result that can iterate matching entities. The selector declares access to the selected components. |
-| `entityLookup(read(Health))` | A lookup for reading health by entity ID. Use `write(Health)` inside the lookup to edit it. |
-| `read(Settings)` or `write(Settings)`, where `Settings` is a singleton | A view of the world's single settings value. |
-| `read(Grid)` or `write(Grid)`, where `Grid` is a resource | The grid object. A [partition](resources.md#resource-partitions) can supply one region at a time. |
-| `read(Damage)` or `write(Damage)`, where `Damage` is an event | The damage stream. Declare write access to emit or clear events. |
-| A built-in or custom system parameter | The value that parameter supplies. |
-
-For data stored on each entity, pass a selector or an entity lookup. For a value shared by the world, put it in a singleton or resource. A bare event or resource descriptor also works and declares write access. Use an empty list for a callback that needs no ECS data.
-
-### Built-in parameters
-
-Some systems need to act on the world itself, such as queuing a spawn or calling a dedicated worker. The built-in parameters give the scheduler enough information to place that work on the right thread.
-
-| Parameter | Use |
-| --- | --- |
-| `EntityCommands` | Queue spawns, attachments, removals, and destruction. Available on main and in ECS workers. See [Commands](commands.md). |
-| `World` | Access the main world, for example to [apply queued commands between systems](commands.md#when-changes-become-visible). The system runs on main. |
-| A descriptor from `thread()` | Receive the handle for a dedicated worker registered with [`registerThread()`](world.md#configure-the-builder). The system that calls the worker's methods runs on main. |
-
-A system must run on main if any of its parameters requires it. For example, wrapping a main-thread-only resource in `read()` still keeps the system on main.
-
-### Custom parameters
-
-A browser presentation system may need the viewport even though it is outside ECS storage. Implement [`MainParameter<T>`](https://ana73l.github.io/dark-star/api/dark-star/ecs/interfaces/mainparameter/) for a value available only on the main thread. Implement [`SharedParameter<T>`](https://ana73l.github.io/dark-star/api/dark-star/ecs/interfaces/sharedparameter/) when the value can be resolved on a worker as well.
-
-| Member | What it does |
-| --- | --- |
-| `mainThreadOnly` | Set to `true` for main-thread work or `false` if workers can use the parameter. |
-| `resolve(world)` | Return the value the callback receives. A shared parameter can use the services in `WorldContext`. A main parameter receives the main `World`. |
-| `conflictsWith(other)` | Return `true` when the accesses cannot safely run together. |
-
-A shared parameter resolves in the world for the thread running the system. To let several threads use the same bytes, use shared storage. For a browser-only input such as the viewport, use a main parameter.
-
-<!-- language-tabs -->
-
-#### JavaScript
-
-```js
-import { system } from '@dark-star/ecs';
-
-const BrowserViewport = {
-	mainThreadOnly: true,
-	conflictsWith() {
-		return false;
-	},
-	resolve() {
-		return window;
-	},
-};
-
-const reportViewport = system([BrowserViewport], (viewport) => {
-	console.log(viewport.innerWidth, viewport.innerHeight);
-});
-```
-
-#### TypeScript
-
-```ts
-import { system } from '@dark-star/ecs';
-import type { MainParameter } from '@dark-star/ecs';
-
-const BrowserViewport: MainParameter<Window> = {
-	mainThreadOnly: true,
-	conflictsWith() {
-		return false;
-	},
-	resolve() {
-		return window;
-	},
-};
-
-const reportViewport = system([BrowserViewport], (viewport) => {
-	console.log(viewport.innerWidth, viewport.innerHeight);
-});
-```
-
-<!-- /language-tabs -->
-
-Here the system only reads browser dimensions. The parameter supplies the window and declares that those reads do not conflict with other ECS access.
+See [System parameters](systems/parameters.md) for the available inputs, access rules, and custom parameters.
 
 ## Single-threaded systems
 
@@ -146,7 +47,47 @@ const coolEquipment = query()
 	});
 ```
 
-Call `selector.system(callback)` when the selector is the only input. Pass a selector to `system([selector, ...], callback)` when the same system needs several query results.
+Call `selector.system(callback)` when the selector is the only input.
+
+### Use multiple queries in one system
+
+A power grid system needs to know how much power generators supply and how much the machines draw. Give each group its own selector, then pass both selectors to `system()` so the callback can compare the totals.
+
+```js
+import { component, query, read, system, u32 } from '@dark-star/ecs';
+
+const PowerOutput = component({ watts: u32 });
+const PowerDemand = component({ watts: u32 });
+
+const generators = query()
+	.with(PowerOutput)
+	.select(read(PowerOutput));
+const machines = query()
+	.with(PowerDemand)
+	.select(read(PowerDemand));
+
+const checkPowerBudget = system([generators, machines], (generatorBatches, machineBatches) => {
+	let availableWatts = 0;
+	for (const [count, output] of generatorBatches) {
+		for (let row = 0; row < count; row++) {
+			availableWatts += output.watts[row];
+		}
+	}
+
+	let requiredWatts = 0;
+	for (const [count, demand] of machineBatches) {
+		for (let row = 0; row < count; row++) {
+			requiredWatts += demand.watts[row];
+		}
+	}
+
+	if (requiredWatts > availableWatts) {
+		console.warn('Power shortfall (W):', requiredWatts - availableWatts);
+	}
+});
+```
+
+The callback receives a separate result for each selector in the order listed. When one query is the primary input, use `primary.system([otherSelector], callback)` to pass the extra selector. The primary result arrives first.
 
 ### Prefer raw iteration for large workloads
 
@@ -162,15 +103,12 @@ A system that updates the browser's score label needs the thread that owns the p
 import { read, singleton, system, u32 } from '@dark-star/ecs';
 
 const Score = singleton({ total: u32 });
-const displayScore = system(
-	[read(Score)],
-	(score) => {
-		const label = document.querySelector('#score');
-		if (label) {
-			label.textContent = String(score.total);
-		}
+const displayScore = system([read(Score)], (score) => {
+	const label = document.querySelector('#score');
+	if (label) {
+		label.textContent = String(score.total);
 	}
-)
+})
 	.forceOnMainThread();
 ```
 
@@ -220,14 +158,11 @@ Old threats can fade independently in different sectors of a navigation map. A [
 import { system, write } from '@dark-star/ecs';
 import { ThreatSectors } from './threat-map.mjs';
 
-const fadeThreat = system(
-	[write(ThreatSectors)],
-	(sector) => {
-		for (let cell = 0; cell < sector.length; cell++) {
-			sector[cell] = Math.max(0, sector[cell] - 0.02);
-		}
+const fadeThreat = system([write(ThreatSectors)], (sector) => {
+	for (let cell = 0; cell < sector.length; cell++) {
+		sector[cell] = Math.max(0, sector[cell] - 0.02);
 	}
-)
+})
 	.parallel();
 ```
 
@@ -279,12 +214,9 @@ Performance counters rarely need publishing on every simulation step. Use `rate(
 import { read, singleton, system, u32 } from '@dark-star/ecs';
 
 const FrameStats = singleton({ visible: u32 });
-const logStats = system(
-	[read(FrameStats)],
-	(stats) => {
-		console.log('Visible entities:', stats.visible);
-	}
-)
+const logStats = system([read(FrameStats)], (stats) => {
+	console.log('Visible entities:', stats.visible);
+})
 	.rate(60);
 ```
 
@@ -296,12 +228,9 @@ Energy regeneration can run every half-second of simulation time even when indiv
 import { f32, singleton, system, write } from '@dark-star/ecs';
 
 const Energy = singleton({ value: f32 });
-const regenerate = system(
-	[write(Energy)],
-	(energy) => {
-		energy.value = Math.min(energy.value + 1, 100);
-	}
-)
+const regenerate = system([write(Energy)], (energy) => {
+	energy.value = Math.min(energy.value + 1, 100);
+})
 	.interval(0.5);
 ```
 
@@ -315,16 +244,13 @@ A system can refresh browser match status from an HTTP endpoint. Use an `async` 
 import { singleton, system, u32, write } from '@dark-star/ecs';
 
 const MatchStatus = singleton({ connectedPlayers: u32 });
-const refreshStatus = system(
-	[write(MatchStatus)],
-	async (status) => {
-		const response = await fetch('/match/status');
-		if (response.ok) {
-			const match = await response.json();
-			status.connectedPlayers = match.connectedPlayers;
-		}
+const refreshStatus = system([write(MatchStatus)], async (status) => {
+	const response = await fetch('/match/status');
+	if (response.ok) {
+		const match = await response.json();
+		status.connectedPlayers = match.connectedPlayers;
 	}
-)
+})
 	.interval(5)
 	.forceOnMainThread();
 ```

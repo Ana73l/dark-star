@@ -37,48 +37,28 @@ Adding a filter term returns a new builder, so more specific filters can branch 
 
 ## Read optional data
 
-A selectable entity might have a call sign, a display name, or both. Use `withAny()` to accept either component, then handle `undefined` in the selection for any component the match lacks.
+A vehicle can have a battery, a fuel tank, or both. Use `withAny()` to match either component. This report shows the battery percentage when available and falls back to the fuel percentage.
 
 ```js
-import { Entity, component, query, read, string8, tag } from '@dark-star/ecs';
+import { Entity, component, query, read, u8 } from '@dark-star/ecs';
 
-const Selectable = tag();
-const CallSign = component({ text: string8(16) });
-const DisplayName = component({ text: string8(32) });
+const Battery = component({ percent: u8 });
+const Fuel = component({ percent: u8 });
 
-const reportNames = query()
-	.with(Selectable)
-	.withAny(CallSign, DisplayName)
-	.select(Entity, read(CallSign), read(DisplayName))
+const reportEnergy = query()
+	.withAny(Battery, Fuel)
+	.select(Entity, read(Battery), read(Fuel))
 	.system((rows) => {
-		rows.each(({ id }, callSign, name) => {
-			console.log(id, callSign?.text ?? name?.text);
-		});
+		for (const [count, ids, battery, fuel] of rows) {
+			for (let row = 0; row < count; row++) {
+				const percent = battery?.percent[row] ?? fuel?.percent[row];
+				console.log('Energy remaining:', ids[row], percent);
+			}
+		}
 	});
 ```
 
-For batch iteration, the optional column is absent for the whole batch when its component is missing.
-
-## Iterate row views
-
-For a handful of rechargeable items, `each()` keeps the update easy to read by passing one row view at a time. It works with both storage layouts. Use batch iteration once the work involves many entities.
-
-```js
-import { component, f32, query, write } from '@dark-star/ecs';
-
-const Charge = component({ current: f32, capacity: f32 })
-	.asAoS();
-const recharge = query()
-	.with(Charge)
-	.select(write(Charge))
-	.system((rows) => {
-		rows.each((charge) => {
-			charge.current = Math.min(charge.current + 1, charge.capacity);
-		});
-	});
-```
-
-Keep a row view within its callback. Copy field values if the application needs to retain a snapshot.
+When a matching batch lacks a selected component, its column is `undefined` for the entire batch.
 
 ## Iterate batches
 
@@ -93,6 +73,10 @@ const move = movement.system((rows) => {
 	}
 });
 ```
+
+## Iterate row views
+
+For a small workload, `each()` passes one row view at a time and works with both storage layouts. Use the view within its callback and copy any fields the application needs to retain. See the [AoS example](components.md#array-of-structs-components).
 
 ## Inject more than one selector
 
@@ -110,13 +94,18 @@ const enemies = query()
 	.with(Enemy)
 	.select(Entity);
 
-const reportActors = system([players, enemies], (playerRows, enemyRows) => {
-	playerRows.each(({ id }) => {
-		console.log('Player:', id);
-	});
-	enemyRows.each(({ id }) => {
-		console.log('Enemy:', id);
-	});
+const reportActors = system([players, enemies], (playerBatches, enemyBatches) => {
+	for (const [count, ids] of playerBatches) {
+		for (let row = 0; row < count; row++) {
+			console.log('Player:', ids[row]);
+		}
+	}
+
+	for (const [count, ids] of enemyBatches) {
+		for (let row = 0; row < count; row++) {
+			console.log('Enemy:', ids[row]);
+		}
+	}
 });
 ```
 

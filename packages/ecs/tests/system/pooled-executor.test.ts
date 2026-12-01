@@ -77,6 +77,37 @@ const createWorld = (registry: Registry, pool: MockThreadPool | null, resources 
 };
 
 describe('PooledExecutor', () => {
+	it.each([false, true])('executes async partition jobs and stops claiming them when a job fails=%s', async (fail) => {
+		const regions = [{ id: 0, count: 0 }, { id: 1, count: 0 }, { id: 2, count: 0 }];
+		const Grid = resource(() => ({ regions }), { mainThreadOnly: false });
+		const Region = Grid.partition((grid) => grid.regions);
+		using resources = new ResourceStore([Grid]);
+		using registry = new Registry({ useSharedBuffer: true });
+		const pool = new MockThreadPool(2);
+		const world = createWorld(registry, pool, resources);
+		using sync = world.sync;
+		const apply = system([write(Region)], async (region) => {
+			await Promise.resolve();
+			if (fail && region.id === 1) {
+				throw new Error('partition failed');
+			}
+			region.count++;
+		}).parallel();
+		using executor = new PooledExecutor(world, [apply]);
+
+		if (fail) {
+			await expect(executor.run()).rejects.toThrow('partition failed');
+			expect(regions.map(({ count }) => count)).toEqual([1, 0, 0]);
+		} else {
+			await executor.run();
+			expect(regions.map(({ count }) => count)).toEqual([1, 1, 1]);
+			world.resources.get(Grid).regions = [];
+			await executor.run();
+			expect(regions.map(({ count }) => count)).toEqual([1, 1, 1]);
+		}
+		expect(pool.calls.map(({ method }) => method)).toEqual(['runJobQueue', 'runJobQueue']);
+	});
+
 	it('only submits matching changed pages and acknowledges an empty unchanged pass', async () => {
 		const registry = new Registry({ useSharedBuffer: true, trackChanges: true });
 		const Position = component({ x: f32 });

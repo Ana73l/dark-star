@@ -229,6 +229,42 @@ describe('ThreadPool', () => {
 		expect(await pool.all('echo', (index) => [index])).toEqual([[0], [1]]);
 	});
 
+	it('waits for preexisting work before preparing and dispatching a broadcast', async () => {
+		const { workers, flushAt } = (await import('@dark-star/web-worker') as unknown as {
+			__mock: { workers: unknown[]; flushAt: (index: number) => void };
+		}).__mock;
+		using pool = new threads.ThreadPool('worker', {}, { threadCount: 2 });
+		const first = workers.length - pool.threads;
+		const pending = pool.call('delay', ['first']);
+		const prepare = vi.fn((worker: number) => [worker]);
+		const broadcast = pool.all('echo', prepare);
+
+		expect(pool.isBusy()).toBe(true);
+		expect(pool.free).toBe(1);
+		expect(prepare).not.toHaveBeenCalled();
+		flushAt(first);
+		await expect(pending).resolves.toEqual(['first']);
+		await expect(broadcast).resolves.toEqual([[0], [1]]);
+		expect(prepare.mock.calls).toEqual([[0], [1]]);
+		expect(pool.free).toBe(2);
+	});
+
+	it('releases all broadcast slots when preparing one worker argument throws', async () => {
+		using pool = new threads.ThreadPool('worker', {}, { threadCount: 2 });
+		const prepare = vi.fn((worker: number) => {
+			if (worker === 0) {
+				throw new Error('invalid arguments');
+			}
+			return [worker];
+		});
+
+		await expect(pool.all('echo', prepare)).rejects.toThrow('invalid arguments');
+		expect(prepare.mock.calls).toEqual([[0], [1]]);
+		expect(pool.isIdle()).toBe(true);
+		expect(pool.free).toBe(2);
+		await expect(pool.all('echo', ['next'])).resolves.toEqual([['next'], ['next']]);
+	});
+
 	it('all acts as a barrier', async () => {
 		const webWorker = await import('@dark-star/web-worker') as unknown as {
 			__mock: { workers: unknown[]; flushAt: (index: number) => void };
@@ -309,5 +345,28 @@ describe('ThreadPool', () => {
 
 		expect(webWorker.__mock.workers.length).toBe(startCount + 1);
 		await expect(pool.call('echo', [3])).resolves.toEqual([3]);
+	});
+
+	it('settles active, queued, and broadcast work when a worker fails with respawn disabled', async () => {
+		const { workers } = (await import('@dark-star/web-worker') as unknown as {
+			__mock: { workers: Array<{ emitError: (error: unknown) => void }> };
+		}).__mock;
+		using pool = new threads.ThreadPool('worker', {}, { threadCount: 1, respawn: false });
+		const workerCount = workers.length;
+		const pending = pool.call('delay', []);
+		const queued = pool.call('echo', [1]);
+		const prepare = vi.fn(() => []);
+		const broadcast = pool.all('echo', prepare);
+		const outcomes = Promise.allSettled([pending, queued, broadcast]);
+		workers.at(-1)!.emitError(new Error('worker went away'));
+
+		const [activeResult, queuedResult, broadcastResult] = await outcomes;
+		expect(activeResult).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: 'worker went away' }) });
+		expect(queuedResult).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: 'Thread pool terminated' }) });
+		expect(broadcastResult).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: 'Thread pool has been terminated' }) });
+		expect(prepare).not.toHaveBeenCalled();
+		expect(workers).toHaveLength(workerCount);
+		expect(pool.queueLength).toBe(0);
+		await expect(pool.waitForIdle()).resolves.toBeUndefined();
 	});
 });

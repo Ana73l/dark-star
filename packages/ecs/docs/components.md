@@ -4,6 +4,31 @@ A **component** describes a piece of state that can be attached to an [entity](e
 
 For example, a projectile and a platform can each carry `Position` and `Velocity`, so the same movement system can update both. Define each component once and reuse that definition when registering it, attaching it, or selecting it in a query.
 
+## Supported component fields
+
+Choose a field type for each property in a component's schema. For example, `f32` can hold a position coordinate, while `u64` can hold an entity ID.
+
+| Field | Aliases | Value type | Minimum | Maximum |
+| --- | --- | --- | --- | --- |
+| `int8` | `i8` | `number` | -128 | 127 |
+| `uint8` | `u8` | `number` | 0 | 255 |
+| `int16` | `i16`, `short` | `number` | -32,768 | 32,767 |
+| `uint16` | `u16`, `ushort` | `number` | 0 | 65,535 |
+| `int32` | `i32`, `int` | `number` | -2,147,483,648 | 2,147,483,647 |
+| `uint32` | `u32`, `uint` | `number` | 0 | 4,294,967,295 |
+| `int64` | `i64`, `long` | `bigint` | -9,223,372,036,854,775,808 | 9,223,372,036,854,775,807 |
+| `uint64` | `u64`, `ulong` | `bigint` | 0 | 18,446,744,073,709,551,615 |
+| `float16` | `f16`, `half` | `number` | -65,504 | 65,504 |
+| `float32` | `f32`, `float`, `number` | `number` | -3.4028234663852886e+38 | 3.4028234663852886e+38 |
+| `float64` | `f64`, `double` | `number` | -1.7976931348623157e+308 | 1.7976931348623157e+308 |
+| `boolean` | `bool` | `boolean` | `false` | `true` |
+| `char8` | — | `string` | `\u0000` | `\u00FF` |
+| `char16` | — | `string` | `\u0000` | `\uFFFF` |
+| `string8(maxLength)` | — | `string` | 0 code units | `maxLength` code units |
+| `string16(maxLength)` | — | `string` | 0 code units | `maxLength` code units |
+
+The floating-point bounds are finite. Float fields also support `Infinity`, `-Infinity`, and `NaN`. Character fields store one UTF-16 code unit. The 8-bit text fields keep the low byte of each code unit, while the 16-bit fields keep the full code unit. For fixed-width strings, `maxLength` counts code units, the same units as JavaScript's `string.length`. See [Fields and schemas](../../schema/docs/Fields.md) for storage details.
+
 ## Structure-of-arrays components
 
 The default **structure of arrays** (SoA) layout stores each field in its own contiguous typed array. Within a batch, `velocity.x[row]` and `velocity.y[row]` belong to the same entity. A gravity system that only changes vertical speed can walk the `y` array on its own.
@@ -24,7 +49,7 @@ const applyGravity = query()
 	});
 ```
 
-Choose field types for the values the component needs. `f32` stores a 32-bit float, `u32` stores an unsigned 32-bit integer, and `u64` stores an unsigned 64-bit integer exposed as a `bigint`. Loop up to the returned row count because the arrays can have room for future entities.
+Loop up to the returned row count because the arrays can have room for future entities.
 
 ## Array-of-structs components
 
@@ -79,9 +104,12 @@ const limitSpeed = query()
 	.with(Speed)
 	.select(write(Speed))
 	.system([read(SpeedLimit)], (rows, limit) => {
-		rows.each((speed) => {
-			speed.value = Math.min(speed.value, limit.max);
-		});
+		const max = limit.max;
+		for (const [count, speed] of rows) {
+			for (let row = 0; row < count; row++) {
+				speed.value[row] = Math.min(speed.value[row], max);
+			}
+		}
 	});
 ```
 
@@ -90,5 +118,3 @@ Set the starting value through the [world builder](world.md#configure-the-builde
 ## Read and write component data
 
 A movement system can read velocity while it writes position. Express that distinction in the selection with `read(Component)` and `write(Component)` so the scheduler can coordinate systems that touch the same data. Keep live views inside the callback and copy the field values needed later.
-
-See [`component()`](https://ana73l.github.io/dark-star/api/dark-star/entities/functions/component/), [`tag()`](https://ana73l.github.io/dark-star/api/dark-star/entities/functions/tag/), and [`singleton()`](https://ana73l.github.io/dark-star/api/dark-star/entities/functions/singleton/) in the API Reference.

@@ -102,7 +102,7 @@ Once all main-thread resources exist, the world calls their optional `init()` ho
 The placement preview needs the grid rebuilt before it can tell the player whether a cell is blocked. Give the rebuild system write access and the preview system read access. The rebuild clears the grid before adding current towers, so removing the last tower leaves an empty grid.
 
 ```js
-import { component, query, system, u8, write } from '@dark-star/ecs';
+import { component, f32, query, read, system, u8, write } from '@dark-star/ecs';
 
 const TowerPosition = component({ x: f32, y: f32 });
 const BuildPreview = component({ x: f32, y: f32, blocked: u8 });
@@ -123,9 +123,11 @@ const checkBuildPreview = query()
 	.with(BuildPreview)
 	.select(write(BuildPreview))
 	.system([read(BuildGrid)], (rows, grid) => {
-		rows.each((preview) => {
-			preview.blocked = grid.isOccupied(preview.x, preview.y) ? 1 : 0;
-		});
+		for (const [count, preview] of rows) {
+			for (let row = 0; row < count; row++) {
+				preview.blocked[row] = grid.isOccupied(preview.x[row], preview.y[row]) ? 1 : 0;
+			}
+		}
 	})
 	.after(rebuildBuildGrid);
 ```

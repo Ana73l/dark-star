@@ -3,7 +3,7 @@ import starlight from '@astrojs/starlight';
 import remarkGfm from 'remark-gfm';
 import starlightTypeDoc, { typeDocSidebarGroup } from 'starlight-typedoc';
 
-import { linkPackageDocs, packageDocs, prepareGuides } from './package-docs.mjs';
+import { linkPackageDocs, packageDocs, prepareGuides, systemParameterPages } from './package-docs.mjs';
 
 const site = 'https://ana73l.github.io';
 const base = '/dark-star';
@@ -16,7 +16,21 @@ const guide = [
 		items: [
 			{ slug: 'guides/ecs/entities' },
 			{ slug: 'guides/ecs/components' },
-			{ slug: 'guides/ecs/systems' },
+			{
+				label: 'Systems',
+				collapsed: true,
+				items: [
+					{ label: 'Overview', slug: 'guides/ecs/systems' },
+					{
+						label: 'System parameters',
+						collapsed: true,
+						items: [
+							{ label: 'Overview', slug: 'guides/ecs/systems/parameters' },
+							...systemParameterPages.map((page) => ({ slug: `guides/ecs/systems/parameters/${page}` })),
+						],
+					},
+				],
+			},
 			{ slug: 'guides/ecs/queries' },
 			{ slug: 'guides/ecs/world' },
 			{ slug: 'guides/ecs/archetypes' },
@@ -51,7 +65,7 @@ export default defineConfig({
 	integrations: [
 		prepareGuides(),
 		starlight({
-			title: '@dark-star',
+			title: 'dark-star',
 			favicon: '/favicon.svg',
 			description: 'Documentation for the @dark-star ECS and its TypeScript packages.',
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/Ana73l/dark-star' }],

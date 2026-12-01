@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
 import { f32, string8, u64 } from '@dark-star/schema';
-import { ComponentRegistry, Registry, archetype, component, getIndex, relationship, singleton, tag } from '@dark-star/entities';
+import {
+	ComponentRegistry,
+	ENTITY_INDEX_SLOTS_PER_PAGE,
+	Registry,
+	archetype,
+	component,
+	getIndex,
+	relationship,
+	singleton,
+	tag
+} from '@dark-star/entities';
 
 import { CommandStream } from '../../src/commands/command-stream';
 import { MainCommandBuffer, WorkerCommandBuffer } from '../../src/commands/command-buffer';
@@ -215,6 +225,57 @@ describe('Command buffers', () => {
 		expect(page.count).toBe(2);
 		expect(registry.getComponent(page.entities[0], Position)).toMatchObject({ x: 0, y: 8 });
 		expect(registry.getComponent(page.entities[1], Position)).toMatchObject({ x: 4, y: 0 });
+	});
+
+	it.each([false, true])('commits across an entity index page boundary with observer failure=%s', (fail) => {
+		using registry = new Registry();
+		const Position = component({ x: f32, y: f32 });
+		registry.registerComponent(Position);
+		const seed = registry.createEntity([Position], (position) => {
+			position.x = -1;
+		});
+		const table = registry.getEntityTable(seed)!;
+		const boundary = ENTITY_INDEX_SLOTS_PER_PAGE;
+		registry.createEntity(boundary - getIndex(seed) - 3, []);
+
+		const publishedRows = () => table.pages.flatMap(({ entities, count }) => Array.from(entities.subarray(0, count)))
+			.filter((id) => registry.exists(id));
+		const inspectPage = () => {
+			const prefix = publishedRows();
+			expect(prefix.map(getIndex)).toEqual([getIndex(seed), boundary - 2, boundary - 1]);
+			expect(prefix.map((id) => registry.getComponent(id, Position)?.x)).toEqual([-1, 10, 11]);
+			if (fail) {
+				throw new Error('index page observer failed');
+			}
+		};
+		registry.onEntityIndexPageCreated.subscribe(inspectPage);
+
+		const commands = new MainCommandBuffer(registry);
+		commands.spawn(4, [Position], (position, index) => {
+			position.x = index + 10;
+			position.y = 5;
+		});
+
+		if (fail) {
+			expect(() => commands.apply()).toThrow('index page observer failed');
+		} else {
+			commands.apply();
+		}
+		registry.onEntityIndexPageCreated.unsubscribe(inspectPage);
+		expect(commands.length).toBe(0);
+
+		const ids = publishedRows();
+		expect(ids.map(getIndex)).toEqual(fail
+			? [getIndex(seed), boundary - 2, boundary - 1]
+			: [getIndex(seed), boundary - 2, boundary - 1, boundary, boundary + 1]);
+		expect(table.pages.reduce((count, page) => count + page.count, 0)).toBe(ids.length);
+		expect(ids.slice(1).map((id) => registry.getComponent(id, Position)?.x)).toEqual(fail ? [10, 11] : [10, 11, 12, 13]);
+
+		commands.spawn([Position]);
+		commands.apply();
+		const recovered = publishedRows().at(-1)!;
+		expect(getIndex(recovered)).toBe(fail ? boundary : boundary + 2);
+		expect(registry.getComponent(recovered, Position)).toMatchObject({ x: 0, y: 0 });
 	});
 
 	it('flush applies spawn, attach, detach, and destroy', () => {
@@ -449,6 +510,59 @@ describe('Command buffers', () => {
 		expect(registry.getEntityTable(ids[7])).toBe(destination);
 		for (const [i, id] of ids.entries()) {
 			expect(registry.getComponent(id, Position)?.x).toBe(i);
+		}
+	});
+
+	it.each(['move', 'replace'] as const)('rechecks a queued target after a page observer can %s it', (operation) => {
+		using registry = new Registry();
+		const Position = component({ x: f32 });
+		const First = tag();
+		const Second = component({ value: f32 });
+		const Observed = tag();
+		const firstId = registry.registerComponent(First);
+		const secondId = registry.registerComponent(Second);
+		registry.registerComponent(Position);
+		registry.registerComponent(Observed);
+		const first = registry.createEntity([Position], (data) => {
+			data.x = 1;
+		});
+		const target = registry.createEntity([Position], (data) => {
+			data.x = 2;
+		});
+		const source = registry.getEntityTable(first)!;
+		const firstDestination = registry.tableWith(source, firstId);
+		registry.tableWith(source, secondId);
+
+		let replacement = target;
+		registry.onTablePageCreated.subscribe(([tableId]) => {
+			if (tableId === firstDestination.id) {
+				if (operation === 'move') {
+					registry.attachComponent(target, Observed);
+				} else {
+					registry.destroyEntity(target);
+					replacement = registry.createEntity([Position], (data) => {
+						data.x = 3;
+					});
+				}
+			}
+		});
+
+		const commands = new MainCommandBuffer(registry);
+		commands.attach(first, First);
+		commands.attach(target, Second, { value: 7 });
+		commands.apply();
+
+		expect(registry.getEntityTable(first)).toBe(firstDestination);
+		expect(registry.getComponent(first, Position)?.x).toBe(1);
+		if (operation === 'move') {
+			expect(registry.hasComponent(target, Observed)).toBe(true);
+			expect(registry.getComponent(target, Position)?.x).toBe(2);
+			expect(registry.getComponent(target, Second)?.value).toBe(7);
+		} else {
+			expect(registry.exists(target)).toBe(false);
+			expect(getIndex(replacement)).toBe(getIndex(target));
+			expect(registry.getComponent(replacement, Position)?.x).toBe(3);
+			expect(registry.hasComponent(replacement, Second)).toBe(false);
 		}
 	});
 

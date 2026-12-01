@@ -4,9 +4,50 @@ import { uint32 } from '@dark-star/schema';
 
 import { Observable } from '@dark-star/misc';
 
-import { QueryRegistry, Registry, component } from '@dark-star/entities';
+import { QueryRegistry, Registry, component, tag } from '@dark-star/entities';
 
 describe('QueryRegistry', () => {
+	it('matches combined filters consistently for existing and newly created archetypes', () => {
+		using registry = new Registry();
+		const Position = tag();
+		const Visible = tag();
+		const Mesh = tag();
+		const Sprite = tag();
+		const Hidden = tag();
+		for (const descriptor of [Position, Visible, Mesh, Sprite, Hidden]) {
+			registry.registerComponent(descriptor);
+		}
+
+		const cases = [
+			{ shape: [Position, Visible, Mesh], matches: true },
+			{ shape: [Position, Visible, Mesh, Hidden], matches: false },
+			{ shape: [Position, Visible], matches: false },
+			{ shape: [Position, Sprite], matches: false },
+			{ shape: [Position, Visible, Sprite], matches: true },
+			{ shape: [Position, Visible, Mesh, Sprite], matches: true },
+			{ shape: [Visible, Mesh], matches: false },
+			{ shape: [Position, Visible, Sprite, Hidden], matches: false },
+		];
+		const expected = new Set<number>();
+		const create = ({ shape, matches }: typeof cases[number]) => {
+			const id = registry.createEntity(shape);
+			if (matches) {
+				expected.add(registry.getEntityTableId(id));
+			}
+		};
+		cases.slice(0, 4).forEach(create);
+		const rendered = registry.queries.registerQuery({
+			all: new Set([Position, Visible]),
+			some: new Set([Mesh, Sprite]),
+			none: new Set([Hidden]),
+		});
+		expect(rendered.tableIds).toEqual(expected);
+
+		cases.slice(4).forEach(create);
+		expect(rendered.tableIds).toEqual(expected);
+		expect(rendered.tables.map(({ id }) => id)).toHaveLength(expected.size);
+	});
+
 	it('matches tables for all/some/none combinations', () => {
 		const registry = new Registry();
 		const A = component({ x: uint32 });

@@ -8,8 +8,17 @@ hero:
             <img src="/dark-star/favicon.svg" width="1210" height="648" alt="" />
             <span>dark-star <span class="hero-brand-package">@dark-star/ecs</span></span>
         </span>
-        An ECS for games and simulations
-    tagline: A data-oriented ECS for processing large numbers of entities in Node.js, Deno, and the browser.
+    tagline: >-
+        <div class="home-badges" role="group" aria-label="Project status and links">
+            <a class="home-badge-image" href="https://github.com/Ana73l/dark-star/blob/master/LICENSE">
+                <img src="https://img.shields.io/github/license/Ana73l/dark-star" alt="Repository license" />
+            </a>
+            <a class="home-badge-image" href="https://github.com/Ana73l/dark-star/actions/workflows/ci.yml">
+                <img src="https://github.com/Ana73l/dark-star/actions/workflows/ci.yml/badge.svg?branch=master&amp;event=push" alt="CI status on master" />
+            </a>
+            <a href="https://github.com/Ana73l/dark-star"><span>Source</span><strong>GitHub</strong></a>
+        </div>
+        <p>A data-oriented ECS for processing large numbers of entities in Node.js, Deno, and the browser.</p>
     actions:
         - text: Getting started
           link: /dark-star/guides/ecs/
@@ -23,19 +32,6 @@ hero:
 ---
 
 import MovementExample from '../../components/MovementExample.astro';
-
-<div class="home-badges" role="group" aria-label="Project status and links">
-	<a class="home-badge-image" href="https://github.com/Ana73l/dark-star/blob/master/LICENSE">
-		<img src="https://img.shields.io/github/license/Ana73l/dark-star" alt="Repository license" />
-	</a>
-	<a class="home-badge-image" href="https://github.com/Ana73l/dark-star/actions/workflows/ci.yml">
-		<img src="https://github.com/Ana73l/dark-star/actions/workflows/ci.yml/badge.svg?branch=master&amp;event=push" alt="CI status on master" />
-	</a>
-	<a class="home-badge-image" href="https://github.com/Ana73l/dark-star/actions/workflows/ci.yml">
-		<img src="/dark-star/coverage.svg" alt="Vitest line coverage" />
-	</a>
-	<a href="https://github.com/Ana73l/dark-star"><span>Source</span><strong>GitHub</strong></a>
-</div>
 
 - **[Simple, declarative API](/dark-star/guides/ecs/) -** Declare what a system matches, reads, and writes. The ECS finds the matching entities and supplies the data.
 - **[Seamless multithreading](/dark-star/guides/ecs/threading/) -** Use the same system definitions on one thread or with workers. The scheduler runs independent systems together and can spread one system's work across threads.

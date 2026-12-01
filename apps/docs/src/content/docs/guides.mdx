@@ -9,11 +9,11 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components';
 
 An **entity component system** (ECS) organizes a simulation around entities, components, and systems. An entity has an ID, components hold its state, and systems implement behavior by operating on the data they need.
 
-A player and a moving platform can both have position and velocity, even though they behave differently in other respects. One movement system can update both because it looks for entities with those two components.
+A player and a moving platform can both have position and velocity, even though other aspects of their behavior differ. One movement system can update both because it looks for entities with those two components.
 
 ## The @dark-star ECS
 
-To move many entities in one tick, `@dark-star/ecs` groups entities that have the same components and exposes their data in batches. Systems declare which data they read and write, so the scheduler can identify independent work to run in parallel when workers are enabled.
+To process many entities in one tick, `@dark-star/ecs` groups entities that have the same components and exposes their data in batches. Systems declare which data they read and write, so the scheduler can identify independent work to run in parallel when workers are enabled.
 
 The application controls each step, whether a browser frame loop drives the world or a server advances it on a timer. The same API works in JavaScript and TypeScript on Node.js, Deno, and browsers.
 

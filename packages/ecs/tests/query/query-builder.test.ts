@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { f32 } from '@dark-star/schema';
 import { Entity, component, tag } from '@dark-star/entities';
 
-import { query } from '../../src/query/query-builder';
+import { QueryBuilder, query } from '../../src/query/query-builder';
 
 describe('QueryBuilder', () => {
 	it('builds filter sets and rejects conflicts', () => {
@@ -39,5 +39,22 @@ describe('QueryBuilder', () => {
 	it('throws when the same component is both included and excluded', () => {
 		const A = tag();
 		expect(() => query().with(A).without(A)).toThrow();
+	});
+
+	it('preserves the original filters when deriving queries through the matching aliases', () => {
+		const Visible = tag();
+		const Mesh = tag();
+		const Sprite = tag();
+		const Hidden = tag();
+		const base = QueryBuilder.with(Visible);
+		const mesh = base.all(Mesh).none(Hidden);
+		const rendering = base.some(Mesh, Sprite).none(Hidden);
+
+		expect(base.filter).toMatchObject({ all: new Set([Visible]), some: new Set(), none: new Set() });
+		expect(mesh.filter).toMatchObject({ all: new Set([Visible, Mesh]), some: new Set(), none: new Set([Hidden]) });
+		expect(rendering.filter).toMatchObject({ all: new Set([Visible]), some: new Set([Mesh, Sprite]), none: new Set([Hidden]) });
+		expect(QueryBuilder.withAny(Mesh, Sprite).filter.some).toEqual(new Set([Mesh, Sprite]));
+		expect(() => QueryBuilder.without(Hidden).all(Hidden)).toThrow('with vs without');
+		expect(() => rendering.none(Sprite)).toThrow('without vs withAny');
 	});
 });

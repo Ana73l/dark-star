@@ -78,6 +78,7 @@ describe('schema utils', () => {
 		const size = sizeOf(schema);
 		const expected = 12;
 		expect(size).toBe(expected);
+		expect(sizeOf({})).toBe(0);
 	});
 
 	it('normalizes schema order and handles ties', () => {
@@ -102,6 +103,12 @@ describe('schema utils', () => {
 });
 
 describe('isField', () => {
+	it('rejects primitive and nullish inputs', () => {
+		for (const value of [undefined, null, 0, 'uint16', true]) {
+			expect(isField(value)).toBe(false);
+		}
+	});
+
 	it('accepts built-in fields', () => {
 		const fields = [
 			int8,

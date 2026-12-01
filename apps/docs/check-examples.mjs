@@ -41,14 +41,6 @@ function checkExample(code, language, file, startLine) {
 					report(name.getStart(source), `Put .${name.text}() on its own tab-indented line.`);
 				}
 			}
-		} else if (continues && ts.isIdentifier(callee) && callee.text === 'system') {
-			const [parameters, callback] = node.arguments;
-			if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) && ts.isBlock(callback.body)) {
-				if (line(callee.end) === line(parameters.getStart(source)) ||
-					line(parameters.end) === line(callback.getStart(source)) || line(callback.end) === line(node.end - 1)) {
-					report(callee.getStart(source), 'Put the arguments and closing parenthesis of a chained system() on separate lines.');
-				}
-			}
 		}
 
 		ts.forEachChild(node, visit);

@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { Entity, ReadonlyTable, WILDCARD_ID, component, relationship, tag } from '@dark-star/entities';
+import { Entity, ReadonlyTable, WILDCARD_ID, component, getIndex, relationship, tag } from '@dark-star/entities';
 import type { EntityId } from '@dark-star/entities';
 import { f32 } from '@dark-star/schema';
 
@@ -143,6 +143,30 @@ describe('relationship queries', () => {
 		} finally {
 			await world.dispose();
 		}
+	});
+
+	it('never follows a fixed traversal endpoint into its recycled entity', async () => {
+		const ChildOf = relationship();
+		await using world = await createWorld().registerComponent(ChildOf).build();
+		const { registry } = world;
+		const root = registry.createEntity();
+		const child = registry.createEntity([ChildOf(root)]);
+		const grandchild = registry.createEntity([ChildOf(child)]);
+		const descendants = query().with(ChildOf('$this', root, { maxDepth: 2 })).select(Entity).resolve(world);
+		const ids = () => Array.from(descendants.iterate(), ([count, rows]) => Array.from(rows.subarray(0, count))).flat();
+
+		expect(new Set(ids())).toEqual(new Set([child, grandchild]));
+		registry.destroyEntity(root);
+		const replacement = registry.createEntity();
+		expect(getIndex(replacement)).toBe(getIndex(root));
+		expect(replacement).not.toBe(root);
+		registry.attachComponent(child, ChildOf(replacement));
+
+		expect(ids()).toEqual([]);
+		const rebound = query().with(ChildOf('$this', replacement, { maxDepth: 2 })).select(Entity).resolve(world);
+		const live: EntityId[] = [];
+		rebound.iterate().each(({ id }) => live.push(id));
+		expect(new Set(live)).toEqual(new Set([child, grandchild]));
 	});
 
 	it('batches shared descendants, skips the root row, and follows live topology', async () => {

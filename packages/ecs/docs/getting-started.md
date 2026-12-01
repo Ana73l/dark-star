@@ -1,14 +1,14 @@
 # Getting started
 
-To move an entity through a simulation, store its position and velocity in components and let a system update the position on each tick. Start with one entity so the effect of that update is visible in the result.
+`@dark-star/ecs` is an entity component system (ECS) for building games and simulations in JavaScript and TypeScript. It runs in browsers, Node.js, and Deno.
 
-## Requirements
+An **entity** is an ID for something in the game, and its **components** hold data such as position or health. A **system** is a function that works with that data. A player and a crate can carry the same physics components, so one gravity system can update both, while a separate system handles entities with an input component.
 
-Use Node.js 24 to run the examples, which build a world with top-level `await`. The code is the same in JavaScript and TypeScript.
+A **query** finds the entities that have the components a system needs. The **world** holds the entities and runs the registered systems each time it ticks.
 
 ## Install
 
-Add `@dark-star/ecs` to the application so it can import the world builder, component factories, and system parameters from one package.
+Install `@dark-star/ecs` with npm or pnpm.
 
 ```sh
 npm install @dark-star/ecs
@@ -20,9 +20,9 @@ pnpm add @dark-star/ecs
 
 ## Create a world
 
-An entity needs a place in the world before it can move. Define a `Position` component whose `x` and `y` fields use `f32`, a 32-bit floating-point type. Register the component on the world builder so the world can allocate storage for positions when entities spawn.
+Start with a `Position` component to give an entity a place in the world. Its `x` and `y` coordinates use `f32`, a 32-bit floating-point field type. Register the component on the world builder so the world knows how to store positions.
 
-The startup callback receives `EntityCommands` and uses it to spawn the entity at `(10, 5)`. The world applies the spawn before `.build()` resolves, so the entity is ready for the first tick.
+Use `onStartup()` to spawn an entity at `(10, 5)`. The callback receives `EntityCommands`, which provides `spawn()`, and `build()` applies the spawn before returning the world.
 
 ```js
 import { EntityCommands, component, createWorld, f32 } from '@dark-star/ecs';
@@ -42,11 +42,11 @@ const world = await createWorld()
 
 ## Add a movement system
 
-Give the entity a `Velocity` of `(1, 2)` so it moves one unit along X and two along Y on each tick. The system's query requires both components, and the selector declares that the system reads `Velocity` and writes `Position`. Those declarations let the scheduler account for other systems that use the same data.
+Add a `Velocity` component and give the entity a velocity of `(1, 2)`. The movement system matches entities with both `Position` and `Velocity`. It reads each velocity and adds it to the corresponding position, so any entity with those two components can move.
 
-The outer loop receives a batch of matching entities, and the inner loop updates each position using the corresponding velocity. This world runs on one thread. When workers are enabled, `.parallel()` lets the scheduler distribute independent batches across threads.
+The `read()` and `write()` calls tell the scheduler how the system uses each component so it can coordinate with other systems that access the same data. The outer loop takes one batch of matching entities at a time, and the inner loop updates their positions. The world runs on one thread by default, while `.parallel()` allows the system to split work across threads when workers are enabled.
 
-One call to `world.tick()` moves the entity from `(10, 5)` to `(11, 7)`. The example then uses `world.execute()` to run a read-only query and print the updated coordinates.
+Call `world.tick()` once to move the entity from `(10, 5)` to `(11, 7)`, then read the updated position with a query passed to `world.execute()`.
 
 <!-- movement-example -->
 
@@ -89,12 +89,14 @@ const positions = query()
 	.with(Position)
 	.select(read(Position));
 await world.execute([positions], (entities) => {
-	entities.each((position) => {
-		console.log(position.x, position.y);
-	});
+	for (const [count, position] of entities) {
+		for (let row = 0; row < count; row++) {
+			console.log(position.x[row], position.y[row]);
+		}
+	}
 });
 ```
 
 ## Cleanup
 
-A world can outlive a single tick or level. When the application no longer needs it, await `world.dispose()` so any in-flight work finishes and the world releases its resources and workers.
+When the world is no longer needed, await `world.dispose()`. It waits for active work and releases the resources and workers the world owns.

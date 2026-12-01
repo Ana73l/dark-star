@@ -64,9 +64,11 @@ await world.execute([EntityCommands], (commands) => {
 
 await world.execute([read(Clock), positions], (clock, rows) => {
 	console.log(clock.tick); // 1
-	rows.each((position) => {
-		console.log(position.x); // 20, then 24
-	});
+	for (const [count, position] of rows) {
+		for (let row = 0; row < count; row++) {
+			console.log(position.x[row]); // 20, then 24
+		}
+	}
 });
 ```
 
@@ -111,9 +113,11 @@ await world.execute([EntityCommands], (commands) => {
 
 await world.execute([read(Clock), positions], (clock, rows) => {
 	console.log(clock.tick); // 1
-	rows.each((position) => {
-		console.log(position.x); // 20, then 24
-	});
+	for (const [count, position] of rows) {
+		for (let row = 0; row < count; row++) {
+			console.log(position.x[row]); // 20, then 24
+		}
+	}
 });
 ```
 

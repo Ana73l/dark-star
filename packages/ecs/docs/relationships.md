@@ -109,13 +109,16 @@ const inspectFleet = query()
 	.with(Carrier)
 	.select(Entity)
 	.system([dockedShips], (carriers, ships) => {
-		carriers.each(({ id: carrier }) => {
-			ships
-				.iterate({ carrier })
-				.each(({ id }) => {
-					console.log('Docked ship:', id, 'carrier:', carrier);
-				});
-		});
+		for (const [carrierCount, carrierIds] of carriers) {
+			for (let carrierRow = 0; carrierRow < carrierCount; carrierRow++) {
+				const carrier = carrierIds[carrierRow];
+				for (const [shipCount, shipIds] of ships.iterate({ carrier })) {
+					for (let shipRow = 0; shipRow < shipCount; shipRow++) {
+						console.log('Docked ship:', shipIds[shipRow], 'carrier:', carrier);
+					}
+				}
+			}
+		}
 	});
 ```
 
@@ -138,13 +141,16 @@ const inspectHierarchy = query()
 	.with(SceneRoot)
 	.select(Entity)
 	.system([descendants], (roots, subtree) => {
-		roots.each(({ id: root }) => {
-			subtree
-				.iterate({ root })
-				.each(({ id }) => {
-					console.log('Descendant:', id, 'root:', root);
-				});
-		});
+		for (const [rootCount, rootIds] of roots) {
+			for (let rootRow = 0; rootRow < rootCount; rootRow++) {
+				const root = rootIds[rootRow];
+				for (const [descendantCount, descendantIds] of subtree.iterate({ root })) {
+					for (let descendantRow = 0; descendantRow < descendantCount; descendantRow++) {
+						console.log('Descendant:', descendantIds[descendantRow], 'root:', root);
+					}
+				}
+			}
+		}
 	});
 ```
 

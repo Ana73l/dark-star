@@ -88,7 +88,6 @@
 	align-items: center;
 	gap: clamp(0.75rem, 2vw, 1.25rem);
 	padding: clamp(2rem, 4vw, 3.5rem) 1.25rem;
-	margin-block-end: 1.75rem;
 	border-radius: 0.5rem;
 	background-color: #111419;
 	color: #f4f4f5;
@@ -120,9 +119,21 @@
 	max-inline-size: 55ch;
 }
 
+.hero:has(.hero-brand) .tagline {
+	display: grid;
+	gap: 0.75rem;
+	inline-size: 100%;
+	max-inline-size: none;
+	text-align: center;
+}
+
 [data-has-hero] .hero .actions {
 	justify-content: flex-start;
 	gap: 0.5rem;
+}
+
+.hero:has(.hero-brand) .actions {
+	justify-content: center;
 }
 
 [data-has-hero] .hero .actions .sl-link-button {
@@ -170,20 +181,22 @@
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
-	gap: 0.5rem;
+	justify-content: center;
+	gap: 0.3125rem;
 }
 
 .home-badges > a {
 	display: inline-flex;
 	gap: 0.45rem;
-	align-items: baseline;
+	align-items: center;
+	block-size: 1.75rem;
 	margin: 0;
-	padding: 0.2rem 0.55rem;
+	padding-inline: 0.55rem;
 	border: 1px solid var(--sl-color-gray-5);
 	border-radius: 0.35rem;
 	background: var(--sl-color-bg-nav);
 	color: var(--sl-color-gray-2);
-	font-size: var(--sl-text-xs);
+	font-size: var(--sl-text-sm);
 	line-height: 1.45;
 	text-decoration: none;
 }
@@ -193,19 +206,24 @@
 }
 
 .home-badges > a.home-badge-image {
-	padding: 0.15rem 0.25rem;
-	border-color: transparent;
+	padding: 0;
+	border: 0;
 	background: transparent;
 }
 
 .home-badges img {
 	display: block;
-	block-size: 20px;
+	block-size: 100%;
 	inline-size: auto;
 }
 
-.home-badges > a:is(:hover, :focus-visible) {
+.home-badges > a:hover {
 	border-color: var(--sl-color-accent);
+}
+
+.home-badges > a:focus-visible {
+	outline: 2px solid var(--sl-color-accent);
+	outline-offset: 2px;
 }
 
 starlight-tabs[data-sync-key='example-language'] {

@@ -11,7 +11,7 @@
         "lint": "eslint .",
         "format": "prettier . --check",
         "test": "vitest run",
-        "test:coverage": "vitest run --coverage",
+        "test:coverage": "vitest run packages --coverage",
         "benchmark": "node benchmarks/cli.mjs",
         "test:watch": "vitest",
         "example:thread-schema": "pnpm exec tsc -p examples/threads/thread-schema/tsconfig.json && pnpm dlx vite examples/threads/thread-schema --open",

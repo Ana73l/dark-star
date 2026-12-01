@@ -361,6 +361,34 @@ describe('Registry integration', () => {
 		expect(registry.getComponent(entity, A)?.x).toBe(1);
 	});
 
+	it('moves a singleton into its own storage and rejects a table containing other entities', () => {
+		using registry = new Registry();
+		const Config = singleton({ value: uint32 });
+		const Position = component({ x: uint32 });
+		const OnlyConfig = tag();
+		const configId = registry.registerComponent(Config);
+		registry.registerComponent(OnlyConfig);
+		registry.registerComponent(Position);
+
+		registry.attachComponent(configId, OnlyConfig);
+		const singletonSource = registry.getEntityTable(configId)!;
+		const singletonDestination = registry.tableWith(singletonSource, configId);
+		registry.moveTable(singletonSource, singletonSource);
+		registry.moveTable(singletonSource, singletonDestination);
+		expect(registry.getEntityTable(configId)).toBe(singletonDestination);
+		expect(registry.getComponent(configId, Config)?.value).toBe(0);
+
+		const entity = registry.createEntity([Position], (position) => {
+			position.x = 23;
+		});
+		const source = registry.getEntityTable(entity)!;
+		const destination = registry.tableWith(source, configId);
+		expect(() => registry.moveTable(source, destination)).toThrow('Singleton components can only be added to themselves');
+		expect(registry.getEntityTable(entity)).toBe(source);
+		expect(registry.getComponent(entity, Position)?.x).toBe(23);
+		expect(registry.hasComponent(entity, Config)).toBe(false);
+	});
+
 	it('moves a whole table across page layouts and reuses its cleared source pages', () => {
 		using registry = new Registry({ trackChanges: true });
 		const Position = component({ x: uint32 });

@@ -121,12 +121,9 @@ Normally, a projectile spawned by `fire` appears in queries on the next tick. If
 ```js
 import { World } from '@dark-star/ecs';
 
-const publishSpawns = system(
-	[World],
-	async (world) => {
-		await world.sync.commit();
-	}
-)
+const publishSpawns = system([World], async (world) => {
+	await world.sync.commit();
+})
 	.after(fire)
 	.before(advance);
 ```

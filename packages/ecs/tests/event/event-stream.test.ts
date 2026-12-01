@@ -64,4 +64,32 @@ describe('EventStream', () => {
 
 		expect([...stream]).toEqual([]);
 	});
+
+	it('indexes sparse producer lanes across pages and rejects out-of-range reads after a clear', () => {
+		const Hit = event({ amount: f32 }, { pageCapacity: 2 });
+		using stream = new EventStream(Hit, true);
+		using worker = new EventStream(Hit, true, 3);
+		stream.clear();
+		stream.emit({ amount: 10 });
+		for (const amount of [20, 30, 40]) {
+			worker.emit({ amount });
+		}
+		stream.applyChange(worker.drainChanges());
+
+		const rows: [number, number][] = [];
+		stream.each(({ amount }, index) => rows.push([index, amount]));
+		expect(rows).toEqual([[0, 10], [1, 20], [2, 30], [3, 40]]);
+		expect([...stream].map(([count]) => count)).toEqual([1, 2, 1]);
+		const view = stream.get(0);
+		stream.getInto(3, view);
+		expect(view.amount).toBe(40);
+		for (const index of [-1, 0.5, 4, NaN]) {
+			expect(() => stream.get(index)).toThrow('Event index is out of range');
+		}
+		stream.clear();
+		expect(stream.count).toBe(0);
+		expect(() => stream.getInto(0, view)).toThrow('Event index is out of range');
+		stream.emit({ amount: 50 });
+		expect(stream.get(0).amount).toBe(50);
+	});
 });

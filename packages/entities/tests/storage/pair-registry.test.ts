@@ -108,4 +108,24 @@ describe('PairRegistry and PairTargetIndex', () => {
 		});
 		expect(after).toEqual([]);
 	});
+
+	it('keeps target lists intact when growing the live pair storage', () => {
+		const index = new PairTargetIndex(1, 1);
+		const first = createPair(createId(1, 0), createId(10, 0));
+		const second = createPair(createId(2, 0), createId(10, 0));
+		const unrelated = createPair(createId(1, 0), createId(11, 0));
+		index.registerPair(first);
+		index.registerPair(second);
+		index.registerPair(unrelated);
+
+		const removed: bigint[] = [];
+		index.removeTarget(10, (id) => removed.push(id));
+		expect(removed).toHaveLength(2);
+		expect(new Set(removed)).toEqual(new Set([first, second]));
+		index.forEachPair(10, () => { throw new Error('Removed target still has pairs'); });
+
+		const remaining: bigint[] = [];
+		index.forEachPair(11, (id) => remaining.push(id));
+		expect(remaining).toEqual([unrelated]);
+	});
 });

@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { glob, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { visit } from 'unist-util-visit';
@@ -10,11 +10,28 @@ const docs = new URL('./src/content/docs/', import.meta.url);
 const generatedGuides = new URL('guides/', docs);
 const languageTabs = /^<!-- language-tabs -->\r?\n\r?\n#### JavaScript\r?\n([\s\S]*?)^#### TypeScript\r?\n([\s\S]*?)^<!-- \/language-tabs -->\r?$/gm;
 
+export const systemParameterPages = [
+	'query-selectors',
+	'entity-lookup',
+	'singletons',
+	'resources',
+	'resource-partitions',
+	'event-streams',
+	'entity-commands',
+	'world',
+	'dedicated-threads',
+	'custom-parameters',
+];
+
 export const packageDocs = [
 	{
 		name: 'ecs',
 		entry: 'getting-started',
-		pages: ['entities', 'components', 'systems', 'queries', 'world', 'archetypes', 'resources', 'threading', 'relationships', 'commands', 'events', 'plugins'],
+		pages: [
+			'entities', 'components', 'systems', 'queries', 'world', 'archetypes', 'resources', 'threading', 'relationships', 'commands', 'events', 'plugins',
+			'systems/parameters',
+			...systemParameterPages.map((page) => `systems/parameters/${page}`),
+		],
 	},
 	{ name: 'entities', pages: ['components', 'archetypes', 'registry', 'relationships', 'queries', 'entity-ids'] },
 	{ name: 'schema', pages: ['Fields', 'AoS', 'SoA', 'AlignmentAndSize'] },
@@ -42,7 +59,8 @@ async function writeGuide(source, route) {
 
 	const title = JSON.stringify(heading[1].trim());
 	const editUrl = JSON.stringify(`${repository}/edit/master/${source}`);
-	const body = markdown.slice(heading[0].length);
+	// The homepage reads the movement marker from the source Markdown.
+	const body = markdown.slice(heading[0].length).replace(/^<!-- movement-example -->\r?\n/m, '');
 	const tabbedBody = body.replace(languageTabs, (_, javascript, typescript) => {
 		const panels = [
 			`<TabItem label="JavaScript">\n\n${javascript.trim()}\n\n</TabItem>`,
@@ -52,11 +70,11 @@ async function writeGuide(source, route) {
 	});
 	const usesTabs = tabbedBody !== body;
 	const imports = usesTabs ? "\nimport { Tabs, TabItem } from '@astrojs/starlight/components';\n" : '';
-	const output = new URL(`${route}.${usesTabs ? 'mdx' : 'md'}`, docs);
+	// Keep the generated path stable when an edit adds or removes language tabs.
+	const output = new URL(`${route}.mdx`, docs);
 
 	await mkdir(dirname(fileURLToPath(output)), { recursive: true });
 	await writeFile(output, `---\ntitle: ${title}\neditUrl: ${editUrl}\n---\n${imports}${tabbedBody}`);
-	await rm(new URL(`${route}.${usesTabs ? 'md' : 'mdx'}`, docs), { force: true });
 }
 
 export function prepareGuides() {
@@ -97,7 +115,14 @@ export function prepareGuides() {
 					});
 				}
 
-				await rm(generatedGuides, { recursive: true, force: true });
+				// Remove obsolete guides without unlinking active entries in a running dev server.
+				const directory = fileURLToPath(generatedGuides);
+				for await (const file of glob('**/*.{md,mdx}', { cwd: directory })) {
+					const route = `guides/${file.split(sep).join('/')}`.replace(/\.mdx$/, '');
+					if (!guideSources.has(route)) {
+						await rm(resolve(directory, file), { force: true });
+					}
+				}
 				await Promise.all(Array.from(sources, ([source, route]) => writeGuide(source, route)));
 			},
 		},

@@ -24,10 +24,12 @@ const move = query()
 	.with(Position)
 	.select(write(Position))
 	.system((rows) => {
-		rows.each((position) => {
-			position.x += 1;
-			console.log(position.x); // 11
-		});
+		for (const [count, position] of rows) {
+			for (let row = 0; row < count; row++) {
+				position.x[row] += 1;
+				console.log(position.x[row]); // 11
+			}
+		}
 	});
 
 const world = await createWorld()

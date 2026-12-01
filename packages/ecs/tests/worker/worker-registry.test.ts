@@ -63,10 +63,10 @@ const buildWorkerRegistryWithTable = () => {
 	}
 
 	const workerRegistry = new WorkerRegistry(components, tables);
-	const indexBuffer = buildEntityIndexPage(entity, table.id, table.pages[0].id, 0);
+	const indexBuffer = registry.entityIndex.getPage(pageNumberFromIndex(getIndex(entity)))!.buffer;
 	workerRegistry.createEntityIndexPage(indexBuffer);
 
-	return { workerRegistry, tables, components, Position, entity, table };
+	return { registry, workerRegistry, tables, components, Position, entity, table };
 };
 
 describe('WorkerRegistry', () => {
@@ -219,5 +219,31 @@ describe('WorkerRegistry', () => {
 		const { workerRegistry, Position, entity } = buildWorkerRegistryWithTable();
 		const data = workerRegistry.getComponent(entity, Position);
 		expect(data?.x).toBe(1);
+	});
+
+	it('reads a reused shared row by its new ID and rejects the previous generation', () => {
+		const setup = buildWorkerRegistryWithTable();
+		using registry = setup.registry;
+		using tables = setup.tables;
+		using mirror = setup.workerRegistry;
+		const { Position, entity, table } = setup;
+
+		expect(mirror.exists(entity)).toBe(true);
+		expect(mirror.hasComponentInTable(registry.getComponentId(Position), table.id)).toBe(true);
+		expect(mirror.hasComponent(entity, Position)).toBe(true);
+		registry.destroyEntity(entity);
+		expect(mirror.exists(entity)).toBe(false);
+		expect(mirror.getComponent(entity, Position)).toBeNull();
+
+		const replacement = registry.createEntity([Position], (position) => {
+			position.x = 8;
+		});
+		expect(getIndex(replacement)).toBe(getIndex(entity));
+		expect(mirror.entityIndex.getTableId(replacement)).toBe(table.id);
+		expect(mirror.exists(replacement)).toBe(true);
+		expect(mirror.hasComponent(replacement, Position)).toBe(true);
+		expect(mirror.getComponent(replacement, Position)?.x).toBe(8);
+		expect(mirror.hasComponent(entity, Position)).toBe(false);
+		expect(mirror.getComponent(entity, Position)).toBeNull();
 	});
 });

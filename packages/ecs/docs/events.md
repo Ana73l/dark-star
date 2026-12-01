@@ -43,22 +43,21 @@ A producer can emit several events in one invocation. Unspecified fields start a
 The damage system reads each hit and uses its target ID to find writable health. Declare `read(Damage)` for the stream and `entityLookup(write(Health))` for that lookup. A target may be gone or no longer have `Health`, so check the lookup result before applying damage.
 
 ```js
-import { component, entityLookup, read, system } from '@dark-star/ecs';
+import { component, entityLookup, f32, read, system, write } from '@dark-star/ecs';
 
 const Health = component({ points: f32 });
 const targets = entityLookup(write(Health));
 
-const applyDamage = system(
-	[read(Damage), targets],
-	(damage, lookup) => {
-		damage.each(({ target, amount }) => {
-			const health = lookup.get(target, Health);
+const applyDamage = system([read(Damage), targets], (damage, lookup) => {
+	for (const [count, { target, amount }] of damage) {
+		for (let row = 0; row < count; row++) {
+			const health = lookup.get(BigInt(target[row]), Health);
 			if (health) {
-				health.points = Math.max(0, health.points - amount);
+				health.points = Math.max(0, health.points - Number(amount[row]));
 			}
-		});
+		}
 	}
-)
+})
 	.after(emitBurnDamage);
 ```
 
@@ -69,12 +68,9 @@ Use `count` to check how many events are visible and `get(index)` to inspect one
 If damage should apply once per tick, clear the previous tick's stream before emitting anything new. Give one system responsibility for that clear and order each reader after the producers whose events it needs.
 
 ```js
-const clearDamage = system(
-	[write(Damage)],
-	(damage) => {
-		damage.clear();
-	}
-)
+const clearDamage = system([write(Damage)], (damage) => {
+	damage.clear();
+})
 	.before(emitBurnDamage);
 ```
 

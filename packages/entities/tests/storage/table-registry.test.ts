@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { Observable } from '@dark-star/misc';
 import { uint32 } from '@dark-star/schema';
@@ -72,6 +72,52 @@ describe('TableRegistry', () => {
 		const tableA = registry.getOrCreateTable(new BigUint64Array([posId, velId]));
 		const tableB = registry.getOrCreateTable(new BigUint64Array([velId, posId, velId]));
 		expect(tableA).toBe(tableB);
+	});
+
+	it('keeps distinct archetypes and lookups correct inside a fingerprint collision bucket', async () => {
+		const misc = await import('@dark-star/misc');
+		const seed = vi.spyOn(misc, 'seedForId').mockReturnValue(1n);
+		const { components, registry } = createRegistry();
+		using tables = registry;
+		try {
+			const [position, velocity, health] = [1, 2, 3].map((index) => {
+				const id = createId(index, 0);
+				components.register(component({ value: uint32 }), id);
+				return id;
+			});
+			const movement = tables.getOrCreateTable([position, velocity]);
+			const actors = tables.getOrCreateTable([position, health]);
+			const movingActors = tables.getOrCreateTable([velocity, health]);
+
+			expect(new Set([movement.id, actors.id, movingActors.id]).size).toBe(3);
+			expect([...movement.type]).toEqual([position, velocity]);
+			expect([...actors.type]).toEqual([position, health]);
+			expect([...movingActors.type]).toEqual([velocity, health]);
+			expect(tables.getOrCreateTable([velocity, position])).toBe(movement);
+			expect(tables.getOrCreateTable([health, position])).toBe(actors);
+			expect(tables.getOrCreateTable([health, velocity])).toBe(movingActors);
+			expect(tables.tableWithout(tables.tableWith(actors, velocity), velocity)).toBe(actors);
+		} finally {
+			seed.mockRestore();
+		}
+	});
+
+	it('normalizes shapes containing the built-in Entity ID regardless of its position', () => {
+		const { components, registry } = createRegistry();
+		using tables = registry;
+		const position = createId(1, 0);
+		const health = createId(2, 0);
+		const entity = createId(3, 0);
+		components.register(component({ value: uint32 }), position);
+		components.register(component({ value: uint32 }), health);
+		tables.setEntityComponentId(entity);
+
+		const table = tables.getOrCreateTable([position, entity, health, entity]);
+		expect([...table.type]).toEqual([position, health]);
+		expect(tables.getOrCreateTable([entity, health, position])).toBe(table);
+		expect(tables.getComponentColumnIndex(entity, table.id)).toBe(0);
+		expect(tables.getComponentColumnIndex(position, table.id)).toBe(1);
+		expect(tables.getComponentColumnIndex(health, table.id)).toBe(2);
 	});
 
 	it('ignores NIL_ID entries when creating tables', () => {
