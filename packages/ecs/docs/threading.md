@@ -25,12 +25,10 @@ Pass the bootstrap's own `import.meta.url` to `.useThreads()`. The count `4` req
 **`main.mjs`**
 
 ```js
-import createSimulation from './bootstrap.mjs';
+import prepareWorld from './bootstrap.mjs';
 
-const builder = createSimulation();
-const world = await builder.build();
+const world = await prepareWorld().build();
 await world.tick();
-await world.dispose();
 ```
 
 When the main thread builds the world, the ECS starts its workers. Each worker imports the same bootstrap URL, calls the default factory, and builds its local world view. Register definitions in the same order on every invocation so the main thread and workers agree on their IDs.

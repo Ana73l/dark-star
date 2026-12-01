@@ -33,9 +33,10 @@ function checkExample(code, language, file, startLine) {
 		if (ts.isPropertyAccessExpression(callee)) {
 			const { expression: receiver, name } = callee;
 			const followsCall = ts.isCallExpression(receiver);
+			const directBuild = name.text === 'build' && followsCall && ts.isIdentifier(receiver.expression);
 			if (systemOptions.has(name.text) && !followsCall) {
 				report(name.getStart(source), `Chain .${name.text}() on the system declaration.`);
-			} else if (followsCall || (continues && chainSteps.has(name.text))) {
+			} else if (!directBuild && (followsCall || (continues && chainSteps.has(name.text)))) {
 				const spacing = code.slice(receiver.end, name.getStart(source));
 				if (!/\n\t+\??\.\s*$/.test(spacing)) {
 					report(name.getStart(source), `Put .${name.text}() on its own tab-indented line.`);

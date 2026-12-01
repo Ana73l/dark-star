@@ -197,10 +197,9 @@ The application's entry point builds the world, seeds it with `world.execute()`,
 ```js
 import { EntityCommands } from '@dark-star/ecs';
 
-import simulation, { Position, positions } from './simulation.mjs';
+import prepareWorld, { Position, positions } from './simulation.mjs';
 
-const builder = simulation();
-const world = await builder.build();
+const world = await prepareWorld().build();
 await world.execute([EntityCommands], (commands) => {
 	commands.spawn(16_384, [Position], (position, index) => {
 		position.x = index;
@@ -221,7 +220,6 @@ const moved = await world.execute([positions], (rows) => {
 });
 
 console.log(moved); // 16384
-await world.dispose();
 ```
 
 See [Multithreading](threading.md) for how the scheduler distributes work and the browser shared-memory requirements.
