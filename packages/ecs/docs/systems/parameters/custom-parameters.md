@@ -31,8 +31,7 @@ const reportViewport = system([BrowserViewport], (viewport) => {
 #### TypeScript
 
 ```ts
-import { system } from '@dark-star/ecs';
-import type { MainParameter } from '@dark-star/ecs';
+import { system, type MainParameter } from '@dark-star/ecs';
 
 const BrowserViewport: MainParameter<Window> = {
 	mainThreadOnly: true,

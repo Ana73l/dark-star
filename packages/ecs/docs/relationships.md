@@ -29,8 +29,7 @@ const undockShip = (commands, shipId, stationId) => {
 #### TypeScript
 
 ```ts
-import { relationship } from '@dark-star/ecs';
-import type { EntityCommandBuffer, EntityId } from '@dark-star/ecs';
+import { relationship, type EntityCommandBuffer, type EntityId } from '@dark-star/ecs';
 
 const DockedTo = relationship();
 
@@ -73,8 +72,7 @@ const ownedByAnyone = query()
 #### TypeScript
 
 ```ts
-import { Entity, WILDCARD_ID, query, relationship } from '@dark-star/ecs';
-import type { EntityId } from '@dark-star/ecs';
+import { Entity, WILDCARD_ID, query, relationship, type EntityId } from '@dark-star/ecs';
 
 const OwnedBy = relationship();
 const ownedBy = (ownerId: EntityId) => {
@@ -184,8 +182,10 @@ const routesTo = (destinationId) => {
 #### TypeScript
 
 ```ts
-import { Entity, f32, query, read, relationship } from '@dark-star/ecs';
-import type { EntityCommandBuffer, EntityId } from '@dark-star/ecs';
+import {
+	Entity, f32, query, read, relationship,
+	type EntityCommandBuffer, type EntityId
+} from '@dark-star/ecs';
 
 const RouteTo = relationship({ distance: f32 });
 

@@ -1,0 +1,79 @@
+---
+import { getEntry, render } from 'astro:content';
+import DefaultSidebar from '@astrojs/starlight/components/Sidebar.astro';
+import type { StarlightRouteData } from '@astrojs/starlight/route-data';
+
+const { sidebar, siteTitleHref } = Astro.locals.starlightRoute;
+const plugins = sidebar.find((entry) => entry.type === 'group' && entry.label === 'Plugins');
+
+if (plugins?.type === 'group') {
+	if (plugins.entries.some((entry) => entry.type === 'link' && entry.isCurrent)) {
+		plugins.collapsed = false;
+	}
+
+	plugins.entries = await Promise.all(plugins.entries.map(async (plugin) => {
+		if (plugin.type !== 'link') {
+			return plugin;
+		}
+
+		const slug = plugin.href.slice(siteTitleHref.length).replace(/\/$/, '');
+		const entry = await getEntry('docs', slug);
+		if (!entry) {
+			return plugin;
+		}
+
+		const { headings } = await render(entry);
+		const sections = headings.filter(({ depth }) => depth === 2 || depth === 3);
+		if (sections.length === 0) {
+			return plugin;
+		}
+
+		const entries: StarlightRouteData['sidebar'] = [];
+		let children = entries;
+		for (const [index, { depth, slug, text }] of sections.entries()) {
+			if (depth === 2) {
+				children = entries;
+				if (sections[index + 1]?.depth === 3) {
+					children = [];
+					entries.push({ type: 'group', label: text, collapsed: true, badge: undefined, entries: children });
+					continue;
+				}
+			}
+
+			children.push({
+				type: 'link',
+				label: text,
+				href: `${plugin.href}#${slug}`,
+				isCurrent: false,
+				badge: undefined,
+				attrs: { 'data-plugin-section': true },
+			});
+		}
+
+		return {
+			type: 'group' as const,
+			label: plugin.label,
+			badge: plugin.badge,
+			collapsed: !plugin.isCurrent,
+			entries,
+		};
+	}));
+}
+---
+
+<DefaultSidebar />
+
+<script>
+	const sidebar = document.getElementById('starlight__sidebar');
+
+	sidebar?.addEventListener('click', (event) => {
+		if (!(event.target instanceof Element) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+			return;
+		}
+
+		const link = event.target.closest<HTMLAnchorElement>('a[data-plugin-section]');
+		if (link?.pathname === location.pathname) {
+			document.querySelector<HTMLButtonElement>('starlight-menu-button[aria-expanded="true"] button')?.click();
+		}
+	});
+</script>

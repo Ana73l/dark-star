@@ -76,7 +76,27 @@ const move = movement.system((rows) => {
 
 ## Iterate row views
 
-For a small workload, `each()` passes one row view at a time and works with both storage layouts. Use the view within its callback and copy any fields the application needs to retain. See the [AoS example](components.md#array-of-structs-components).
+An editor can read the names and health of a handful of selected entities through `each()`. The callback runs once per matching entity and receives its views in selection order. The same property access works with both storage layouts, so this system can read an AoS name and SoA health together.
+
+```js
+import { component, f32, query, read, string8, tag } from '@dark-star/ecs';
+
+const Selected = tag();
+const Name = component({ text: string8(24) })
+	.asAoS();
+const Health = component({ current: f32, max: f32 });
+
+const reportSelection = query()
+	.with(Selected, Name, Health)
+	.select(read(Name), read(Health))
+	.system((rows) => {
+		rows.each((name, health) => {
+			console.log(`${name.text}: ${health.current}/${health.max}`);
+		});
+	});
+```
+
+Use each view within its callback and copy any field values the application needs to keep. Prefer [batch iteration](#iterate-batches) for systems that process many entities.
 
 ## Inject more than one selector
 
@@ -145,6 +165,23 @@ The first run can find changed pages, while the unchanged filter needs a previou
 
 ## Select from an archetype
 
-A renderer can start with the same [archetype](archetypes.md#select-entities-with-an-archetype) used to create map markers. Use `Archetype.select()` to match every entity with those components, or use `Archetype.query()` to start with the same requirements and add more terms.
+A minimap can reuse the [archetype](archetypes.md#select-entities-with-an-archetype) that spawns checkpoints. `Checkpoint.select()` matches entities with both `Position` and `CheckpointTag`, including checkpoints that carry additional components. Use `.query()` to start with the same requirements and add filters before selecting fields.
+
+```js
+import { archetype, component, f32, read, tag } from '@dark-star/ecs';
+
+const Position = component({ x: f32, y: f32 });
+const CheckpointTag = tag();
+const Hidden = tag();
+const Checkpoint = archetype(Position, CheckpointTag);
+
+const checkpointPositions = Checkpoint.select(read(Position));
+const visibleCheckpointPositions = Checkpoint
+	.query()
+	.without(Hidden)
+	.select(read(Position));
+```
+
+Both selectors expose read-only positions. The minimap uses `visibleCheckpointPositions` to skip checkpoints marked with `Hidden`.
 
 See [`query()`](https://ana73l.github.io/dark-star/api/dark-star/ecs/functions/query/), [`QueryBuilder`](https://ana73l.github.io/dark-star/api/dark-star/ecs/classes/querybuilder/), and [`QuerySelector`](https://ana73l.github.io/dark-star/api/dark-star/ecs/classes/queryselector/) in the API Reference.

@@ -40,8 +40,7 @@ export const MovementPlugin = (builder) => {
 #### TypeScript
 
 ```ts
-import { component, f32, query, read, write } from '@dark-star/ecs';
-import type { WorldBuilder, WorldContext } from '@dark-star/ecs';
+import { component, f32, query, read, write, type Plugin } from '@dark-star/ecs';
 
 const Position = component({ x: f32 });
 const Velocity = component({ x: f32 });
@@ -57,7 +56,7 @@ const move = query()
 		}
 	});
 
-export const MovementPlugin = (builder: WorldBuilder<WorldContext>) => {
+export const MovementPlugin: Plugin = (builder) => {
 	builder
 		.registerComponent(Position)
 		.registerComponent(Velocity)
@@ -67,7 +66,7 @@ export const MovementPlugin = (builder: WorldBuilder<WorldContext>) => {
 
 <!-- /language-tabs -->
 
-In TypeScript, `WorldBuilder<WorldContext>` describes a builder that can configure both the main world and worker worlds. Import the same component definitions in other modules that need to query or spawn them.
+In TypeScript, the `Plugin` annotation gives the builder parameter its type. Import the same component definitions in other modules that need to query or spawn them.
 
 ## Compose plugins
 
@@ -95,9 +94,9 @@ export const ScenePlugin = (builder) => {
 #### TypeScript
 
 ```ts
-import { EntityCommands } from '@dark-star/ecs';
+import { EntityCommands, type Plugin } from '@dark-star/ecs';
 
-export const ScenePlugin = (builder: WorldBuilder<WorldContext>) => {
+export const ScenePlugin: Plugin = (builder) => {
 	builder
 		.addPlugin(MovementPlugin)
 		.onStartup([EntityCommands], (commands) => {
@@ -118,3 +117,10 @@ Add `ScenePlugin` with `.addPlugin(ScenePlugin)` in the application's world setu
 Workers need the same registration order to identify the components and systems in a job. Install the same plugins in the shared setup loaded by the main thread and workers, and defer browser-only work such as getting a canvas to `onStartup()` or a main-thread resource.
 
 Use `before()` and `after()` when a system in one plugin depends on a system in another. See [Systems](systems.md#ordering) for ordering and [World](world.md#build-a-world-with-workers) for the shared worker setup.
+
+## Available plugins
+
+| Plugin | Description |
+| --- | --- |
+| [`@dark-star/transforms2`](https://ana73l.github.io/dark-star/plugins/transforms2/) | Provides position, rotation, and scale components for 2D worlds. |
+| [`@dark-star/transforms3`](https://ana73l.github.io/dark-star/plugins/transforms3/) | Provides position, rotation, and scale components for 3D worlds. |

@@ -87,7 +87,7 @@ function createWorkerApi() {
 		 * @returns A promise for the initial pending output, if any.
 		 */
 		init: async (payload: WorkerInitPayload): Promise<WorkerOutput | undefined> => {
-			const module = await import(payload.bootstrapPath);
+			const module = await import(/* @vite-ignore */ payload.bootstrapPath);
 			const exported = module?.default;
 			const bootstrap = typeof exported === 'function' ? exported : exported?.default ?? exported;
 			const result = typeof bootstrap === 'function' ? await bootstrap() : bootstrap;

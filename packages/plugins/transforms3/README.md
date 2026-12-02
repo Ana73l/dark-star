@@ -4,7 +4,7 @@
 
 ## Install
 
-If your project already has `@dark-star/ecs`, install the plugin with npm or pnpm.
+Add the plugin to a project that already uses `@dark-star/ecs`.
 
 ```sh
 npm install @dark-star/transforms3
@@ -12,16 +12,6 @@ npm install @dark-star/transforms3
 
 ```sh
 pnpm add @dark-star/transforms3
-```
-
-For a new project, install the plugin and its peer dependency together.
-
-```sh
-npm install @dark-star/ecs @dark-star/transforms3
-```
-
-```sh
-pnpm add @dark-star/ecs @dark-star/transforms3
 ```
 
 ## Usage

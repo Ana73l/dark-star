@@ -1,0 +1,66 @@
+---
+title: '@dark-star/transforms3'
+description: Share 3D position, quaternion rotation, and scale components across ECS systems.
+---
+
+import InstallTabs from '../../../components/InstallTabs.astro';
+
+`@dark-star/transforms3` provides position, quaternion rotation, and scale components for 3D games and simulations. A physics system can update where an entity is and which way it faces, and a renderer can read both values from the same entity.
+
+## Install
+
+<InstallTabs packages="@dark-star/transforms3" />
+
+## Usage
+
+Pass `Transforms3` to `addPlugin()` before building the world. The plugin registers `Position3`, `Rotation3`, and `Scale3`.
+
+```js
+import { createWorld } from '@dark-star/ecs';
+import { Transforms3 } from '@dark-star/transforms3';
+
+const world = await createWorld()
+	.addPlugin(Transforms3)
+	.build();
+```
+
+## Components
+
+### `Position3`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+Represents an entity's location as a three-component position vector `(x, y, z)`. The coordinates measure signed offsets from the origin along the three axes. The application defines the coordinate frame, including which axis points up, and the unit of distance. Systems that share positions interpret all three coordinates in that frame.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `x` | `f32` | Coordinate along the X axis. |
+| `y` | `f32` | Coordinate along the Y axis. |
+| `z` | `f32` | Coordinate along the Z axis. |
+
+### `Rotation3`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+Represents an entity's orientation as a unit quaternion `(x, y, z, w)`. To store a rotation about an axis, start with a unit vector pointing along the axis. Multiply that vector by the sine of half the rotation angle to obtain `(x, y, z)`, then set `w` to the cosine of that half-angle.
+
+Use `(0, 0, 0, 1)` for identity rotation, which leaves the entity's orientation unchanged. Normalize the result of composing rotations as needed before storing it, so the four values continue to form a unit quaternion.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `x` | `f32` | X coordinate of the quaternion's vector part. |
+| `y` | `f32` | Y coordinate of the quaternion's vector part. |
+| `z` | `f32` | Z coordinate of the quaternion's vector part. |
+| `w` | `f32` | Scalar part of the quaternion. |
+
+### `Scale3`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+Represents scale as a three-component vector `(x, y, z)` of independent multipliers. Equal positive factors scale the entity uniformly, while different positive factors stretch or shrink it by different amounts along each axis. Use `(1, 1, 1)` to preserve the original size. A zero factor collapses one dimension, while a negative factor reverses coordinates along that axis.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `x` | `f32` | Dimensionless scale factor along the X axis. |
+| `y` | `f32` | Dimensionless scale factor along the Y axis. |
+| `z` | `f32` | Dimensionless scale factor along the Z axis. |

@@ -9,6 +9,7 @@ const workspace = new URL('../../', import.meta.url);
 const docs = new URL('./src/content/docs/', import.meta.url);
 const generatedGuides = new URL('guides/', docs);
 const languageTabs = /^<!-- language-tabs -->\r?\n\r?\n#### JavaScript\r?\n([\s\S]*?)^#### TypeScript\r?\n([\s\S]*?)^<!-- \/language-tabs -->\r?$/gm;
+const installCommands = /^```sh\r?\nnpm install (.+)\r?\n```\r?\n\r?\n```sh\r?\npnpm add \1\r?\n```\r?$/gm;
 
 export const systemParameterPages = [
 	'query-selectors',
@@ -68,13 +69,24 @@ async function writeGuide(source, route) {
 		];
 		return `<Tabs syncKey="example-language">\n${panels.join('\n')}\n</Tabs>`;
 	});
-	const usesTabs = tabbedBody !== body;
-	const imports = usesTabs ? "\nimport { Tabs, TabItem } from '@astrojs/starlight/components';\n" : '';
+	const imports = [];
+	if (tabbedBody !== body) {
+		imports.push("import { Tabs, TabItem } from '@astrojs/starlight/components';");
+	}
+
 	// Keep the generated path stable when an edit adds or removes language tabs.
 	const output = new URL(`${route}.mdx`, docs);
+	const installTabbedBody = tabbedBody.replace(installCommands, (_, packages) =>
+		`<InstallTabs packages={${JSON.stringify(packages)}} />`
+	);
+	if (installTabbedBody !== tabbedBody) {
+		const component = new URL('./src/components/InstallTabs.astro', import.meta.url);
+		const path = relative(dirname(fileURLToPath(output)), fileURLToPath(component)).split(sep).join('/');
+		imports.push(`import InstallTabs from ${JSON.stringify(path)};`);
+	}
 
 	await mkdir(dirname(fileURLToPath(output)), { recursive: true });
-	await writeFile(output, `---\ntitle: ${title}\neditUrl: ${editUrl}\n---\n${imports}${tabbedBody}`);
+	await writeFile(output, `---\ntitle: ${title}\neditUrl: ${editUrl}\n---\n\n${imports.join('\n')}\n${installTabbedBody}`);
 }
 
 export function prepareGuides() {
@@ -156,6 +168,20 @@ export function linkPackageDocs({ site, base }) {
 			const suffix = fragment ? `#${fragment}` : '';
 
 			node.url = target ? `${base}/${target}/${suffix}` : `${blobRoot}${url}`;
+		});
+	};
+}
+
+export function wrapDocTables() {
+	return (tree) => {
+		visit(tree, { type: 'element', tagName: 'table' }, (table, index, parent) => {
+			parent.children[index] = {
+				type: 'element',
+				tagName: 'div',
+				properties: { className: ['docs-table'] },
+				children: [table],
+			};
+			return index + 1;
 		});
 	};
 }

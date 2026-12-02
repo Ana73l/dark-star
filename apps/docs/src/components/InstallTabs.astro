@@ -1,0 +1,23 @@
+---
+import { Code, TabItem, Tabs } from '@astrojs/starlight/components';
+
+interface Props {
+	packages: string;
+}
+
+const { packages } = Astro.props;
+const managers = [
+	{ label: 'npm', command: 'npm install' },
+	{ label: 'pnpm', command: 'pnpm add' },
+	{ label: 'Yarn', command: 'yarn add' },
+	{ label: 'Bun', command: 'bun add' },
+];
+---
+
+<Tabs syncKey="package-manager">
+	{managers.map(({ label, command }) => (
+		<TabItem {label}>
+			<Code code={`${command} ${packages}`} lang="sh" frame="none" />
+		</TabItem>
+	))}
+</Tabs>

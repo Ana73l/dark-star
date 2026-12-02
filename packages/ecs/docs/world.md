@@ -75,8 +75,10 @@ await world.execute([read(Clock), positions], (clock, rows) => {
 #### TypeScript
 
 ```ts
-import { EntityCommands, component, createWorld, f32, query, read, singleton, system, u32, write } from '@dark-star/ecs';
-import type { WorldBuilder } from '@dark-star/ecs';
+import {
+	EntityCommands, component, createWorld, f32, query, read,
+	singleton, system, u32, write, type Plugin
+} from '@dark-star/ecs';
 
 const Clock = singleton({ tick: u32 });
 const Position = component({ x: f32 });
@@ -87,7 +89,7 @@ const positions = query()
 	.with(Position)
 	.select(read(Position));
 
-const mapPlugin = (builder: WorldBuilder) => {
+const mapPlugin: Plugin = (builder) => {
 	builder
 		.registerComponent(Position)
 		.onStartup([EntityCommands], (commands) => {

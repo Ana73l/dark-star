@@ -18,7 +18,7 @@ A guide change belongs with the package it teaches, while an API reference chang
 
 - Edit the guide sources in each package's `docs/` directory. Register new guide files in `package-docs.mjs` and place them by topic in `astro.config.mjs`. The dev server reloads when an imported guide changes.
 - Keep package landing pages in their respective `README.md` files for npm and GitHub. The documentation site builds its guides from `docs/`.
-- Wrap paired examples in `<!-- language-tabs -->` and `<!-- /language-tabs -->`, using `#### JavaScript` and `#### TypeScript` between them so Starlight renders synchronized tabs.
+- Wrap paired examples in `<!-- language-tabs -->` and `<!-- /language-tabs -->`, using `#### JavaScript` and `#### TypeScript` for the two panels. Place code fences directly in each panel, with any filename labels above their fences. The shared tab style gives each snippet the full panel width, a copy button, and horizontal scrolling for long lines.
 - Use tabs in examples and put each chained call on its own line. Keep system options such as `.parallel()` and `.after()` in the declaration chain. Keep a system's parameter list and callback signature on the same line when the opening line fits within 80 columns.
 - Run `pnpm --filter @dark-star/docs check:examples` to check example formatting. The docs build runs this check too.
 - Edit the TSDoc comments on public exports to update the API reference. Starlight runs TypeDoc at startup and during builds. Generated pages are ignored by Git.

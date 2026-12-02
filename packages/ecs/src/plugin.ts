@@ -1,11 +1,9 @@
-import type { WorldContext, World, WorldBuilder } from './world';
+import type { World, WorldBuilder, WorldContext } from './world';
 
 /**
- * @internal
+ * Configures a world builder with the registrations and startup callbacks for a feature.
  *
- * Adds a related set of registrations to a world builder.
- *
- * @typeParam TWorld - World context built with the plugin.
+ * @typeParam TWorld - World context supported by the plugin. Defaults to the main world.
  * @param worldBuilder - Builder receiving the registrations.
  */
 export type Plugin<TWorld extends WorldContext = World> = (worldBuilder: WorldBuilder<TWorld>) => void;

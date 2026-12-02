@@ -46,9 +46,9 @@ import {
 	float32,
 	sizeOf,
 	string8,
-	uint32
+	uint32,
+	type DataFromSchema
 } from '@dark-star/schema';
-import type { DataFromSchema } from '@dark-star/schema';
 
 const Waypoint = { id: uint32, east: float32, north: float32, label: string8(12) };
 const WriteWaypoint = createMutableSchemaViewClassAoS(Waypoint);

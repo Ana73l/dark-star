@@ -1,0 +1,59 @@
+---
+title: '@dark-star/transforms2'
+description: Share 2D position, angle, and scale components across ECS systems.
+---
+
+import InstallTabs from '../../../components/InstallTabs.astro';
+
+`@dark-star/transforms2` provides position, rotation, and scale components for 2D games and simulations. A movement system can update a sprite's position while the renderer reads that same component to place it on screen.
+
+## Install
+
+<InstallTabs packages="@dark-star/transforms2" />
+
+## Usage
+
+Pass `Transforms2` to `addPlugin()` before building the world. The plugin registers `Position2`, `Rotation2`, and `Scale2`.
+
+```js
+import { createWorld } from '@dark-star/ecs';
+import { Transforms2 } from '@dark-star/transforms2';
+
+const world = await createWorld()
+	.addPlugin(Transforms2)
+	.build();
+```
+
+## Components
+
+### `Position2`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+Represents an entity's location as a two-component position vector `(x, y)`. Each coordinate measures a signed offset from the origin along its axis. Systems that share positions should use the same origin, axis directions, and distance units.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `x` | `f32` | Coordinate along the X axis. |
+| `y` | `f32` | Coordinate along the Y axis. |
+
+### `Rotation2`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+Represents an entity's orientation in a plane as an angle measured from a reference direction. An angle of `0` leaves the entity aligned with that direction, and `2 * Math.PI` radians make one full turn. Systems that use the angle should agree on the reference direction and which way a positive angle turns.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `radians` | `f32` | Rotation angle in radians. |
+
+### `Scale2`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+Represents scale as a two-component vector `(x, y)` of independent multipliers. Equal positive factors scale both axes uniformly, while different positive factors change the aspect ratio. Use `(1, 1)` to preserve the original size. A zero factor collapses one dimension, while a negative factor reverses coordinates along that axis.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `x` | `f32` | Dimensionless scale factor along the X axis. |
+| `y` | `f32` | Dimensionless scale factor along the Y axis. |

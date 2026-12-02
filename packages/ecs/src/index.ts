@@ -14,6 +14,7 @@ export * from '@dark-star/entities';
 export * from '@dark-star/threads';
 
 export { Archetype, archetype } from './archetype';
+export type { Plugin } from './plugin';
 export * from './system';
 export * from './access';
 export * from './query';

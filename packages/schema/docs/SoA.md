@@ -32,8 +32,7 @@ console.log(columns.voltage[1], columns.alarm[1]); // 3.75 1
 #### TypeScript
 
 ```ts
-import { bool, createMutableSchemaViewClassSoA, float32, uint32 } from '@dark-star/schema';
-import type { SoAContainer } from '@dark-star/schema';
+import { bool, createMutableSchemaViewClassSoA, float32, uint32, type SoAContainer } from '@dark-star/schema';
 
 const Reading = { tick: uint32, voltage: float32, alarm: bool };
 const ReadingView = createMutableSchemaViewClassSoA(Reading);

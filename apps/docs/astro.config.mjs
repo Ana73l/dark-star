@@ -3,7 +3,7 @@ import starlight from '@astrojs/starlight';
 import remarkGfm from 'remark-gfm';
 import starlightTypeDoc, { typeDocSidebarGroup } from 'starlight-typedoc';
 
-import { linkPackageDocs, packageDocs, prepareGuides, systemParameterPages } from './package-docs.mjs';
+import { linkPackageDocs, packageDocs, prepareGuides, systemParameterPages, wrapDocTables } from './package-docs.mjs';
 
 const site = 'https://ana73l.github.io';
 const base = '/dark-star';
@@ -61,7 +61,10 @@ export default defineConfig({
 		'/guides/ecs/overview/': `${base}/guides/`,
 		'/guides/entities/topics/': `${base}/guides/entities/`,
 	},
-	markdown: { remarkPlugins: [remarkGfm, [linkPackageDocs, { site, base }]] },
+	markdown: {
+		remarkPlugins: [remarkGfm, [linkPackageDocs, { site, base }]],
+		rehypePlugins: [wrapDocTables],
+	},
 	integrations: [
 		prepareGuides(),
 		starlight({
@@ -72,11 +75,20 @@ export default defineConfig({
 			customCss: ['./src/styles/theme.css'],
 			expressiveCode: { tabWidth: 0 },
 			components: {
+				Sidebar: './src/components/Sidebar.astro',
 				SocialIcons: './src/components/HeaderLinks.astro',
 				ThemeSelect: './src/components/ThemeToggle.astro',
 			},
 			sidebar: [
 				{ label: 'Guide', collapsed: true, items: guide },
+				{
+					label: 'Plugins',
+					collapsed: true,
+					items: [
+						{ slug: 'plugins/transforms2' },
+						{ slug: 'plugins/transforms3' },
+					],
+				},
 				{ label: 'Supporting libraries', collapsed: true, items: libraries },
 				typeDocSidebarGroup,
 				{ label: 'Architecture', items: [{ slug: 'architecture', label: 'Runtime overview' }] },

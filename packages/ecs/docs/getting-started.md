@@ -8,7 +8,7 @@ A **query** finds the entities that have the components a system needs. The **wo
 
 ## Install
 
-Install `@dark-star/ecs` with npm or pnpm.
+Install `@dark-star/ecs` in the application.
 
 ```sh
 npm install @dark-star/ecs

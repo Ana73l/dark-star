@@ -2,6 +2,7 @@
 	"extends": "../../tsconfig.build.json",
 	"compilerOptions": {
 		"outDir": "dist/esm",
+		"inlineSources": true,
 		"module": "esnext",
 		"moduleResolution": "bundler"
 	}

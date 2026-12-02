@@ -65,12 +65,18 @@ const BuildGrid = resource([read(BuildRules)], ({ cellSize }) => {
 		},
 	};
 });
+
+const buildGridPlugin = (builder) => {
+	builder
+		.registerComponent(BuildRules, { cellSize: 4 })
+		.registerResource(BuildGrid);
+};
 ```
 
 #### TypeScript
 
 ```ts
-import { f32, read, resource, singleton } from '@dark-star/ecs';
+import { f32, read, resource, singleton, type Plugin } from '@dark-star/ecs';
 
 const BuildRules = singleton({ cellSize: f32 });
 const BuildGrid = resource([read(BuildRules)], ({ cellSize }) => {
@@ -89,11 +95,17 @@ const BuildGrid = resource([read(BuildRules)], ({ cellSize }) => {
 		},
 	};
 });
+
+const buildGridPlugin: Plugin = (builder) => {
+	builder
+		.registerComponent(BuildRules, { cellSize: 4 })
+		.registerResource(BuildGrid);
+};
 ```
 
 <!-- /language-tabs -->
 
-Register `BuildRules` with a positive `cellSize`, such as `4`. The world initializes singletons before creating resources, and it passes the dependencies to each factory as positional arguments in declaration order. A factory can also depend on another resource, such as a pathfinder that needs a level map.
+Add `buildGridPlugin` to the world builder with `addPlugin()` to register the rules and grid together. The world initializes singletons before creating resources, and it passes the dependencies to each factory as positional arguments in declaration order. A factory can also depend on another resource, such as a pathfinder that needs a level map.
 
 Once all main-thread resources exist, the world calls their optional `init()` hooks in dependency order. If the map prepares its data in `init()`, the pathfinder can keep a reference to the map during creation and read the prepared data in its own `init()`.
 
@@ -237,8 +249,7 @@ export const ThreatSectors = ThreatMap.partition((map) => map.sectors);
 **`threat-map.mts`**
 
 ```ts
-import { resource } from '@dark-star/ecs';
-import type { ResourceChanges, ResourceLifecycle } from '@dark-star/ecs';
+import { resource, type ResourceChanges, type ResourceLifecycle } from '@dark-star/ecs';
 
 const sectorCount = 16;
 const cellsPerSector = 1024;
