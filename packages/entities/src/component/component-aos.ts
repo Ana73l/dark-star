@@ -15,7 +15,7 @@ import type {
 } from '@dark-star/schema';
 
 import { ComponentStorageType } from './component';
-import type { Component } from './component';
+import type { Component, DescriptorMetadata } from './component';
 import { SoAComponent } from './component-soa';
 
 /**
@@ -57,6 +57,8 @@ export class AoSComponent<T extends Schema = Schema> implements Component<T, typ
     public readonly schema: Readonly<T>;
 
 	#name?: string;
+	#displayName?: string;
+	#description?: string;
 
     /**
      * @private
@@ -86,15 +88,33 @@ export class AoSComponent<T extends Schema = Schema> implements Component<T, typ
         this.#ReadonlyClass = createReadonlySchemaViewClassAoS(this.schema);
     }
 
-	public name(): string | undefined;
-	public name(value: string): this;
-	public name(value?: string): this | string | undefined {
-		if (value === undefined) {
-			return this.#name;
-		}
+	public get name(): string | undefined {
+		return this.#name;
+	}
 
-		assert(typeof value === 'string' && value.trim().length > 0, 'Component name must be a non-blank string');
-		this.#name = value;
+	public get displayName(): string | undefined {
+		return this.#displayName;
+	}
+
+	public get description(): string | undefined {
+		return this.#description;
+	}
+
+	public meta(patch: Partial<DescriptorMetadata>): this {
+		if ('name' in patch) {
+			const { name } = patch;
+			assert(
+				name === undefined || (typeof name === 'string' && name.trim().length > 0),
+				'Component name must be a non-blank string'
+			);
+			this.#name = name;
+		}
+		if ('displayName' in patch) {
+			this.#displayName = patch.displayName;
+		}
+		if ('description' in patch) {
+			this.#description = patch.description;
+		}
 		return this;
 	}
 
@@ -159,11 +179,10 @@ export class AoSComponent<T extends Schema = Schema> implements Component<T, typ
      * @returns SoA component descriptor.
      */
     public asSoA(): SoAComponent<T> {
-		const component = new SoAComponent(this.schema);
-		const name = this.name();
-		if (name !== undefined) {
-			component.name(name);
-		}
-		return component;
+		return new SoAComponent(this.schema).meta({
+			name: this.name,
+			displayName: this.displayName,
+			description: this.description
+		});
     }
 }

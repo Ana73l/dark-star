@@ -1,5 +1,6 @@
 import { assert } from '@dark-star/misc';
 import { SingletonComponent } from '@dark-star/entities';
+import type { DescriptorMetadata } from '@dark-star/entities';
 
 import { AccessType, isAccess } from '../access';
 import type { Access } from '../access';
@@ -125,6 +126,8 @@ export class System<T extends SystemParameters = SystemParameters> {
     public readonly fn: SystemFunction<T>;
 
 	#name?: string;
+	#displayName?: string;
+	#description?: string;
 
     /**
      * @private
@@ -176,26 +179,39 @@ export class System<T extends SystemParameters = SystemParameters> {
         this.#canRunInWorker = canBeThreaded(this.params);
     }
 
-	/**
-	 * Returns the system's explicit name, or `undefined` for an unnamed descriptor.
-	 */
-	public name(): string | undefined;
-	/**
-	 * Sets a non-blank name and returns the same system descriptor.
-	 *
-	 * @remarks The name is metadata. System ordering and registration continue to
-	 * use the descriptor itself.
-	 * @param value - Name to associate with this descriptor.
-	 * @returns This descriptor for chaining with scheduling options.
-	 */
-	public name(value: string): this;
-	public name(value?: string): this | string | undefined {
-		if (value === undefined) {
-			return this.#name;
-		}
+	public get name(): string | undefined {
+		return this.#name;
+	}
 
-		assert(typeof value === 'string' && value.trim().length > 0, 'System name must be a non-blank string');
-		this.#name = value;
+	public get displayName(): string | undefined {
+		return this.#displayName;
+	}
+
+	public get description(): string | undefined {
+		return this.#description;
+	}
+
+	/**
+	 * Updates the supplied metadata fields and returns this system for chaining.
+	 *
+	 * @remarks Registration and ordering use the system descriptor itself.
+	 * @param patch - Fields to update. An explicit `undefined` clears a field.
+	 */
+	public meta(patch: Partial<DescriptorMetadata>): this {
+		if ('name' in patch) {
+			const { name } = patch;
+			assert(
+				name === undefined || (typeof name === 'string' && name.trim().length > 0),
+				'System name must be a non-blank string'
+			);
+			this.#name = name;
+		}
+		if ('displayName' in patch) {
+			this.#displayName = patch.displayName;
+		}
+		if ('description' in patch) {
+			this.#description = patch.description;
+		}
 		return this;
 	}
 

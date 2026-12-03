@@ -13,4 +13,4 @@ import { component, f32 } from '@dark-star/ecs';
  * normalize the result as needed before writing it back.
  */
 export const Rotation3 = component({ x: f32, y: f32, z: f32, w: f32 })
-	.name('@dark-star/transforms3/Rotation3');
+	.meta({ name: '@dark-star/transforms3/Rotation3' });

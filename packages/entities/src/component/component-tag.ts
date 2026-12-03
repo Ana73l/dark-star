@@ -2,7 +2,7 @@ import { assert } from '@dark-star/misc';
 import type { Field, Schema } from '@dark-star/schema';
 
 import { ComponentStorageType } from './component';
-import type { Component } from './component';
+import type { Component, DescriptorMetadata } from './component';
 import { SoAComponent } from './component-soa';
 
 /**
@@ -37,16 +37,36 @@ export class TagComponent implements Component<{}, typeof ComponentStorageType.T
 	public readonly schema: Readonly<{}> = {};
 
 	#name?: string;
+	#displayName?: string;
+	#description?: string;
 
-	public name(): string | undefined;
-	public name(value: string): this;
-	public name(value?: string): this | string | undefined {
-		if (value === undefined) {
-			return this.#name;
+	public get name(): string | undefined {
+		return this.#name;
+	}
+
+	public get displayName(): string | undefined {
+		return this.#displayName;
+	}
+
+	public get description(): string | undefined {
+		return this.#description;
+	}
+
+	public meta(patch: Partial<DescriptorMetadata>): this {
+		if ('name' in patch) {
+			const { name } = patch;
+			assert(
+				name === undefined || (typeof name === 'string' && name.trim().length > 0),
+				'Component name must be a non-blank string'
+			);
+			this.#name = name;
 		}
-
-		assert(typeof value === 'string' && value.trim().length > 0, 'Component name must be a non-blank string');
-		this.#name = value;
+		if ('displayName' in patch) {
+			this.#displayName = patch.displayName;
+		}
+		if ('description' in patch) {
+			this.#description = patch.description;
+		}
 		return this;
 	}
 

@@ -25,45 +25,60 @@ import {
 } from '@dark-star/entities';
 
 describe('component descriptors', () => {
-	it('stores an optional name on each component descriptor', () => {
+	it('patches optional component metadata and preserves it across storage conversions', () => {
 		const Position = component({ x: uint32 });
 		const Hidden = tag();
 		const Clock = singleton({ tick: uint32 });
 
-		expect(Position.name()).toBeUndefined();
-		expect(Position.name('@example/Position')).toBe(Position);
-		expect(Position.name()).toBe('@example/Position');
-		expect(Position.clone().name()).toBeUndefined();
-		expect(Position.define('y', uint32).name()).toBeUndefined();
-		expect(Position.extend({ y: uint32 }).name()).toBeUndefined();
-		expect(() => Position.name(' ')).toThrow('Component name must be a non-blank string');
-		expect(Position.name()).toBe('@example/Position');
+		expect(Position.name).toBeUndefined();
+		expect(Position.displayName).toBeUndefined();
+		expect(Position.description).toBeUndefined();
+		expect(Position.meta({ name: '@example/Position', displayName: 'Position' })).toBe(Position);
+		Position.meta({ description: 'An entity’s location.' });
+		expect(Position.name).toBe('@example/Position');
+		expect(Position.displayName).toBe('Position');
+		expect(Position.description).toBe('An entity’s location.');
+		expect(Position.clone().name).toBeUndefined();
+		expect(Position.define('y', uint32).displayName).toBeUndefined();
+		expect(Position.extend({ y: uint32 }).description).toBeUndefined();
+		expect(() => Position.meta({ name: ' ' })).toThrow('Component name must be a non-blank string');
+		expect(Position.name).toBe('@example/Position');
 
-		const RowPosition = Position.name('@example/Position').asAoS();
-		expect(RowPosition.name()).toBe('@example/Position');
-		expect(RowPosition.name('RowPosition')).toBe(RowPosition);
-		expect(RowPosition.asSoA().name()).toBe('RowPosition');
-		expect(Position.name()).toBe('@example/Position');
-		expect(Hidden.name('Hidden')).toBe(Hidden);
-		expect(Hidden.name()).toBe('Hidden');
-		expect(Clock.name('Clock')).toBe(Clock);
-		expect(Clock.name()).toBe('Clock');
+		const RowPosition = Position.asAoS();
+		expect(RowPosition.name).toBe('@example/Position');
+		expect(RowPosition.displayName).toBe('Position');
+		expect(RowPosition.description).toBe('An entity’s location.');
+		expect(RowPosition.meta({ name: 'RowPosition', description: undefined })).toBe(RowPosition);
+		const ColumnPosition = RowPosition.asSoA();
+		expect(ColumnPosition.name).toBe('RowPosition');
+		expect(ColumnPosition.displayName).toBe('Position');
+		expect(ColumnPosition.description).toBeUndefined();
+		expect(Position.name).toBe('@example/Position');
+		expect(Hidden.meta({ name: 'Hidden' })).toBe(Hidden);
+		expect(Hidden.name).toBe('Hidden');
+		expect(Clock.meta({ name: 'Clock' })).toBe(Clock);
+		expect(Clock.name).toBe('Clock');
 	});
 
-	it('keeps a named relationship callable and leaves its pairs unnamed', () => {
+	it('keeps a relationship with metadata callable and preserves its fields on conversion', () => {
 		const relationshipDescriptor = relationship({ strength: uint32 });
-		expect(relationshipDescriptor.name()).toBeUndefined();
+		expect(relationshipDescriptor.name).toBeUndefined();
 
-		const DockedTo = relationshipDescriptor.name('DockedTo');
+		const DockedTo = relationshipDescriptor
+			.meta({ name: 'DockedTo', displayName: 'Docked to' })
+			.meta({ description: 'Links a ship to a station.' });
 		expect(DockedTo).toBe(relationshipDescriptor);
-		expect(DockedTo.name()).toBe('DockedTo');
-		expect(DockedTo.asSoA().name()).toBe('DockedTo');
-		expect(DockedTo.asAoS().asSoA().name()).toBe('DockedTo');
+		expect(DockedTo.name).toBe('DockedTo');
+		expect(DockedTo.asSoA().displayName).toBe('Docked to');
+		const converted = DockedTo.asAoS().asSoA();
+		expect(converted.name).toBe('DockedTo');
+		expect(converted.displayName).toBe('Docked to');
+		expect(converted.description).toBe('Links a ship to a station.');
 
 		const pair = DockedTo(createId(1, 0));
 		expect(pair.relation).toBe(DockedTo);
-		expect(pair.name()).toBeUndefined();
-		expect(() => pair.name('Station')).toThrow('Name the relationship descriptor');
+		expect(pair.name).toBeUndefined();
+		expect(() => pair.meta({ name: 'Station' })).toThrow('Set metadata on the relationship descriptor');
 	});
 
 	it('AoSComponent exposes size/alignment and supports views', () => {
@@ -173,6 +188,7 @@ describe('component descriptors', () => {
 	});
 
 	it('Entity component and view behave as expected', () => {
+		expect(Entity.name).toBe('@dark-star/entities/Entity');
 		expect(Entity.storage).toBe(ComponentStorageType.Entity);
 		expect(Entity.bytes).toBe(8);
 		expect(Entity.alignment).toBe(8);
@@ -216,6 +232,7 @@ describe('component descriptors', () => {
 		expect(isSingletonComponent(singletonComponent)).toBe(true);
 		expect(isSingletonComponent(component())).toBe(false);
 		expect(EcsSingleton.storage).toBe(ComponentStorageType.Tag);
+		expect(EcsSingleton.name).toBe('@dark-star/entities/EcsSingleton');
 		expect(EcsSingleton.bytes).toBe(0);
 
 		const defined = singletonComponent.define('y', uint32);

@@ -10,18 +10,26 @@ import { system, System } from '../../src/system/system';
 import { World } from '../../src/world/world';
 
 describe('System', () => {
-	it('stores optional names and preserves fluent system configuration', () => {
+	it('patches system metadata and preserves fluent scheduling configuration', () => {
 		const update = system([], () => undefined);
-		expect(update.name()).toBeUndefined();
-		expect(update.name('update').rate(3)).toBe(update);
-		expect(update.name()).toBe('update');
+		expect(update.name).toBeUndefined();
+		expect(update.displayName).toBeUndefined();
+		expect(update.description).toBeUndefined();
+		expect(update.meta({ name: 'update', displayName: 'Update' }).rate(3)).toBe(update);
+		update.meta({ description: 'Updates the simulation.' });
+		expect(update.name).toBe('update');
+		expect(update.displayName).toBe('Update');
+		expect(update.description).toBe('Updates the simulation.');
 		expect(update.tickRate).toBe(3);
-		expect(() => update.name('')).toThrow('System name must be a non-blank string');
-		expect(update.name()).toBe('update');
+		expect(() => update.meta({ name: '' })).toThrow('System name must be a non-blank string');
+		expect(update.name).toBe('update');
+		update.meta({ description: undefined });
+		expect(update.description).toBeUndefined();
 
 		const move = query().select(Entity).system(() => undefined);
-		expect(move.name('move').parallel().after(update)).toBe(move);
-		expect(move.name()).toBe('move');
+		expect(move.meta({ name: 'move', description: 'Moves entities.' }).parallel().after(update)).toBe(move);
+		expect(move.name).toBe('move');
+		expect(move.description).toBe('Moves entities.');
 		expect(move.isParallel).toBe(true);
 		expect(move.afterSystems.has(update)).toBe(true);
 	});

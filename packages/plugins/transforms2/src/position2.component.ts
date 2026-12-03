@@ -10,4 +10,4 @@ import { component, f32 } from '@dark-star/ecs';
  * rendering, and other systems that share the component.
  */
 export const Position2 = component({ x: f32, y: f32 })
-	.name('@dark-star/transforms2/Position2');
+	.meta({ name: '@dark-star/transforms2/Position2' });

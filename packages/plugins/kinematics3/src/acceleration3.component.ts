@@ -14,4 +14,4 @@ import { component, f32 } from '@dark-star/ecs';
  * direction or magnitude of acceleration changes.
  */
 export const Acceleration3 = component({ x: f32, y: f32, z: f32 })
-	.name('@dark-star/kinematics3/Acceleration3');
+	.meta({ name: '@dark-star/kinematics3/Acceleration3' });

@@ -36,6 +36,6 @@ export const integrateVelocity2 = query()
             }
         }
     })
-    .name('@dark-star/kinematics2/integrateVelocity2')
+    .meta({ name: '@dark-star/kinematics2/integrateVelocity2' })
     .parallel()
     .after(applyAcceleration2);

@@ -13,4 +13,4 @@ import { component, f32 } from '@dark-star/ecs';
  * `applyAcceleration3` update its velocity over time.
  */
 export const Velocity3 = component({ x: f32, y: f32, z: f32 })
-	.name('@dark-star/kinematics3/Velocity3');
+	.meta({ name: '@dark-star/kinematics3/Velocity3' });

@@ -9,7 +9,7 @@ import { tag } from './component-factory';
  * Tag component used to group singleton entities.
  */
 export const EcsSingleton = tag()
-	.name('@dark-star/entities/EcsSingleton');
+	.meta({ name: '@dark-star/entities/EcsSingleton' });
 
 /**
  * Component descriptor for singleton components.

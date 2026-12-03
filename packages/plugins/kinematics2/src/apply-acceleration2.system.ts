@@ -33,5 +33,5 @@ export const applyAcceleration2 = query()
             }
         }
     })
-    .name('@dark-star/kinematics2/applyAcceleration2')
+    .meta({ name: '@dark-star/kinematics2/applyAcceleration2' })
     .parallel();

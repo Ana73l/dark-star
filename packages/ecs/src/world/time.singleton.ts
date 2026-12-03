@@ -13,4 +13,4 @@ export const Time = singleton({
     deltaSeconds: f64,
     elapsedSeconds: f64,
     tick: f64
-}).name('@dark-star/ecs/Time');
+}).meta({ name: '@dark-star/ecs/Time' });

@@ -50,71 +50,88 @@ export const EntitySchema = Object.freeze({
  *
  * @throws When attempting to define, extend, or clone the entity component.
  */
-export const Entity: Component<typeof EntitySchema, typeof ComponentStorageType.Entity> = Object.freeze({
-    /**
-     * The byte count or view of the backing data.
-     */
-    bytes: BigUint64Array.BYTES_PER_ELEMENT,
-    /**
-     * Alignment in bytes of a stored entity ID.
-     */
-    alignment: BigUint64Array.BYTES_PER_ELEMENT,
-    /**
-     * Storage kind reserved for the built-in entity ID column.
-     */
-    storage: ComponentStorageType.Entity,
-    /**
-     * Field descriptors used to lay out the stored data.
-     */
-    schema: EntitySchema,
-	name: (() => {
-		let explicitName = '@dark-star/entities/Entity';
+export const Entity: Component<typeof EntitySchema, typeof ComponentStorageType.Entity> = (() => {
+	let name: string | undefined = '@dark-star/entities/Entity';
+	let displayName: string | undefined;
+	let description: string | undefined;
 
-		function name(): string;
-		function name(value: string): typeof Entity;
-		function name(value?: string) {
-			if (value === undefined) {
-				return explicitName;
+	const descriptor: typeof Entity = {
+		/**
+		 * The byte count or view of the backing data.
+		 */
+		bytes: BigUint64Array.BYTES_PER_ELEMENT,
+		/**
+		 * Alignment in bytes of a stored entity ID.
+		 */
+		alignment: BigUint64Array.BYTES_PER_ELEMENT,
+		/**
+		 * Storage kind reserved for the built-in entity ID column.
+		 */
+		storage: ComponentStorageType.Entity,
+		/**
+		 * Field descriptors used to lay out the stored data.
+		 */
+		schema: EntitySchema,
+		get name() {
+			return name;
+		},
+		get displayName() {
+			return displayName;
+		},
+		get description() {
+			return description;
+		},
+		meta(patch) {
+			if ('name' in patch) {
+				const { name: nextName } = patch;
+				assert(
+					nextName === undefined || (typeof nextName === 'string' && nextName.trim().length > 0),
+					'Component name must be a non-blank string'
+				);
+				name = nextName;
 			}
-
-			assert(typeof value === 'string' && value.trim().length > 0, 'Component name must be a non-blank string');
-			explicitName = value;
-			return Entity;
+			if ('displayName' in patch) {
+				displayName = patch.displayName;
+			}
+			if ('description' in patch) {
+				description = patch.description;
+			}
+			return this;
+		},
+		/**
+		 * Unsupported on the entity component.
+		 *
+		 * @throws Always throws; entity components are fixed.
+		 * @typeParam V - Value type of the field or view.
+		 * @typeParam K - Property name selected or added by the operation.
+		 * @param _key - Name of the unsupported field to add.
+		 * @param _field - Unsupported field descriptor. Entity IDs have a fixed layout.
+		 */
+		define<V, K extends string = string>(_key: K, _field: Field<V>): never {
+			assert(false, 'Entity component cannot have fields defined');
+		},
+		/**
+		 * Unsupported on the entity component.
+		 *
+		 * @throws Always throws; entity components are fixed.
+		 * @typeParam U - Additional schema or component shape supplied by the operation.
+		 * @param _schema - Field descriptors used to lay out the stored data.
+		 */
+		extend<U extends Schema>(_schema: U): never {
+			assert(false, 'Entity component cannot be extended');
+		},
+		/**
+		 * Unsupported on the entity component.
+		 *
+		 * @throws Always throws; entity components are fixed.
+		 */
+		clone(): never {
+			assert(false, 'Entity component cannot be cloned');
 		}
+	};
 
-		return name;
-	})(),
-    /**
-     * Unsupported on the entity component.
-     *
-     * @throws Always throws; entity components are fixed.
-     * @typeParam V - Value type of the field or view.
-     * @typeParam K - Property name selected or added by the operation.
-     * @param _key - Name of the unsupported field to add.
-     * @param _field - Unsupported field descriptor. Entity IDs have a fixed layout.
-     */
-    define<V, K extends string = string>(_key: K, _field: Field<V>): never {
-        assert(false, 'Entity component cannot have fields defined');
-    },
-    /**
-     * Unsupported on the entity component.
-     *
-     * @throws Always throws; entity components are fixed.
-     * @typeParam U - Additional schema or component shape supplied by the operation.
-     * @param _schema - Field descriptors used to lay out the stored data.
-     */
-    extend<U extends Schema>(_schema: U): never {
-        assert(false, 'Entity component cannot be extended');
-    },
-    /**
-     * Unsupported on the entity component.
-     *
-     * @throws Always throws; entity components are fixed.
-     */
-    clone(): never {
-        assert(false, 'Entity component cannot be cloned');
-    }
-});
+	return Object.freeze(descriptor);
+})();
 
 /**
  * Read-only, zero-copy access to a batch of entity IDs.

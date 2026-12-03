@@ -10,4 +10,4 @@ import { component, f32 } from '@dark-star/ecs';
  * negative factor reverses coordinates along the axis.
  */
 export const Scale2 = component({ x: f32, y: f32 })
-	.name('@dark-star/transforms2/Scale2');
+	.meta({ name: '@dark-star/transforms2/Scale2' });

@@ -10,4 +10,4 @@ import { component, f32 } from '@dark-star/ecs';
  * should agree on the reference direction and which way a positive angle turns.
  */
 export const Rotation2 = component({ radians: f32 })
-	.name('@dark-star/transforms2/Rotation2');
+	.meta({ name: '@dark-star/transforms2/Rotation2' });

@@ -52,6 +52,18 @@ export type ComponentStorageType = (typeof ComponentStorageType)[keyof typeof Co
 export type DataComponentStorage = typeof ComponentStorageType.AoS | typeof ComponentStorageType.SoA;
 
 /**
+ * Optional human-readable information exposed by component and system descriptors.
+ */
+export interface DescriptorMetadata {
+	/** Descriptor name used in code and diagnostics. */
+	readonly name: string | undefined;
+	/** Human-readable label for tools. */
+	readonly displayName: string | undefined;
+	/** Description of the descriptor's purpose. */
+	readonly description: string | undefined;
+}
+
+/**
  * Component descriptor contract.
  *
  * @remarks
@@ -62,7 +74,8 @@ export type DataComponentStorage = typeof ComponentStorageType.AoS | typeof Comp
  * @typeParam T - Schema or field definition describing the component data.
  * @typeParam S - Storage kind for the component data.
  */
-export interface Component<T extends Schema | Field<any> = Schema, S extends ComponentStorageType = any> {
+export interface Component<T extends Schema | Field<any> = Schema, S extends ComponentStorageType = any>
+	extends DescriptorMetadata {
     /**
      * Number of bytes required for one row of this component's data.
      */
@@ -81,20 +94,15 @@ export interface Component<T extends Schema | Field<any> = Schema, S extends Com
     readonly schema: Readonly<T>;
 
 	/**
-	 * Returns the component's explicit name, or `undefined` for an unnamed descriptor.
-	 */
-	name(): string | undefined;
-	/**
-	 * Sets a non-blank name and returns the same component descriptor.
+	 * Updates the supplied metadata fields and returns this component for chaining.
 	 *
-	 * @remarks Names are metadata. Queries and registries still identify components
-	 * by their descriptors. Storage conversions preserve names. Descriptors from
-	 * `clone()`, `define()`, and `extend()` start unnamed. Name the relationship
-	 * itself when working with relationship pairs.
-	 * @param value - Name to associate with this descriptor.
-	 * @returns This descriptor for chaining.
+	 * @remarks Queries and registries identify components by their descriptors.
+	 * Storage conversions preserve metadata. Descriptors from `clone()`,
+	 * `define()`, and `extend()` start with empty metadata. Set relationship
+	 * metadata on the relationship descriptor.
+	 * @param patch - Fields to update. An explicit `undefined` clears a field.
 	 */
-	name(value: string): this;
+	meta(patch: Partial<DescriptorMetadata>): this;
 
     /**
      * Returns a new component with an additional field.

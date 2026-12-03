@@ -10,4 +10,4 @@ import { component, f32 } from '@dark-star/ecs';
  * coordinates in the same frame to agree on the entity's location.
  */
 export const Position3 = component({ x: f32, y: f32, z: f32 })
-	.name('@dark-star/transforms3/Position3');
+	.meta({ name: '@dark-star/transforms3/Position3' });

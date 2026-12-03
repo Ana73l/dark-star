@@ -13,4 +13,4 @@ import { component, f32 } from '@dark-star/ecs';
  * velocity each tick.
  */
 export const Velocity2 = component({ x: f32, y: f32 })
-	.name('@dark-star/kinematics2/Velocity2');
+	.meta({ name: '@dark-star/kinematics2/Velocity2' });

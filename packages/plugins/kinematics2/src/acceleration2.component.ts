@@ -12,4 +12,4 @@ import { component, f32 } from '@dark-star/ecs';
  * Set a field to zero when acceleration along that axis should stop.
  */
 export const Acceleration2 = component({ x: f32, y: f32 })
-	.name('@dark-star/kinematics2/Acceleration2');
+	.meta({ name: '@dark-star/kinematics2/Acceleration2' });
