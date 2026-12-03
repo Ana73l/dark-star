@@ -12,4 +12,5 @@ import { component, f32 } from '@dark-star/ecs';
  * `integrateVelocity3`. Give the entity `Acceleration3` as well to let
  * `applyAcceleration3` update its velocity over time.
  */
-export const Velocity3 = component({ x: f32, y: f32, z: f32 });
+export const Velocity3 = component({ x: f32, y: f32, z: f32 })
+	.name('@dark-star/kinematics3/Velocity3');

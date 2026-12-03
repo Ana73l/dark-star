@@ -9,4 +9,8 @@ import { f64 } from '@dark-star/schema';
  * delta in `deltaSeconds`, adds it to `elapsedSeconds`, and increments `tick`.
  * Calling `world.tick()` without a delta advances the tick count by one.
  */
-export const Time = singleton({ deltaSeconds: f64, elapsedSeconds: f64, tick: f64 });
+export const Time = singleton({
+    deltaSeconds: f64,
+    elapsedSeconds: f64,
+    tick: f64
+}).name('@dark-star/ecs/Time');

@@ -381,6 +381,13 @@ const getPairDataComponent = (relation: Component, target: PairTarget): DataComp
 	return null;
 };
 
+function pairName(): undefined;
+function pairName(value: string): never;
+function pairName(value?: string): undefined {
+	assert(value === undefined, 'Name the relationship descriptor instead of an individual pair');
+	return undefined;
+}
+
 /**
  * @internal
  *
@@ -415,6 +422,7 @@ const createPairComponent = <R extends RelationshipShape, TTarget extends PairTa
 	    alignment: dataComponent ? dataComponent.alignment : 0,
 	    storage,
 	    schema,
+		name: pairName,
 	    define<V, K extends string = string>(_key: K, _field: Field<V>): Component<any, any> {
 	        assert(false, 'Pair components cannot be extended');
 	    },
@@ -615,6 +623,7 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
 	base: Component<T, S>
 ): RelationshipComponent<T, S> => {
 	const impl = new RelationshipComponentState(base);
+	let explicitName: string | undefined;
 
 	let relationshipComponent = null as unknown as RelationshipComponentRuntime<T, S>;
 	relationshipComponent = ((
@@ -640,6 +649,18 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
 	}) as RelationshipComponentRuntime<T, S>;
 
 	Object.assign(relationshipComponent, impl);
+	// Function objects already have a non-writable name property.
+	Object.defineProperty(relationshipComponent, 'name', {
+		value(value?: string) {
+			if (value === undefined) {
+				return explicitName;
+			}
+
+			assert(typeof value === 'string' && value.trim().length > 0, 'Component name must be a non-blank string');
+			explicitName = value;
+			return relationshipComponent;
+		}
+	});
 	relationshipComponent.createPair = function<TTarget extends PairTarget>(
 	    target: TTarget,
 	    relation: RelationshipDescriptor<T, S>
@@ -668,10 +689,18 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
 	    return impl.createReadonlyInstance(data, index);
 	} as RelationshipComponentRuntime<T, S>['createReadonlyInstance'];
 	relationshipComponent.asAoS = function(): RelationshipComponent<T, typeof ComponentStorageType.AoS> {
-	    return impl.asAoS();
+		const component = impl.asAoS();
+		if (explicitName !== undefined) {
+			component.name(explicitName);
+		}
+		return component;
 	} as RelationshipComponentRuntime<T, S>['asAoS'];
 	relationshipComponent.asSoA = function(): RelationshipComponent<T, typeof ComponentStorageType.SoA> {
-	    return impl.asSoA();
+		const component = impl.asSoA();
+		if (explicitName !== undefined) {
+			component.name(explicitName);
+		}
+		return component;
 	} as RelationshipComponentRuntime<T, S>['asSoA'];
 
 	return relationshipComponent;

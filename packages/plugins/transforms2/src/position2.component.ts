@@ -9,4 +9,5 @@ import { component, f32 } from '@dark-star/ecs';
  * distance unit. Use the same coordinate frame and unit in movement,
  * rendering, and other systems that share the component.
  */
-export const Position2 = component({ x: f32, y: f32 });
+export const Position2 = component({ x: f32, y: f32 })
+	.name('@dark-star/transforms2/Position2');

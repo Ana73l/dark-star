@@ -15,23 +15,24 @@ import { Velocity3 } from './velocity3.component';
  * `integrateVelocity3` uses the updated velocity to move entities in the same tick.
  */
 export const applyAcceleration3 = query()
-	.with(Velocity3, Acceleration3)
-	.select(write(Velocity3), read(Acceleration3))
-	.system([read(Time)], (rows, time) => {
-		const { deltaSeconds } = time;
-		if (deltaSeconds === 0) {
-			return;
-		}
+    .with(Velocity3, Acceleration3)
+    .select(write(Velocity3), read(Acceleration3))
+    .system([read(Time)], (rows, time) => {
+        const { deltaSeconds } = time;
+        if (deltaSeconds === 0) {
+            return;
+        }
 
-		for (const [count, velocities, accelerations] of rows) {
-			const { x: velocitiesX, y: velocitiesY, z: velocitiesZ } = velocities;
-			const { x: accelerationsX, y: accelerationsY, z: accelerationsZ } = accelerations;
+        for (const [count, velocities, accelerations] of rows) {
+            const { x: velocitiesX, y: velocitiesY, z: velocitiesZ } = velocities;
+            const { x: accelerationsX, y: accelerationsY, z: accelerationsZ } = accelerations;
 
-			for (let row = 0; row < count; row++) {
-				velocitiesX[row] += accelerationsX[row] * deltaSeconds;
-				velocitiesY[row] += accelerationsY[row] * deltaSeconds;
-				velocitiesZ[row] += accelerationsZ[row] * deltaSeconds;
-			}
-		}
-	})
-	.parallel();
+            for (let row = 0; row < count; row++) {
+                velocitiesX[row] += accelerationsX[row] * deltaSeconds;
+                velocitiesY[row] += accelerationsY[row] * deltaSeconds;
+                velocitiesZ[row] += accelerationsZ[row] * deltaSeconds;
+            }
+        }
+    })
+    .name('@dark-star/kinematics3/applyAcceleration3')
+    .parallel();

@@ -80,6 +80,22 @@ export interface Component<T extends Schema | Field<any> = Schema, S extends Com
      */
     readonly schema: Readonly<T>;
 
+	/**
+	 * Returns the component's explicit name, or `undefined` for an unnamed descriptor.
+	 */
+	name(): string | undefined;
+	/**
+	 * Sets a non-blank name and returns the same component descriptor.
+	 *
+	 * @remarks Names are metadata. Queries and registries still identify components
+	 * by their descriptors. Storage conversions preserve names. Descriptors from
+	 * `clone()`, `define()`, and `extend()` start unnamed. Name the relationship
+	 * itself when working with relationship pairs.
+	 * @param value - Name to associate with this descriptor.
+	 * @returns This descriptor for chaining.
+	 */
+	name(value: string): this;
+
     /**
      * Returns a new component with an additional field.
      *

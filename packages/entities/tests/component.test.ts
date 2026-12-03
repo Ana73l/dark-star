@@ -25,6 +25,47 @@ import {
 } from '@dark-star/entities';
 
 describe('component descriptors', () => {
+	it('stores an optional name on each component descriptor', () => {
+		const Position = component({ x: uint32 });
+		const Hidden = tag();
+		const Clock = singleton({ tick: uint32 });
+
+		expect(Position.name()).toBeUndefined();
+		expect(Position.name('@example/Position')).toBe(Position);
+		expect(Position.name()).toBe('@example/Position');
+		expect(Position.clone().name()).toBeUndefined();
+		expect(Position.define('y', uint32).name()).toBeUndefined();
+		expect(Position.extend({ y: uint32 }).name()).toBeUndefined();
+		expect(() => Position.name(' ')).toThrow('Component name must be a non-blank string');
+		expect(Position.name()).toBe('@example/Position');
+
+		const RowPosition = Position.name('@example/Position').asAoS();
+		expect(RowPosition.name()).toBe('@example/Position');
+		expect(RowPosition.name('RowPosition')).toBe(RowPosition);
+		expect(RowPosition.asSoA().name()).toBe('RowPosition');
+		expect(Position.name()).toBe('@example/Position');
+		expect(Hidden.name('Hidden')).toBe(Hidden);
+		expect(Hidden.name()).toBe('Hidden');
+		expect(Clock.name('Clock')).toBe(Clock);
+		expect(Clock.name()).toBe('Clock');
+	});
+
+	it('keeps a named relationship callable and leaves its pairs unnamed', () => {
+		const relationshipDescriptor = relationship({ strength: uint32 });
+		expect(relationshipDescriptor.name()).toBeUndefined();
+
+		const DockedTo = relationshipDescriptor.name('DockedTo');
+		expect(DockedTo).toBe(relationshipDescriptor);
+		expect(DockedTo.name()).toBe('DockedTo');
+		expect(DockedTo.asSoA().name()).toBe('DockedTo');
+		expect(DockedTo.asAoS().asSoA().name()).toBe('DockedTo');
+
+		const pair = DockedTo(createId(1, 0));
+		expect(pair.relation).toBe(DockedTo);
+		expect(pair.name()).toBeUndefined();
+		expect(() => pair.name('Station')).toThrow('Name the relationship descriptor');
+	});
+
 	it('AoSComponent exposes size/alignment and supports views', () => {
 		const schema = { x: int16, y: int16 };
 		const comp = new AoSComponent(schema);

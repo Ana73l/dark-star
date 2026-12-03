@@ -12,7 +12,7 @@ import { WorkerWorld } from '../worker/worker-world';
 
 import { MainWorld } from './main-world';
 import type { WorldOptions } from './main-world';
-import { Time } from './time';
+import { Time } from './time.singleton';
 import type { World, WorldContext } from './world';
 import { bindWorldCallback } from './world-callback';
 import type { WorldHook } from './world-callback';

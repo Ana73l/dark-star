@@ -124,6 +124,8 @@ export class System<T extends SystemParameters = SystemParameters> {
      */
     public readonly fn: SystemFunction<T>;
 
+	#name?: string;
+
     /**
      * @private
      *
@@ -173,6 +175,29 @@ export class System<T extends SystemParameters = SystemParameters> {
 
         this.#canRunInWorker = canBeThreaded(this.params);
     }
+
+	/**
+	 * Returns the system's explicit name, or `undefined` for an unnamed descriptor.
+	 */
+	public name(): string | undefined;
+	/**
+	 * Sets a non-blank name and returns the same system descriptor.
+	 *
+	 * @remarks The name is metadata. System ordering and registration continue to
+	 * use the descriptor itself.
+	 * @param value - Name to associate with this descriptor.
+	 * @returns This descriptor for chaining with scheduling options.
+	 */
+	public name(value: string): this;
+	public name(value?: string): this | string | undefined {
+		if (value === undefined) {
+			return this.#name;
+		}
+
+		assert(typeof value === 'string' && value.trim().length > 0, 'System name must be a non-blank string');
+		this.#name = value;
+		return this;
+	}
 
     /**
      * Reports whether this system can resolve all arguments on a worker.

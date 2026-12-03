@@ -37,5 +37,6 @@ export const integrateVelocity3 = query()
             }
         }
     })
+    .name('@dark-star/kinematics3/integrateVelocity3')
     .parallel()
     .after(applyAcceleration3);

@@ -12,4 +12,5 @@ import { component, f32 } from '@dark-star/ecs';
  * `Velocity2`. Add `Acceleration2` to let `applyAcceleration2` update the
  * velocity each tick.
  */
-export const Velocity2 = component({ x: f32, y: f32 });
+export const Velocity2 = component({ x: f32, y: f32 })
+	.name('@dark-star/kinematics2/Velocity2');

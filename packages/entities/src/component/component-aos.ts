@@ -1,3 +1,4 @@
+import { assert } from '@dark-star/misc';
 import {
     alignmentOf,
     normalizeSchema,
@@ -55,6 +56,8 @@ export class AoSComponent<T extends Schema = Schema> implements Component<T, typ
      */
     public readonly schema: Readonly<T>;
 
+	#name?: string;
+
     /**
      * @private
      *
@@ -82,6 +85,18 @@ export class AoSComponent<T extends Schema = Schema> implements Component<T, typ
         this.#MutableClass = createMutableSchemaViewClassAoS(this.schema);
         this.#ReadonlyClass = createReadonlySchemaViewClassAoS(this.schema);
     }
+
+	public name(): string | undefined;
+	public name(value: string): this;
+	public name(value?: string): this | string | undefined {
+		if (value === undefined) {
+			return this.#name;
+		}
+
+		assert(typeof value === 'string' && value.trim().length > 0, 'Component name must be a non-blank string');
+		this.#name = value;
+		return this;
+	}
 
     /**
      * Creates a mutable view into the provided DataView at the given byte offset.
@@ -144,6 +159,11 @@ export class AoSComponent<T extends Schema = Schema> implements Component<T, typ
      * @returns SoA component descriptor.
      */
     public asSoA(): SoAComponent<T> {
-        return new SoAComponent(this.schema);
+		const component = new SoAComponent(this.schema);
+		const name = this.name();
+		if (name !== undefined) {
+			component.name(name);
+		}
+		return component;
     }
 }

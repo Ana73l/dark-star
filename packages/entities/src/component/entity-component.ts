@@ -67,6 +67,23 @@ export const Entity: Component<typeof EntitySchema, typeof ComponentStorageType.
      * Field descriptors used to lay out the stored data.
      */
     schema: EntitySchema,
+	name: (() => {
+		let explicitName = '@dark-star/entities/Entity';
+
+		function name(): string;
+		function name(value: string): typeof Entity;
+		function name(value?: string) {
+			if (value === undefined) {
+				return explicitName;
+			}
+
+			assert(typeof value === 'string' && value.trim().length > 0, 'Component name must be a non-blank string');
+			explicitName = value;
+			return Entity;
+		}
+
+		return name;
+	})(),
     /**
      * Unsupported on the entity component.
      *

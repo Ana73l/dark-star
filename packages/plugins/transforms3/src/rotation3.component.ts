@@ -12,4 +12,5 @@ import { component, f32 } from '@dark-star/ecs';
  * Set `(0, 0, 0, 1)` for the identity rotation. When composing rotations,
  * normalize the result as needed before writing it back.
  */
-export const Rotation3 = component({ x: f32, y: f32, z: f32, w: f32 });
+export const Rotation3 = component({ x: f32, y: f32, z: f32, w: f32 })
+	.name('@dark-star/transforms3/Rotation3');

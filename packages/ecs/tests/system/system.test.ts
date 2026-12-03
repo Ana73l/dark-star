@@ -10,6 +10,22 @@ import { system, System } from '../../src/system/system';
 import { World } from '../../src/world/world';
 
 describe('System', () => {
+	it('stores optional names and preserves fluent system configuration', () => {
+		const update = system([], () => undefined);
+		expect(update.name()).toBeUndefined();
+		expect(update.name('update').rate(3)).toBe(update);
+		expect(update.name()).toBe('update');
+		expect(update.tickRate).toBe(3);
+		expect(() => update.name('')).toThrow('System name must be a non-blank string');
+		expect(update.name()).toBe('update');
+
+		const move = query().select(Entity).system(() => undefined);
+		expect(move.name('move').parallel().after(update)).toBe(move);
+		expect(move.name()).toBe('move');
+		expect(move.isParallel).toBe(true);
+		expect(move.afterSystems.has(update)).toBe(true);
+	});
+
 	it('validates interval and rate inputs', () => {
 		const sys = system([], () => undefined);
 		expect(() => sys.interval(-1)).toThrow();

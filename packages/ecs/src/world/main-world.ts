@@ -21,7 +21,7 @@ import { PooledWorldSync, LocalWorldSync } from './world-sync';
 import { WorldRevisions } from './world-revisions';
 import { bindWorldCallback } from './world-callback';
 import type { WorldHook } from './world-callback';
-import { Time } from './time';
+import { Time } from './time.singleton';
 
 import type { SystemControls, World, WorldContext } from './world';
 

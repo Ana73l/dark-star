@@ -1,3 +1,4 @@
+import { assert } from '@dark-star/misc';
 import type { Field, Schema } from '@dark-star/schema';
 
 import { ComponentStorageType } from './component';
@@ -34,6 +35,20 @@ export class TagComponent implements Component<{}, typeof ComponentStorageType.T
 	 * Schema for tag components (empty object).
 	 */
 	public readonly schema: Readonly<{}> = {};
+
+	#name?: string;
+
+	public name(): string | undefined;
+	public name(value: string): this;
+	public name(value?: string): this | string | undefined {
+		if (value === undefined) {
+			return this.#name;
+		}
+
+		assert(typeof value === 'string' && value.trim().length > 0, 'Component name must be a non-blank string');
+		this.#name = value;
+		return this;
+	}
 
 	/**
 	 * Returns a data component with a single field.

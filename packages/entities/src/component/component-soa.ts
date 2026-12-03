@@ -1,3 +1,4 @@
+import { assert } from '@dark-star/misc';
 import { alignmentOf, normalizeSchema, sizeOf } from '@dark-star/schema';
 import type {
 	Field,
@@ -51,6 +52,8 @@ export class SoAComponent<T extends Schema = Schema> implements Component<T, typ
 	 */
 	public readonly schema: Readonly<T>;
 
+	#name?: string;
+
 	/**
 	 * @private
 	 *
@@ -77,6 +80,18 @@ export class SoAComponent<T extends Schema = Schema> implements Component<T, typ
 
 		this.#MutableClass = createMutableSchemaViewClassSoA(this.schema);
 		this.#ReadonlyClass = createReadonlySchemaViewClassSoA(this.schema);
+	}
+
+	public name(): string | undefined;
+	public name(value: string): this;
+	public name(value?: string): this | string | undefined {
+		if (value === undefined) {
+			return this.#name;
+		}
+
+		assert(typeof value === 'string' && value.trim().length > 0, 'Component name must be a non-blank string');
+		this.#name = value;
+		return this;
 	}
 
 	/**
@@ -143,6 +158,11 @@ export class SoAComponent<T extends Schema = Schema> implements Component<T, typ
 	 * @returns AoS component descriptor.
 	 */
 	public asAoS(): AoSComponent<T> {
-		return new AoSComponent(this.schema);
+		const component = new AoSComponent(this.schema);
+		const name = this.name();
+		if (name !== undefined) {
+			component.name(name);
+		}
+		return component;
 	}
 }
