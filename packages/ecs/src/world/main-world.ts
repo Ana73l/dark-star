@@ -4,6 +4,7 @@ import type { Component, ComponentId, ComponentWriteData, QueryRegistry, Singlet
 
 import type { EventDescriptor } from '../event';
 import { EventRegistry } from '../event';
+import type { Plugin } from '../plugin';
 import type { ResourceDescriptor } from '../resource';
 import { ResourceStore } from '../resource/resource-store';
 import type { Thread } from '../threads';
@@ -30,7 +31,7 @@ import type { SystemControls, World, WorldContext } from './world';
  *
  * Collected registrations and runtime options used to construct a world.
  */
-export type WorldOptions = {
+export type WorldOptions<TWorld extends WorldContext = World> = {
 	/**
 	 * ECS workers requested when greater than one. One selects main-thread execution.
 	 */
@@ -55,6 +56,10 @@ export type WorldOptions = {
 	 * Systems in their world registration order.
 	 */
 	systems?: System[];
+	/**
+	 * Plugin descriptors in the order they were added to the builder.
+	 */
+	plugins?: readonly Plugin<TWorld>[];
 	/**
 	 * Resource descriptors or instances registered with this world.
 	 */
@@ -94,6 +99,7 @@ export class MainWorld implements World {
 			components = [],
 			singletons,
 			systems = [],
+			plugins = [],
 			resources = [],
 			events = [],
 			threads = [],
@@ -112,6 +118,7 @@ export class MainWorld implements World {
 		}
 
 		const world = MainWorld.#instantiate();
+		world.#plugins = Object.freeze([...plugins]);
 		world.#registry = new Registry({ useSharedBuffer, trackChanges: true });
 		world.#revisions = WorldRevisions.allocate(world.#registry, systems.length, useSharedBuffer);
 		world.#events = new EventRegistry({ useSharedBuffer });
@@ -235,6 +242,12 @@ export class MainWorld implements World {
 	 * Systems in their world registration order.
 	 */
 	#systems!: SystemControls;
+	/**
+	 * @private
+	 *
+	 * Installed plugins exposed to inspection tools.
+	 */
+	#plugins!: readonly Plugin[];
 	/**
 	 * @private
 	 *
@@ -380,6 +393,13 @@ export class MainWorld implements World {
 		assert(!this.#isDisposed, 'World has been disposed');
 
 		return this.#systems;
+	}
+
+	/**
+	 * Returns the installed plugin descriptors for inspection.
+	 */
+	public get plugins(): readonly Plugin[] {
+		return this.#plugins;
 	}
 
 	/**

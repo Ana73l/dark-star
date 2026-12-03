@@ -1,4 +1,4 @@
-import type { Plugin } from '@dark-star/ecs';
+import { plugin } from '@dark-star/ecs';
 import { Position2 } from '@dark-star/transforms2';
 
 import { Acceleration2 } from './acceleration2.component';
@@ -14,11 +14,15 @@ import { Velocity2 } from './velocity2.component';
  * {@link Velocity2}, and {@link Acceleration2}. The scheduled systems apply
  * acceleration before integrating position on each tick.
  */
-export const Kinematics2: Plugin = (builder) => {
+export const Kinematics2 = plugin((builder) => {
 	builder
 		.registerComponent(Position2)
 		.registerComponent(Velocity2)
 		.registerComponent(Acceleration2)
 		.registerSystem(applyAcceleration2)
 		.registerSystem(integrateVelocity2);
-};
+}).meta({
+	name: '@dark-star/kinematics2/Kinematics2',
+	displayName: '2D Kinematics',
+	description: 'Registers 2D motion components and systems that apply acceleration to velocity and velocity to position.'
+});

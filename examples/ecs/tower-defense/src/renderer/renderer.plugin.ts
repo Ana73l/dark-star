@@ -1,4 +1,4 @@
-import type { WorldBuilder, WorldContext } from '@dark-star/ecs';
+import { plugin } from '@dark-star/ecs';
 
 import { CameraInput } from './camera-input.event';
 import { controlCamera } from './camera.system';
@@ -11,9 +11,9 @@ import { PerspectiveCamera } from './perspective-camera.component';
 import { expireImpacts, showImpacts } from './effects.system';
 import { RenderSurface } from './presentation';
 
-export const RendererPlugin = (builder: WorldBuilder<WorldContext>): void => {
+export const RendererPlugin = plugin((builder) => {
 	builder.registerComponent(Mesh).registerComponent(Material).registerComponent(Impact)
 		.registerComponent(ActiveCamera).registerComponent(OrbitCamera).registerComponent(PerspectiveCamera)
 		.registerEvent(CameraInput).registerResource(RenderSurface)
 		.registerSystem(controlCamera).registerSystem(expireImpacts).registerSystem(showImpacts);
-};
+});

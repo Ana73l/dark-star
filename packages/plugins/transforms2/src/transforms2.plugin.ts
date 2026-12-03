@@ -1,4 +1,4 @@
-import type { Plugin } from '@dark-star/ecs';
+import { plugin } from '@dark-star/ecs';
 
 import { Position2 } from './position2.component';
 import { Rotation2 } from './rotation2.component';
@@ -22,9 +22,13 @@ import { Scale2 } from './scale2.component';
  * 	.build();
  * ```
  */
-export const Transforms2: Plugin = (builder) => {
+export const Transforms2 = plugin((builder) => {
     builder
 		.registerComponent(Position2)
 		.registerComponent(Rotation2)
 		.registerComponent(Scale2);
-};
+}).meta({
+	name: '@dark-star/transforms2/Transforms2',
+	displayName: '2D Transforms',
+	description: 'Registers 2D position, angle, and scale components.'
+});

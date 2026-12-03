@@ -1,4 +1,4 @@
-import type { WorldBuilder, WorldContext } from '@dark-star/ecs';
+import { plugin } from '@dark-star/ecs';
 
 import { updatePause } from '../core/update-pause.system';
 import { controlCamera } from '../renderer/camera.system';
@@ -21,7 +21,7 @@ import { upgradeTower } from './upgrade-tower.system';
 selectPlacement.after(updatePause).before(controlCamera, placeTower);
 upgradeTower.after(selectPlacement, placeTower);
 
-export const BuildingPlugin = (builder: WorldBuilder<WorldContext>): void => {
+export const BuildingPlugin = plugin((builder) => {
 	builder
 		.registerComponent(BuildPad)
 		.registerComponent(BuildResult, { status: Purchase.None, mode: 0 })
@@ -37,4 +37,4 @@ export const BuildingPlugin = (builder: WorldBuilder<WorldContext>): void => {
 		.registerSystem(selectPlacement)
 		.registerSystem(placeTower)
 		.registerSystem(upgradeTower);
-};
+});

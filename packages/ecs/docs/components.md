@@ -118,3 +118,20 @@ Set the starting value through the [world builder](world.md#configure-the-builde
 ## Read and write component data
 
 A movement system can read velocity while it writes position. Express that distinction in the selection with `read(Component)` and `write(Component)` so the scheduler can coordinate systems that touch the same data. Keep live views inside the callback and copy the field values needed later.
+
+## Component metadata
+
+Chain `.meta()` to describe a component for an inspector or editor. Use a package-qualified `name` for identification in code and diagnostics, a `displayName` for the label shown in tools, and a `description` to explain what the component stores. Each field is optional.
+
+```js
+import { component, u32 } from '@dark-star/ecs';
+
+const Health = component({ current: u32, max: u32 })
+	.meta({
+		name: '@example/game/Health',
+		displayName: 'Health',
+		description: 'Stores the current and maximum hit points of an entity.'
+	});
+```
+
+The metadata lives on the descriptor and is shared by all entities that carry it. Tags and singletons support the same fields. Converting between SoA and AoS preserves the metadata.

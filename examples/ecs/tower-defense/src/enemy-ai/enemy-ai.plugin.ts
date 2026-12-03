@@ -1,4 +1,4 @@
-import type { WorldBuilder, WorldContext } from '@dark-star/ecs';
+import { plugin } from '@dark-star/ecs';
 
 import { MoveSpeed } from '../movement/move-speed.component';
 
@@ -12,7 +12,7 @@ import { WaveConfig } from './wave-config.component';
 import { WaypointIndex } from './waypoint-index.component';
 import { spawnWave } from './spawn-wave.system';
 
-export const EnemyAiPlugin = (worldBuilder: WorldBuilder<WorldContext>): void => {
+export const EnemyAiPlugin = plugin((worldBuilder) => {
 	worldBuilder
 		.registerComponent(MoveSpeed)
 		.registerComponent(PathId)
@@ -24,4 +24,4 @@ export const EnemyAiPlugin = (worldBuilder: WorldBuilder<WorldContext>): void =>
 		.registerSystem(followPath)
 		.registerSystem(markReachedGoal)
 		.registerSystem(applyGoalDamage);
-};
+});

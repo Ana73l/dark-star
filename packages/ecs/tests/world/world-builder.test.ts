@@ -5,6 +5,8 @@ import { component } from '@dark-star/entities';
 
 import { system } from '../../src/system/system';
 import { event } from '../../src/event/event';
+import { plugin } from '../../src/plugin';
+import type { Plugin } from '../../src/plugin';
 import { ResourceDescriptor, resource } from '../../src/resource';
 import { Time } from '../../src/world';
 import { createWorkerWorld, createWorld, WorkerWorldBuilder, WorldBuilder } from '../../src/world/world-builder';
@@ -16,6 +18,54 @@ const CounterResource = resource(() => {
 });
 
 describe('World builders', () => {
+	it('runs plugin setups once per builder and snapshots their descriptors in addition order', async () => {
+		const startup = vi.fn();
+		const childSetup = vi.fn((builder: WorldBuilder) => {
+			builder.onStartup([], startup);
+		});
+		const Child = plugin(childSetup).meta({ name: '@test/Child', displayName: 'Child' });
+		expect(Child.meta({ description: 'Registers a startup callback.' })).toBe(Child);
+		const Parent = plugin((builder) => {
+			builder.addPlugin(Child);
+		});
+
+		const builder = createWorld().addPlugin(Parent).addPlugin(Child).addPlugin(Parent);
+		expect(childSetup).toHaveBeenCalledTimes(1);
+		expect(startup).not.toHaveBeenCalled();
+
+		const world = await builder.build();
+		builder.addPlugin(plugin(() => {}));
+
+		expect(world.plugins).toEqual([Parent, Child]);
+		expect(world.plugins[1]).toBe(Child);
+		expect(world.plugins[1]).toMatchObject({
+			name: '@test/Child',
+			displayName: 'Child',
+			description: 'Registers a startup callback.'
+		});
+		expect(Object.isFrozen(world.plugins)).toBe(true);
+		expect(startup).toHaveBeenCalledTimes(1);
+		await world.dispose();
+	});
+
+	it('requires a plugin descriptor', () => {
+		const callback = vi.fn();
+		expect(() => createWorld().addPlugin(callback as unknown as Plugin)).toThrow('plugin()');
+		expect(callback).not.toHaveBeenCalled();
+	});
+
+	it('rejects a build after plugin setup fails mid-registration', async () => {
+		const Position = component({ x: f32 });
+		const Broken = plugin((builder) => {
+			builder.registerComponent(Position);
+			throw new Error('plugin setup failed');
+		});
+		const builder = createWorld();
+
+		expect(() => builder.addPlugin(Broken)).toThrow('plugin setup failed');
+		await expect(builder.build()).rejects.toThrow('Cannot build a world after plugin setup failed');
+	});
+
 	it('dedupes resources and systems in the main builder', async () => {
 		expect(CounterResource).toBeInstanceOf(ResourceDescriptor);
 		expect(CounterResource.resolve).toBe(ResourceDescriptor.prototype.resolve);

@@ -262,3 +262,23 @@ const refreshPaths = system([PathWorker, write(Routes)], async (path, map) => {
 ```
 
 Register `PathWorker`, `Routes`, and `refreshPaths` with the world builder. Use `.after()` to order the refresh after placement and `.before()` to order it before steering. The path calculation runs on the dedicated worker, and the scheduler waits for `refreshPaths` to store the result before the steering system reads `Routes`.
+
+## System metadata
+
+Chain `.meta()` after `system()` or `selector.system()` to label the descriptor for inspection. Use a package-qualified `name` for identification in code and diagnostics, a `displayName` for the label shown in tools, and a `description` to explain what the system does. Each field is optional.
+
+```js
+import { singleton, system, u32, write } from '@dark-star/ecs';
+
+const SimulationClock = singleton({ tick: u32 });
+const advanceClock = system([write(SimulationClock)], (clock) => {
+	clock.tick++;
+})
+	.meta({
+		name: '@example/game/advanceClock',
+		displayName: 'Advance Simulation Clock',
+		description: 'Increments the simulation clock counter each time the system runs.'
+	});
+```
+
+Pass the descriptor itself to registration, ordering methods such as `.after()`, and [system controls](world.md#system-controls).

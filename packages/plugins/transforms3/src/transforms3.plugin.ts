@@ -1,4 +1,4 @@
-import type { Plugin } from '@dark-star/ecs';
+import { plugin } from '@dark-star/ecs';
 
 import { Position3 } from './position3.component';
 import { Rotation3 } from './rotation3.component';
@@ -22,6 +22,10 @@ import { Scale3 } from './scale3.component';
  * 	.build();
  * ```
  */
-export const Transforms3: Plugin = (builder) => {
+export const Transforms3 = plugin((builder) => {
     builder.registerComponent(Position3).registerComponent(Rotation3).registerComponent(Scale3);
-};
+}).meta({
+	name: '@dark-star/transforms3/Transforms3',
+	displayName: '3D Transforms',
+	description: 'Registers 3D position, quaternion rotation, and scale components.'
+});

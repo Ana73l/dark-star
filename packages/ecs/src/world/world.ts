@@ -2,6 +2,7 @@ import type { QueryRegistry, Registry, RegistryView } from '@dark-star/entities'
 
 import type { EventRegistry } from '../event';
 import type { Executor } from '../system';
+import type { Plugin } from '../plugin';
 import type { ParametersOf, SystemFunction, ValidSystemParameters } from '../system/system';
 import type { MainParameter, SystemParameters } from '../system/system-parameter';
 import type { ThreadRegistry } from '../threads';
@@ -64,6 +65,10 @@ export interface World extends WorldContext, AsyncDisposable {
 	 * Systems in their world registration order.
 	 */
 	readonly systems: SystemControls;
+	/**
+	 * Installed plugins in the order they were added to the builder.
+	 */
+	readonly plugins: readonly Plugin[];
 	/**
 	 * Authoritative command buffer for deferred structural changes.
 	 */

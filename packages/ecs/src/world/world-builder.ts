@@ -1,4 +1,4 @@
-import { IS_WORKER } from '@dark-star/misc';
+import { assert, IS_WORKER } from '@dark-star/misc';
 import type { Component, ComponentWriteData, SingletonComponent } from '@dark-star/entities';
 
 import type { EventDescriptor } from '../event';
@@ -46,6 +46,18 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
     /**
      * @private
      *
+     * Plugin descriptors in the order they were added.
+     */
+    readonly #plugins = new Set<Plugin<TWorld>>();
+    /**
+     * @private
+     *
+     * Whether plugin setup failed after it could have made partial registrations.
+     */
+    #pluginSetupFailed = false;
+    /**
+     * @private
+     *
      * Registered event streams or descriptors for this world.
      */
     readonly #events = new Set<EventDescriptor>();
@@ -75,7 +87,7 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
      * @param options - Collected descriptors and thread configuration.
      * @returns The local world, or a promise for a world that requires worker startup.
      */
-    readonly #create: (options: WorldOptions) => TWorld | Promise<TWorld>;
+    readonly #create: (options: WorldOptions<TWorld>) => TWorld | Promise<TWorld>;
     /**
      * @private
      *
@@ -100,7 +112,7 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
      *
      * @param create - Factory called with the final registrations and thread options.
      */
-    constructor(create: (options: WorldOptions) => TWorld | Promise<TWorld>) {
+    constructor(create: (options: WorldOptions<TWorld>) => TWorld | Promise<TWorld>) {
         this.#create = create;
     }
 
@@ -139,13 +151,30 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
     }
 
     /**
-     * Invokes a plugin to add registrations to this builder.
+     * Runs a plugin's setup immediately, once per builder.
      *
-     * @param plugin - Callback that configures this builder.
+     * @remarks Setup can install other plugins through this same builder.
+     *   If setup throws, start with a new builder.
+     * @param plugin - Descriptor created with `plugin()`.
      * @returns This builder after the plugin runs.
      */
     public addPlugin(plugin: Plugin<TWorld>): this {
-        plugin(this);
+        assert(
+            typeof plugin === 'object' && typeof plugin?.setup === 'function',
+            'Pass a descriptor created with plugin() to addPlugin()'
+        );
+        if (this.#plugins.has(plugin)) {
+            return this;
+        }
+
+        this.#plugins.add(plugin);
+        try {
+            const setup = plugin.setup;
+            setup(this);
+        } catch (error) {
+            this.#pluginSetupFailed = true;
+            throw error;
+        }
         return this;
     }
 
@@ -261,6 +290,7 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
      * @returns A promise for the initialized world.
      */
     public async build(): Promise<TWorld> {
+        assert(!this.#pluginSetupFailed, 'Cannot build a world after plugin setup failed');
         return this.#create({
             threadCount: this.#threadCount,
             bootstrapPath: this.#bootstrapPath,
@@ -268,6 +298,7 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
             components: [...this.#components],
             singletons: new Map(this.#singletons).set(Time, { deltaSeconds: 0, elapsedSeconds: 0, tick: 0 }),
             systems: [...this.#systems],
+            plugins: [...this.#plugins],
             events: [...this.#events],
             resources: [...this.#resources],
             threads: [...this.#threads],
@@ -285,8 +316,9 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
  *   descriptors.
  * @returns The worker-local world.
  */
-const buildWorker = ({ components, systems, events, resources }: WorldOptions): WorkerWorld =>
-    new WorkerWorld(components, systems, events, resources);
+const buildWorker = <TWorld extends WorldContext>({
+    components, systems, events, resources
+}: WorldOptions<TWorld>): WorkerWorld => new WorkerWorld(components, systems, events, resources);
 
 /**
  * Builds a world that resolves parameters against worker-local state.

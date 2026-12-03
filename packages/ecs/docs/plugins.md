@@ -1,19 +1,17 @@
 # Plugins
 
-A **plugin** is a function that configures a [world builder](world.md). It groups the components, systems, resources, or startup work a feature needs, so multiple worlds can share that configuration through `addPlugin()`.
+A **plugin** groups the components, systems, resources, or startup work a feature needs. Define it with `plugin(setup)` and pass the descriptor to a [world builder](world.md) with `addPlugin()`.
 
 For example, a movement plugin can register `Position`, `Velocity`, and the system that updates positions.
 
 ## Define a plugin
 
-Movement needs `Position` and `Velocity` wherever the feature is enabled. When the application calls `.addPlugin()`, the builder passes itself to the plugin so it can register both components and the system that uses them.
+Movement needs `Position` and `Velocity` wherever the feature is enabled. When the application calls `.addPlugin()`, the builder passes itself to the setup callback immediately. Each descriptor runs once per builder.
 
-<!-- language-tabs -->
-
-#### JavaScript
+The same code works in JavaScript and TypeScript.
 
 ```js
-import { component, f32, query, read, write } from '@dark-star/ecs';
+import { component, f32, plugin, query, read, write } from '@dark-star/ecs';
 
 const Position = component({ x: f32 });
 const Velocity = component({ x: f32 });
@@ -29,57 +27,24 @@ const move = query()
 		}
 	});
 
-export const MovementPlugin = (builder) => {
+export const MovementPlugin = plugin((builder) => {
 	builder
 		.registerComponent(Position)
 		.registerComponent(Velocity)
 		.registerSystem(move);
-};
+});
 ```
 
-#### TypeScript
-
-```ts
-import { component, f32, query, read, write, type Plugin } from '@dark-star/ecs';
-
-const Position = component({ x: f32 });
-const Velocity = component({ x: f32 });
-
-const move = query()
-	.with(Position, Velocity)
-	.select(write(Position), read(Velocity))
-	.system((rows) => {
-		for (const [count, positions, velocities] of rows) {
-			for (let row = 0; row < count; row++) {
-				positions.x[row] += velocities.x[row];
-			}
-		}
-	});
-
-export const MovementPlugin: Plugin = (builder) => {
-	builder
-		.registerComponent(Position)
-		.registerComponent(Velocity)
-		.registerSystem(move);
-};
-```
-
-<!-- /language-tabs -->
-
-In TypeScript, the `Plugin` annotation gives the builder parameter its type. Import the same component definitions in other modules that need to query or spawn them.
+Import the same component definitions in other modules that need to query or spawn them.
 
 ## Compose plugins
 
 A scene can reuse movement and add its own starting entities. Its plugin installs `MovementPlugin` before registering the startup callback, so the components are available when the callback spawns the first entity.
 
-<!-- language-tabs -->
-
-#### JavaScript
-
 ```js
-import { EntityCommands } from '@dark-star/ecs';
+import { EntityCommands, plugin } from '@dark-star/ecs';
 
-export const ScenePlugin = (builder) => {
+export const ScenePlugin = plugin((builder) => {
 	builder
 		.addPlugin(MovementPlugin)
 		.onStartup([EntityCommands], (commands) => {
@@ -88,27 +53,8 @@ export const ScenePlugin = (builder) => {
 				velocity.x = 2;
 			});
 		});
-};
+});
 ```
-
-#### TypeScript
-
-```ts
-import { EntityCommands, type Plugin } from '@dark-star/ecs';
-
-export const ScenePlugin: Plugin = (builder) => {
-	builder
-		.addPlugin(MovementPlugin)
-		.onStartup([EntityCommands], (commands) => {
-			commands.spawn([Position, Velocity], (position, velocity) => {
-				position.x = 10;
-				velocity.x = 2;
-			});
-		});
-};
-```
-
-<!-- /language-tabs -->
 
 Add `ScenePlugin` with `.addPlugin(ScenePlugin)` in the application's world setup. The startup callback runs when the builder creates the main world, so the first entity is ready before the first tick. See [World](world.md#seed-a-world-and-run-one-off-work) for the complete setup pattern.
 
@@ -126,3 +72,23 @@ Use `before()` and `after()` when a system in one plugin depends on a system in 
 | [`@dark-star/transforms3`](https://ana73l.github.io/dark-star/plugins/transforms3/) | Provides position, rotation, and scale components for 3D worlds. |
 | [`@dark-star/kinematics2`](https://ana73l.github.io/dark-star/plugins/kinematics2/) | Provides 2D velocity and acceleration components and systems that move entities each tick. |
 | [`@dark-star/kinematics3`](https://ana73l.github.io/dark-star/plugins/kinematics3/) | Provides 3D velocity and acceleration components and systems that move entities each tick. |
+
+## Plugin metadata
+
+Chain `.meta()` on the plugin declaration to label it for inspection. Use a package-qualified `name` for identification in code and diagnostics, a `displayName` for the label shown in tools, and a `description` to explain what the plugin provides. Each field is optional.
+
+```js
+export const MovementPlugin = plugin((builder) => {
+	builder
+		.registerComponent(Position)
+		.registerComponent(Velocity)
+		.registerSystem(move);
+})
+	.meta({
+		name: '@example/game/MovementPlugin',
+		displayName: 'Movement',
+		description: 'Registers position, velocity, and the system that advances positions.'
+	});
+```
+
+Read `world.plugins` to see the installed descriptors in the order they were added to the builder.

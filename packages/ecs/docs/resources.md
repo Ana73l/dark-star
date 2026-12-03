@@ -46,7 +46,7 @@ A tower defense game needs to check whether a cell is occupied before placing a 
 #### JavaScript
 
 ```js
-import { f32, read, resource, singleton } from '@dark-star/ecs';
+import { f32, plugin, read, resource, singleton } from '@dark-star/ecs';
 
 const BuildRules = singleton({ cellSize: f32 });
 const BuildGrid = resource([read(BuildRules)], ({ cellSize }) => {
@@ -66,17 +66,17 @@ const BuildGrid = resource([read(BuildRules)], ({ cellSize }) => {
 	};
 });
 
-const buildGridPlugin = (builder) => {
+const buildGridPlugin = plugin((builder) => {
 	builder
 		.registerComponent(BuildRules, { cellSize: 4 })
 		.registerResource(BuildGrid);
-};
+});
 ```
 
 #### TypeScript
 
 ```ts
-import { f32, read, resource, singleton, type Plugin } from '@dark-star/ecs';
+import { f32, plugin, read, resource, singleton } from '@dark-star/ecs';
 
 const BuildRules = singleton({ cellSize: f32 });
 const BuildGrid = resource([read(BuildRules)], ({ cellSize }) => {
@@ -96,11 +96,11 @@ const BuildGrid = resource([read(BuildRules)], ({ cellSize }) => {
 	};
 });
 
-const buildGridPlugin: Plugin = (builder) => {
+const buildGridPlugin = plugin((builder) => {
 	builder
 		.registerComponent(BuildRules, { cellSize: 4 })
 		.registerResource(BuildGrid);
-};
+});
 ```
 
 <!-- /language-tabs -->

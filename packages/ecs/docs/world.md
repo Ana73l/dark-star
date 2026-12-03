@@ -16,7 +16,7 @@ Before a match begins, the builder needs the component definitions, gameplay sys
 | `registerResource(Resource)` | Create a resource when the world builds. |
 | `registerEvent(Event)` | Make an event stream available to producers and readers. |
 | `registerThread(Thread)` | Make a dedicated worker available to main-thread systems. |
-| `addPlugin(callback)` | Call a function that configures feature registrations on the same builder. |
+| `addPlugin(Plugin)` | Run a plugin descriptor's setup on this builder. |
 
 ## Built-in singletons
 
@@ -43,7 +43,7 @@ A map can start with one entity and accept placement requests once the simulatio
 #### JavaScript
 
 ```js
-import { EntityCommands, component, createWorld, f32, query, read, singleton, system, u32, write } from '@dark-star/ecs';
+import { EntityCommands, component, createWorld, f32, plugin, query, read, singleton, system, u32, write } from '@dark-star/ecs';
 
 const Clock = singleton({ tick: u32 });
 const Position = component({ x: f32 });
@@ -54,7 +54,7 @@ const positions = query()
 	.with(Position)
 	.select(read(Position));
 
-const mapPlugin = (builder) => {
+const mapPlugin = plugin((builder) => {
 	builder
 		.registerComponent(Position)
 		.onStartup([EntityCommands], (commands) => {
@@ -62,7 +62,7 @@ const mapPlugin = (builder) => {
 				position.x = 20;
 			});
 		});
-};
+});
 
 const world = await createWorld()
 	.registerComponent(Clock, { tick: 0 })
@@ -92,8 +92,8 @@ await world.execute([read(Clock), positions], (clock, rows) => {
 
 ```ts
 import {
-	EntityCommands, component, createWorld, f32, query, read,
-	singleton, system, u32, write, type Plugin
+	EntityCommands, component, createWorld, f32, plugin, query, read,
+	singleton, system, u32, write
 } from '@dark-star/ecs';
 
 const Clock = singleton({ tick: u32 });
@@ -105,7 +105,7 @@ const positions = query()
 	.with(Position)
 	.select(read(Position));
 
-const mapPlugin: Plugin = (builder) => {
+const mapPlugin = plugin((builder) => {
 	builder
 		.registerComponent(Position)
 		.onStartup([EntityCommands], (commands) => {
@@ -113,7 +113,7 @@ const mapPlugin: Plugin = (builder) => {
 				position.x = 20;
 			});
 		});
-};
+});
 
 const world = await createWorld()
 	.registerComponent(Clock, { tick: 0 })

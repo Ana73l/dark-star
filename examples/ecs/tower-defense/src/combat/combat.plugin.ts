@@ -1,4 +1,4 @@
-import type { WorldBuilder, WorldContext } from '@dark-star/ecs';
+import { plugin } from '@dark-star/ecs';
 
 import { aimTurrets, positionTurrets } from './aim.system';
 import { applyDamage } from './apply-damage.system';
@@ -16,7 +16,7 @@ import { EnemyGrid } from './enemy-grid';
 import { fire, rotateTurrets } from './fire.system';
 import { assignEnemyGridOffsets, countEnemyGrid, prepareEnemyGrid, rebuildEnemyGrid } from './rebuild-enemy-grid.system';
 
-export const CombatPlugin = (builder: WorldBuilder<WorldContext>): void => {
+export const CombatPlugin = plugin((builder) => {
 	builder.registerComponent(Enemy).registerComponent(Health).registerComponent(Armor).registerComponent(Damage)
 		.registerComponent(Range).registerComponent(FireRate).registerComponent(FireCooldown)
 		.registerComponent(Target).registerComponent(Turret).registerResource(EnemyGrid).registerEvent(EnemyKilled)
@@ -24,4 +24,4 @@ export const CombatPlugin = (builder: WorldBuilder<WorldContext>): void => {
 		.registerSystem(assignEnemyGridOffsets).registerSystem(rebuildEnemyGrid)
 		.registerSystem(positionTurrets).registerSystem(aimTurrets).registerSystem(rotateTurrets)
 		.registerSystem(fire).registerSystem(applyDamage);
-};
+});
