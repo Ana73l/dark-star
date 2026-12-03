@@ -118,7 +118,7 @@ export const populateBattlefield = (world: World, enemyCount: number): void => {
 	world.registry.createEntity(
 		enemyCount,
 		EnemyShape,
-		(position, rotation, movement, velocity, speed, health, armor, reward, path, progress, waypoint, mesh, material, index) => {
+		(position, rotation, velocity, speed, health, armor, reward, path, progress, waypoint, mesh, material, index) => {
 			const lane = index % PATH_COUNT;
 			const { waypoints, distances, length } = getPath(lane);
 			const laneCount = Math.ceil((enemyCount - lane) / PATH_COUNT);
@@ -136,9 +136,9 @@ export const populateBattlefield = (world: World, enemyCount: number): void => {
 			const to = waypoints[segmentIndex + 1];
 			const start = distances[segmentIndex];
 			const fraction = (distance - start) / (distances[segmentIndex + 1] - start);
-			position.x = movement.x = from.x + (to.x - from.x) * fraction;
-			position.y = movement.y = from.y + (to.y - from.y) * fraction;
-			position.z = movement.z = from.z + (to.z - from.z) * fraction;
+			position.x = from.x + (to.x - from.x) * fraction;
+			position.y = from.y + (to.y - from.y) * fraction;
+			position.z = from.z + (to.z - from.z) * fraction;
 			rotation.x = to.rotation.x;
 			rotation.y = to.rotation.y;
 			rotation.z = to.rotation.z;

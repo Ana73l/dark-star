@@ -1,6 +1,6 @@
 import { assert, IS_BROWSER, IS_WORKER } from '@dark-star/misc';
 import { Entity, Registry, EcsSingleton } from '@dark-star/entities';
-import type { Component, ComponentWriteData, QueryRegistry, SingletonComponent } from '@dark-star/entities';
+import type { Component, ComponentId, ComponentWriteData, QueryRegistry, SingletonComponent } from '@dark-star/entities';
 
 import type { EventDescriptor } from '../event';
 import { EventRegistry } from '../event';
@@ -21,6 +21,7 @@ import { PooledWorldSync, LocalWorldSync } from './world-sync';
 import { WorldRevisions } from './world-revisions';
 import { bindWorldCallback } from './world-callback';
 import type { WorldHook } from './world-callback';
+import { Time } from './time';
 
 import type { SystemControls, World, WorldContext } from './world';
 
@@ -123,6 +124,7 @@ export class MainWorld implements World {
 
 		try {
 			MainWorld.#registerComponents(world, components);
+			world.#timeId = world.#registry.resolveComponentId(Time);
 			if (singletons) {
 				for (const [component, value] of singletons) {
 					world.#registry.attachComponent(world.#registry.resolveComponentId(component), component, value);
@@ -194,6 +196,8 @@ export class MainWorld implements World {
 	 * Registry used to resolve world-local storage or component IDs.
 	 */
 	#registry!: Registry;
+	#timeId!: ComponentId;
+	readonly #time = { deltaSeconds: 0, elapsedSeconds: 0, tick: 0 };
 
 	/**
 	 * @private
@@ -423,10 +427,10 @@ export class MainWorld implements World {
 	/**
 	 * Runs a tick or returns the promise for the current in-flight tick.
 	 *
-	 * @param deltaTime - Elapsed simulation time in seconds.
+	 * @param deltaSeconds - Amount of simulation time to advance in seconds.
 	 * @returns A promise for completion of the tick and its deferred work.
 	 */
-	public tick(deltaTime = 0): Promise<void> {
+	public tick(deltaSeconds = 0): Promise<void> {
 		if (this.#activeTick) {
 			return this.#activeTick;
 		}
@@ -443,7 +447,13 @@ export class MainWorld implements World {
 		// Store the promise before systems can call back into the world.
 		const ready = this.#pendingExecution?.then(() => assert(!this.#tickFailed, 'The world tick failed'));
 		this.#activeTick = (ready ?? Promise.resolve())
-			.then(() => this.#executor.run(deltaTime))
+			.then(() => {
+				this.#time.deltaSeconds = deltaSeconds;
+				this.#time.elapsedSeconds += deltaSeconds;
+				this.#time.tick++;
+				this.#registry.setComponent(this.#timeId, this.#timeId, this.#time);
+				return this.#executor.run(deltaSeconds);
+			})
 			.then(this.#finishTick, this.#failTick);
 		return this.#activeTick;
 	}

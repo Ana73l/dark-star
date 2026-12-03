@@ -1,6 +1,5 @@
 import { assert } from '@dark-star/misc';
 import { SingletonComponent } from '@dark-star/entities';
-import type { RelationshipTerm } from '@dark-star/entities';
 
 import { AccessType, isAccess } from '../access';
 import type { Access } from '../access';
@@ -9,7 +8,7 @@ import { resourcePartitionOf } from '../resource/resource-partition';
 import type { World } from '../world/world';
 
 import { isComponentAccess } from './component-access';
-import type { SystemParameter, SystemParameters } from './system-parameter';
+import type { SharedParameter, SystemParameter, SystemParameters } from './system-parameter';
 import { isSystemParameter } from './system-parameter';
 import { parametersConflict } from './system-schedule';
 
@@ -351,7 +350,7 @@ export class System<T extends SystemParameters = SystemParameters> {
  * @typeParam TParams - Ordered tuple of injected parameters.
  */
 export class QuerySystem<
-    TSelection extends QuerySelector<any, any, any, any> | QuerySelector<any, any, any, any, RelationshipTerm>,
+    TSelection extends Pick<QuerySelector, 'filter' | 'layout' | 'supportsPageSharding'> & SharedParameter<unknown>,
     TParams extends SystemParameters = SystemParameters
 > extends System<[TSelection, ...TParams]> {
     /**

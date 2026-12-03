@@ -81,10 +81,10 @@ export interface World extends WorldContext, AsyncDisposable {
 	 * Runs a simulation tick and applies its deferred work at the configured sync boundaries.
 	 *
 	 * @remarks Calls made while a tick is in flight share that tick's promise.
-	 * @param deltaTime - Elapsed simulation time in seconds for timing controls.
+	 * @param deltaSeconds - Amount of simulation time to advance in seconds. Defaults to zero.
 	 * @returns A promise that settles when the tick and its final commit complete.
 	 */
-	tick(deltaTime?: number): Promise<void>;
+	tick(deltaSeconds?: number): Promise<void>;
 	/**
 	 * Runs one operation on the main world, at idle or after the current tick commits.
 	 *

@@ -1,9 +1,8 @@
-import { Entity, EntityCommands, query, read, system, write } from '@dark-star/ecs';
+import { Entity, EntityCommands, Time, query, read, system, write } from '@dark-star/ecs';
 
 import { Enemy } from '../combat/enemy.tag';
 import { BaseHealth } from '../core/base-health.component';
 import { MatchPhase, MatchState } from '../core/match-state.component';
-import { Time } from '../core/time.component';
 import { updatePause } from '../core/update-pause.system';
 import { MeshAsset } from '../renderer/mesh.component';
 
@@ -72,15 +71,15 @@ export const spawnWave = system(
 			config.remaining -= count;
 		}
 		commands.spawn(count, EnemyShape, (
-			position, rotation, movement, velocity, speed, health, armor, reward, path, progress, waypoint, mesh, material, index
+			position, rotation, velocity, speed, health, armor, reward, path, progress, waypoint, mesh, material, index
 		) => {
 			const offset = (first + index) % lanes;
 			const lane = stress ? offset : PATH_COUNT + Math.floor((CAMPAIGN_LANES - lanes) / 2) + offset;
 			const { waypoints } = getPath(lane);
 			const [from, to] = waypoints;
-			position.x = movement.x = from.x;
-			position.y = movement.y = from.y;
-			position.z = movement.z = from.z;
+			position.x = from.x;
+			position.y = from.y;
+			position.z = from.z;
 			rotation.x = to.rotation.x;
 			rotation.y = to.rotation.y;
 			rotation.z = to.rotation.z;

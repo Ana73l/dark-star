@@ -1,6 +1,7 @@
 import { Entity, query, read, World, write } from '@dark-star/ecs';
-import { expect, it } from 'vitest';
+import { Acceleration3, Velocity3 } from '@dark-star/kinematics3';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
+import { expect, it } from 'vitest';
 
 import { populateBattlefield } from '../src/battlefield';
 import createGame from '../src/bootstrap';
@@ -17,6 +18,7 @@ import { Range } from '../src/combat/range.component';
 import { Target } from '../src/combat/target.component';
 import { Turret } from '../src/combat/turret.component';
 import { MatchPhase, MatchState } from '../src/core/match-state.component';
+import { PauseRequested } from '../src/core/pause-requested.event';
 import { Gold } from '../src/economy/gold.component';
 import { PathId } from '../src/enemy-ai/path-id.component';
 import { WaveConfig } from '../src/enemy-ai/wave-config.component';
@@ -24,10 +26,8 @@ import { WaypointIndex } from '../src/enemy-ai/waypoint-index.component';
 import { getPath } from '../src/enemy-ai/path-data';
 import { NEXT_WAVE_DELAY } from '../src/enemy-ai/waves';
 import { MoveSpeed } from '../src/movement/move-speed.component';
-import { Movement } from '../src/movement/movement.component';
 import { Lifetime } from '../src/projectiles/lifetime.component';
 import { Projectile } from '../src/projectiles/projectile.tag';
-import { Velocity } from '../src/transforms/velocity.component';
 
 const STEP = 1 / 64;
 
@@ -43,7 +43,7 @@ it('seeds stress enemies from main after the world is built', async () => {
 	}
 });
 
-it('starts a wave automatically and respects an explicit pause', async () => {
+it('uses the world tick delta for the wave countdown and respects pause', async () => {
 	const world = await createGame().useThreads(1).build();
 	try {
 		const match = write(MatchState).resolve(world);
@@ -55,9 +55,12 @@ it('starts a wave automatically and respects an explicit pause', async () => {
 		expect(wave.countdown).toBe(2 * STEP);
 
 		match.paused = 0;
-		await world.tick(STEP);
+		await world.tick();
+		expect(wave.countdown).toBe(2 * STEP);
+		await world.tick(STEP / 2);
+		expect(wave.countdown).toBe(1.5 * STEP);
 		expect(match.phase).toBe(MatchPhase.Preparation);
-		await world.tick(STEP);
+		await world.tick(1.5 * STEP);
 		expect(match.phase).toBe(MatchPhase.Assault);
 		expect(wave.waveId).toBe(1);
 		expect([...enemies][0][0]).toBe(1);
@@ -75,8 +78,8 @@ it('lets shots travel and turrets settle during an intermission', async () => {
 		const rotation = registry.getComponent(tower, Rotation3)!;
 		turret.currentYaw = 1;
 		turret.currentPitch = -0.5;
-		const shot = registry.createEntity([Projectile, Position3, Movement, Velocity, Lifetime, Damage]);
-		registry.setComponent(shot, Velocity, { x: 10, y: 0, z: 0 });
+		const shot = registry.createEntity([Projectile, Position3, Velocity3, Lifetime, Damage]);
+		registry.setComponent(shot, Velocity3, { x: 10, y: 0, z: 0 });
 		registry.setComponent(shot, Lifetime, { seconds: 0.25 });
 		const match = write(MatchState).resolve(world);
 		const wave = write(WaveConfig).resolve(world);
@@ -87,8 +90,9 @@ it('lets shots travel and turrets settle during an intermission', async () => {
 		expect(wave.countdown).toBe(NEXT_WAVE_DELAY);
 		expect(2 * (rotation.x * rotation.z - rotation.w * rotation.y)).toBeCloseTo(Math.sin(turret.currentPitch));
 
-		await world.tick(STEP);
-		expect(registry.getComponent(shot, Position3)!.x).toBeGreaterThan(0);
+		await world.tick(2 * STEP);
+		expect(registry.getComponent(shot, Position3)!.x).toBe(10 * 3 * STEP);
+		expect(registry.getComponent(shot, Lifetime)!.seconds).toBe(0.25 - 3 * STEP);
 		for (let i = 0; i < 24; i++) {
 			await world.tick(STEP);
 		}
@@ -143,9 +147,12 @@ it('stops fast enemies at a waypoint so they can turn on the next tick', async (
 		const lane = registry.getComponent(id, PathId)!.value;
 		const [, turn, next] = getPath(lane).waypoints;
 		registry.setComponent(id, MoveSpeed, { value: 22 });
-		registry.setComponent(id, Movement, { x: turn.x - 0.15, y: turn.y, z: turn.z });
+		registry.setComponent(id, Position3, { x: turn.x - 0.15, y: turn.y, z: turn.z });
 
 		await world.tick(STEP);
+		expect(registry.getComponent(id, Position3)!.x).toBe(turn.x);
+		await world.tick();
+		expect(registry.getComponent(id, WaypointIndex)!.value).toBe(1);
 		expect(registry.getComponent(id, Position3)!.x).toBe(turn.x);
 		await world.tick(STEP);
 		expect(registry.getComponent(id, WaypointIndex)!.value).toBe(2);
@@ -157,6 +164,32 @@ it('stops fast enemies at a waypoint so they can turn on the next tick', async (
 		expect(1 - 2 * (y * y + z * z)).toBeCloseTo(dx / length);
 		expect(2 * (x * y + w * z)).toBeCloseTo(dy / length);
 		expect(2 * (x * z - w * y)).toBeCloseTo(dz / length);
+	} finally {
+		await world.dispose();
+	}
+});
+
+it('pauses and resumes kinematics on the tick that handles a pause request', async () => {
+	const world = await createGame().useThreads(1).build();
+	try {
+		const { registry } = world;
+		const shot = registry.createEntity([Projectile, Position3, Velocity3, Acceleration3, Lifetime]);
+		registry.setComponent(shot, Velocity3, { x: 10, y: 0, z: 0 });
+		registry.setComponent(shot, Acceleration3, { x: 64, y: 0, z: 0 });
+		registry.setComponent(shot, Lifetime, { seconds: 0.25 });
+		const requestPause = () => world.execute([write(PauseRequested)], (requests) => requests.emit({ toggle: 1 }));
+
+		await requestPause();
+		await world.tick(STEP);
+		expect(registry.getComponent(shot, Velocity3)!.x).toBe(10);
+		expect(registry.getComponent(shot, Position3)!.x).toBe(0);
+		expect(registry.getComponent(shot, Lifetime)!.seconds).toBe(0.25);
+
+		await requestPause();
+		await world.tick(STEP);
+		expect(registry.getComponent(shot, Velocity3)!.x).toBe(11);
+		expect(registry.getComponent(shot, Position3)!.x).toBe(11 * STEP);
+		expect(registry.getComponent(shot, Lifetime)!.seconds).toBe(0.25 - STEP);
 	} finally {
 		await world.dispose();
 	}

@@ -1,10 +1,8 @@
-import { EntityCommands, query, read, write } from '@dark-star/ecs';
-import { Entity } from '@dark-star/ecs';
+import { Entity, EntityCommands, Time, query, read, write } from '@dark-star/ecs';
+import { integrateVelocity3 } from '@dark-star/kinematics3';
 
 import { MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
-import { Time } from '../core/time.component';
-import { applyMovement } from '../movement/apply-movement.system';
 
 import { Lifetime } from './lifetime.component';
 import { Projectile } from './projectile.tag';
@@ -31,4 +29,4 @@ export const projectileMove = query()
             }
         }
     })
-    .after(applyMovement);
+	.after(integrateVelocity3);

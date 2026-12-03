@@ -1,17 +1,15 @@
-import { EntityCommands, NIL_ID, archetype, query, read, write } from '@dark-star/ecs';
+import { EntityCommands, NIL_ID, Time, archetype, query, read, write } from '@dark-star/ecs';
+import { Velocity3 } from '@dark-star/kinematics3';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 
 import { MUZZLE_LENGTH } from '../building/tower';
 import { MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
-import { Time } from '../core/time.component';
-import { Movement } from '../movement/movement.component';
 import { Lifetime } from '../projectiles/lifetime.component';
 import { Projectile } from '../projectiles/projectile.tag';
 import { Material } from '../renderer/material.component';
 import { Mesh, MeshAsset } from '../renderer/mesh.component';
 import { rotationFromAngles } from '../transforms/rotation';
-import { Velocity } from '../transforms/velocity.component';
 
 import { aimTurrets, PROJECTILE_SPEED } from './aim.system';
 import { Damage } from './damage.component';
@@ -20,7 +18,7 @@ import { FireRate } from './fire-rate.component';
 import { Target } from './target.component';
 import { Turret } from './turret.component';
 
-const ProjectileShape = archetype(Projectile, Position3, Velocity, Movement, Damage, Lifetime, Mesh, Material);
+const ProjectileShape = archetype(Projectile, Position3, Velocity3, Damage, Lifetime, Mesh, Material);
 const angleDifference = (desired: number, current: number): number =>
 	Math.atan2(Math.sin(desired - current), Math.cos(desired - current));
 
@@ -53,9 +51,10 @@ export const fire = query().with(Turret, Position3, Rotation3, Target, FireRate,
 		if (!simulating(match)) {
 			return;
 		}
+		const { deltaSeconds } = time;
 		for (const [count, positions, targets, rates, cooldown, damages, aim] of towers) {
 			for (let row = 0; row < count; row++) {
-				const left = Math.max(0, cooldown.remaining[row] - time.deltaSeconds);
+				const left = Math.max(0, cooldown.remaining[row] - deltaSeconds);
 				cooldown.remaining[row] = left;
 				const yaw = aim.currentYaw[row];
 				const pitch = aim.currentPitch[row];
@@ -67,10 +66,10 @@ export const fire = query().with(Turret, Position3, Rotation3, Target, FireRate,
 				const dx = Math.cos(yaw) * horizontal;
 				const dy = Math.sin(yaw) * horizontal;
 				const dz = Math.sin(pitch);
-				commands.spawn(ProjectileShape, (position, velocity, movement, damage, lifetime, mesh, material) => {
-					position.x = movement.x = positions.x[row] + dx * MUZZLE_LENGTH;
-					position.y = movement.y = positions.y[row] + dy * MUZZLE_LENGTH;
-					position.z = movement.z = positions.z[row] + dz * MUZZLE_LENGTH;
+				commands.spawn(ProjectileShape, (position, velocity, damage, lifetime, mesh, material) => {
+					position.x = positions.x[row] + dx * MUZZLE_LENGTH;
+					position.y = positions.y[row] + dy * MUZZLE_LENGTH;
+					position.z = positions.z[row] + dz * MUZZLE_LENGTH;
 					velocity.x = dx * PROJECTILE_SPEED;
 					velocity.y = dy * PROJECTILE_SPEED;
 					velocity.z = dz * PROJECTILE_SPEED;

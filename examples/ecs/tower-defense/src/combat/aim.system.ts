@@ -1,4 +1,5 @@
 import { Entity, NIL_ID, entityLookup, query, read, write } from '@dark-star/ecs';
+import { Velocity3 } from '@dark-star/kinematics3';
 import { Position3 } from '@dark-star/transforms3';
 
 import { ChildOf } from '../building/child-of.relationship';
@@ -6,7 +7,6 @@ import { MUZZLE_LENGTH, TURRET_HEIGHT } from '../building/tower';
 import { TowerBase } from '../building/tower-base.tag';
 import { MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
-import { Velocity } from '../transforms/velocity.component';
 
 import { Range } from './range.component';
 import { Target } from './target.component';
@@ -16,7 +16,7 @@ import { rebuildEnemyGrid } from './rebuild-enemy-grid.system';
 
 export const PROJECTILE_SPEED = 92;
 const children = query().with(Turret, Position3, ChildOf('$base')).select(write(Position3));
-const targetLookup = entityLookup(read(Position3), read(Velocity));
+const targetLookup = entityLookup(read(Position3), read(Velocity3));
 
 export const positionTurrets = query().with(TowerBase, Position3).select(Entity, read(Position3))
 	.system([children, read(MatchState)], (bases, turrets, match) => {
@@ -65,7 +65,7 @@ export const aimTurrets = query().with(Turret, Position3, Range, Target)
 				let dx = target.x - x;
 				let dy = target.y - y;
 				let dz = target.z - z;
-				const velocity = lookup.get(id, Velocity);
+				const velocity = lookup.get(id, Velocity3);
 				const vx = velocity?.x ?? 0;
 				const vy = velocity?.y ?? 0;
 				const vz = velocity?.z ?? 0;

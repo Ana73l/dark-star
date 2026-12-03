@@ -113,7 +113,7 @@ const limitSpeed = query()
 	});
 ```
 
-Set the starting value through the [world builder](world.md#configure-the-builder). A system that changes the speed limit declares `write(SpeedLimit)` so the scheduler keeps it separate from readers. Use a [resource](resources.md) for instances with methods or dynamically sized data.
+Set the starting value through the [world builder](world.md#configure-the-builder). Every world also provides [built-in singletons](world.md#built-in-singletons). A system that changes the speed limit declares `write(SpeedLimit)` so the scheduler keeps it separate from readers. Use a [resource](resources.md) for instances with methods or dynamically sized data.
 
 ## Read and write component data
 

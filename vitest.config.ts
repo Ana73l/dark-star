@@ -16,6 +16,9 @@ export default defineConfig({
 			'@dark-star/threads': resolve(__dirname, 'packages/threads/src/index.ts'),
 			'@dark-star/web-worker': resolve(__dirname, 'packages/web-worker/src/index.ts'),
 			'@dark-star/ecs': resolve(__dirname, 'packages/ecs/src/index.ts'),
+			'@dark-star/kinematics2': resolve(__dirname, 'packages/plugins/kinematics2/src/index.ts'),
+			'@dark-star/kinematics3': resolve(__dirname, 'packages/plugins/kinematics3/src/index.ts'),
+			'@dark-star/transforms2': resolve(__dirname, 'packages/plugins/transforms2/src/index.ts'),
 			'@dark-star/transforms3': resolve(__dirname, 'packages/plugins/transforms3/src/index.ts')
 		}
 	},

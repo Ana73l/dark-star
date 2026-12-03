@@ -18,6 +18,22 @@ Before a match begins, the builder needs the component definitions, gameplay sys
 | `registerThread(Thread)` | Make a dedicated worker available to main-thread systems. |
 | `addPlugin(callback)` | Call a function that configures feature registrations on the same builder. |
 
+## Built-in singletons
+
+Every world registers these singletons automatically during `.build()`.
+
+- ### Time
+
+  The world’s simulation clock. Pass `read(Time)` to movement systems, timers, or any system that needs to know how far the simulation advanced. Main-thread and worker systems receive the same clock values for a tick.
+
+  | Name | Type | Description |
+  | --- | --- | --- |
+  | `deltaSeconds` | `f64` | Time step in seconds passed to `world.tick()`. Defaults to `0` when the argument is omitted. |
+  | `elapsedSeconds` | `f64` | Sum of all time steps since the world was built, including the current tick, in seconds. |
+  | `tick` | `f64` | Number of ticks the world has started. The first tick has a value of `1`, even if its delta is zero. |
+
+  All fields start at `0`. Simulation time advances only by the delta supplied to each tick, so time spent waiting between ticks does not advance the clock.
+
 ## Seed a world and run one-off work
 
 A map can start with one entity and accept placement requests once the simulation is running. The plugin registers positions and spawns the first entity during startup. Application code places a second entity through `world.execute()` and reads positions and the clock through declared parameters.
@@ -129,7 +145,7 @@ await world.execute([read(Clock), positions], (clock, rows) => {
 
 The frame loop advances the simulation, while input handlers may need to request a single change between ticks. The world serializes both kinds of work so a callback can resolve its parameters and finish before another operation uses the same state.
 
-- **Advance.** Await `world.tick(deltaTime)` to run the next step, with elapsed time in seconds. If a tick is already running, another call waits for that tick and uses the elapsed time passed by the first call.
+- **Advance.** Await `world.tick(deltaSeconds)` to run the next step. The world updates its built-in [`Time` singleton](#time) before running systems. Calls made while a tick is in flight share that tick and its delta.
 - **Execute.** Use `world.execute(dependencies, callback)` for one-off work, such as placing a tower after a click. The callback runs on main when the world is idle. Its promise finishes after the ECS applies queued changes and shares them with workers. If the callback throws, the promise rejects. Changes it already made still take effect.
 
 Await `world.execute()` from application code outside a running system or another world callback, because the queued operation waits for current work to finish. A failed tick rejects its promise and prevents future ticks and command commits on the failed world.

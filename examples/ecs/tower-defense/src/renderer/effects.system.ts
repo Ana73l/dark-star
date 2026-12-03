@@ -1,8 +1,7 @@
-import { Entity, EntityCommands, archetype, query, read, system, write } from '@dark-star/ecs';
+import { Entity, EntityCommands, Time, archetype, query, read, system, write } from '@dark-star/ecs';
 import { Position3 } from '@dark-star/transforms3';
 
 import { applyDamage } from '../combat/apply-damage.system';
-import { Time } from '../core/time.component';
 import { ProjectileHit } from '../projectiles/projectile-hit.event';
 
 import { Impact } from './impact.component';
@@ -30,9 +29,10 @@ export const showImpacts = system([write(ProjectileHit), EntityCommands], (hits,
 
 export const expireImpacts = query().with(Impact).select(Entity, write(Impact))
 	.system([read(Time), EntityCommands], (effects, time, commands) => {
+		const { deltaSeconds } = time;
 		for (const [count, ids, impacts] of effects) {
 			for (let row = 0; row < count; row++) {
-				impacts.seconds[row] -= time.deltaSeconds;
+				impacts.seconds[row] -= deltaSeconds;
 				if (impacts.seconds[row] <= 0) {
 					commands.destroy(ids[row]);
 				}

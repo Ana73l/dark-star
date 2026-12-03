@@ -44,13 +44,18 @@ const resolutionCache = ts.createModuleResolutionCache(
 
 const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 const embedsMisc = Boolean(manifest.devDependencies?.['@dark-star/misc']);
+const declarationImports = manifest.declarationImports ?? {};
 
-const qualifyImports = ({ embed, esm }) => (context) => (sourceFile) => {
+const qualifyImports = ({ embed, esm, declarations }) => (context) => (sourceFile) => {
 	const directory = path.dirname(sourceFile.fileName);
 
 	const qualify = (specifier) => {
 		if (!ts.isStringLiteral(specifier)) {
 			return specifier;
+		}
+
+		if (declarations && Object.hasOwn(declarationImports, specifier.text)) {
+			return ts.setTextRange(context.factory.createStringLiteral(declarationImports[specifier.text], true), specifier);
 		}
 
 		let destination;
@@ -131,7 +136,7 @@ const qualifyImports = ({ embed, esm }) => (context) => (sourceFile) => {
 const result = program.emit(undefined, undefined, undefined, undefined, {
 	before: [qualifyImports({ embed: true })],
 	after: format === 'esm' ? [qualifyImports({ esm: true })] : [],
-	afterDeclarations: [qualifyImports({ embed: true, esm: format === 'esm' })]
+	afterDeclarations: [qualifyImports({ embed: true, esm: format === 'esm', declarations: true })]
 });
 if (result.emitSkipped || result.diagnostics.length > 0) {
 	report(result.diagnostics);

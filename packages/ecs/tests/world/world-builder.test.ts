@@ -6,6 +6,7 @@ import { component } from '@dark-star/entities';
 import { system } from '../../src/system/system';
 import { event } from '../../src/event/event';
 import { ResourceDescriptor, resource } from '../../src/resource';
+import { Time } from '../../src/world';
 import { createWorkerWorld, createWorld, WorkerWorldBuilder, WorldBuilder } from '../../src/world/world-builder';
 
 let created = 0;
@@ -64,7 +65,8 @@ describe('World builders', () => {
 		builder.onStartup([], startup);
 
 		const world = await builder.build();
-		expect(world.componentOrder.length).toBe(3);
+		expect(world.componentOrder).toHaveLength(4);
+		expect(world.componentOrder).toContain(Time);
 		expect(world.systemOrder.length).toBe(1);
 		expect(world.eventOrder.length).toBe(1);
 		expect(() => world.assertOrderCounts(1, 1, 1)).not.toThrow();

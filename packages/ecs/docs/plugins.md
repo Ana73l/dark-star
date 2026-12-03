@@ -124,3 +124,5 @@ Use `before()` and `after()` when a system in one plugin depends on a system in 
 | --- | --- |
 | [`@dark-star/transforms2`](https://ana73l.github.io/dark-star/plugins/transforms2/) | Provides position, rotation, and scale components for 2D worlds. |
 | [`@dark-star/transforms3`](https://ana73l.github.io/dark-star/plugins/transforms3/) | Provides position, rotation, and scale components for 3D worlds. |
+| [`@dark-star/kinematics2`](https://ana73l.github.io/dark-star/plugins/kinematics2/) | Provides 2D velocity and acceleration components and systems that move entities each tick. |
+| [`@dark-star/kinematics3`](https://ana73l.github.io/dark-star/plugins/kinematics3/) | Provides 3D velocity and acceleration components and systems that move entities each tick. |

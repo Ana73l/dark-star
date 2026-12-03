@@ -17,7 +17,7 @@ const recordProduction = system([read(ProductionRules), write(FactoryTotals)], (
 });
 ```
 
-Pass the singleton to `read()` or `write()` directly. A query system can also use `[read(ProductionRules)]` to give every batch the same rules. See [Configure the builder](../../world.md#configure-the-builder) for registration with initial values.
+Pass the singleton to `read()` or `write()` directly. A query system can also use `[read(ProductionRules)]` to give every batch the same rules. See [Configure the builder](../../world.md#configure-the-builder) for registration with initial values and [Built-in singletons](../../world.md#built-in-singletons) for what the world provides automatically.
 
 ## Share a singleton across jobs
 

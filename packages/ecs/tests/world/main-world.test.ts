@@ -3,13 +3,14 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { f32 } from '@dark-star/schema';
 import { component, singleton } from '@dark-star/entities';
 
+import { Time } from '../../src';
 import { event } from '../../src/event/event';
 import { EntityCommands } from '../../src/commands';
 import { system } from '../../src/system/system';
 import { Executor } from '../../src/system';
 import type { System } from '../../src/system';
 import { thread } from '../../src/threads/thread';
-import { createWorld } from '../../src/world/world-builder';
+import { createWorkerWorld, createWorld } from '../../src/world/world-builder';
 import { MainWorld } from '../../src/world/main-world';
 import { World } from '../../src/world/world';
 import { resource } from '../../src/resource';
@@ -18,7 +19,6 @@ import { read, write } from '../../src/access';
 import { query } from '../../src/query/query-builder';
 import { buildExecutionStages } from '../../src/system/system-schedule';
 import type { WorkerInitPayload, WorkerSyncPayload } from '../../src/worker/protocol/payloads';
-import { WorkerWorld } from '../../src/worker/worker-world';
 
 let lastPool: any = null;
 
@@ -70,11 +70,11 @@ describe('MainWorld', () => {
 		const Position = component({ x: f32 });
 		const Hit = event({ amount: f32 });
 
-		const world = await MainWorld.create({
-			components: [Position],
-			resources: [Resource],
-			events: [Hit]
-		});
+		const world = await createWorld()
+			.registerComponent(Position)
+			.registerResource(Resource)
+			.registerEvent(Hit)
+			.build();
 
 		expect(world.registry.getComponentId(Position)).not.toBe(0n);
 		const entity = world.registry.createEntity([Position]);
@@ -90,7 +90,7 @@ describe('MainWorld', () => {
 	});
 
 	it('requires bootstrap path for multithreaded worlds', async () => {
-		await expect(MainWorld.create({ threadCount: 2 })).rejects.toThrowError();
+		await expect(MainWorld.create({ threadCount: 2 })).rejects.toThrow('Worker bootstrap path is required');
 	});
 
 	it('initializes resource and singleton dependencies before injecting the cached resource', async () => {
@@ -214,14 +214,14 @@ describe('MainWorld', () => {
 		expect(buildExecutionStages([reader, otherReader, writer])).toEqual([[0, 1], [2]]);
 
 		const descriptors = [Resource, InitialCount, SharedCounter];
-		const world = await MainWorld.create({
-			threadCount: 2,
-			bootstrapPath: 'worker-bootstrap.js',
-			components: [Offset],
-			singletons: new Map([[Offset, { value: 2 }]]),
-			resources: descriptors
-		});
-		const worker = new WorkerWorld([Offset], [reader], [], descriptors);
+		const mainBuilder = createWorld().useThreads(2, 'worker-bootstrap.js').registerComponent(Offset, { value: 2 });
+		const workerBuilder = createWorkerWorld().registerComponent(Offset).registerSystem(reader);
+		for (const descriptor of descriptors) {
+			mainBuilder.registerResource(descriptor);
+			workerBuilder.registerResource(descriptor);
+		}
+		const world = await mainBuilder.build();
+		const worker = await workerBuilder.build();
 		const mainBinding = world.resources.get(SharedCounter);
 		let workerBinding: Counter | undefined;
 		try {
@@ -327,7 +327,7 @@ describe('MainWorld', () => {
 	});
 
 	it('ignores bootstrap path when threadCount is 1', async () => {
-		const world = await MainWorld.create({ threadCount: 1, bootstrapPath: 'ignored' });
+		const world = await createWorld().useThreads(1, 'ignored').build();
 		expect(world.threads.ecs).toBeNull();
 		await world.dispose();
 	});
@@ -369,7 +369,7 @@ describe('MainWorld', () => {
 	});
 
 	it('disposes idempotently', async () => {
-		const world = await MainWorld.create();
+		const world = await createWorld().build();
 		expect(world.isDisposed).toBe(false);
 		await world.dispose();
 		expect(world.isDisposed).toBe(true);
@@ -565,8 +565,9 @@ describe('MainWorld', () => {
 		expect(world.isDisposed).toBe(true);
 	});
 
-	it('coalesces tick requests before and during a custom executor run', async () => {
-		const deltas: number[] = [];
+	it('updates the clock before the executor and advances once for coalesced ticks', async () => {
+		const readings: number[][] = [];
+		const clock = read(Time);
 		let duringRun: Promise<void> | undefined;
 
 		class CustomExecutor extends Executor {
@@ -575,22 +576,27 @@ describe('MainWorld', () => {
 			}
 
 			public override async run(deltaTime = 0): Promise<void> {
-				deltas.push(deltaTime);
+				const time = clock.resolve(world);
+				readings.push([time.deltaSeconds, time.elapsedSeconds, time.tick]);
+				expect(time.deltaSeconds).toBe(deltaTime);
 				duringRun = world.tick(3);
 			}
 		}
 
 		await using world = await createWorld().useExecutor(CustomExecutor).build();
-		const first = world.tick(1);
+		const time = clock.resolve(world);
+		expect([time.deltaSeconds, time.elapsedSeconds, time.tick]).toEqual([0, 0, 0]);
+		const first = world.tick(0.1);
 		expect(world.tick(2)).toBe(first);
 		await first;
 		expect(duringRun).toBe(first);
-		expect(deltas).toEqual([1]);
+		expect(readings).toEqual([[0.1, 0.1, 1]]);
 
-		const next = world.tick(4);
+		const next = world.tick(0.2);
 		expect(next).not.toBe(first);
 		await next;
-		expect(deltas).toEqual([1, 4]);
+		await world.tick();
+		expect(readings).toEqual([[0.1, 0.1, 1], [0.2, 0.1 + 0.2, 2], [0, 0.1 + 0.2, 3]]);
 	});
 
 	it.each([1, 2])('waits for the active tick during shutdown with %i requested threads', async (threadCount) => {
@@ -600,7 +606,7 @@ describe('MainWorld', () => {
 			await paused;
 			commands.spawn();
 		});
-		const world = await MainWorld.create({ threadCount, bootstrapPath: 'worker-bootstrap.js', systems: [sys] });
+		const world = await createWorld().useThreads(threadCount, 'worker-bootstrap.js').registerSystem(sys).build();
 		const tick = world.tick();
 		const shutdown = world.dispose();
 
@@ -626,7 +632,7 @@ describe('MainWorld', () => {
 	});
 
 	it('waits for an explicit commit before disposing worker worlds', async () => {
-		const world = await MainWorld.create({ threadCount: 2, bootstrapPath: 'worker-bootstrap.js' });
+		const world = await createWorld().useThreads(2, 'worker-bootstrap.js').build();
 		const { sync } = world;
 		let finishDrain!: (buffers: unknown[]) => void;
 		const drain = new Promise<unknown[]>((resolve) => { finishDrain = resolve; });
@@ -656,7 +662,7 @@ describe('MainWorld', () => {
 			commands.spawn();
 			throw new Error('system failed');
 		});
-		await using world = await MainWorld.create({ threadCount, bootstrapPath: 'worker-bootstrap.js', systems: [sys] });
+		await using world = await createWorld().useThreads(threadCount, 'worker-bootstrap.js').registerSystem(sys).build();
 		const tick = world.tick();
 		const failed = expect(tick).rejects.toThrow('system failed');
 		try {
@@ -674,7 +680,7 @@ describe('MainWorld', () => {
 		const sys = system([], () => {
 			throw new Error('system failed');
 		});
-		const world = await MainWorld.create({ systems: [sys] });
+		const world = await createWorld().registerSystem(sys).build();
 		const tick = expect(world.tick()).rejects.toThrow('system failed');
 
 		await world.dispose();
@@ -683,7 +689,7 @@ describe('MainWorld', () => {
 	});
 
 	it('guards accessors after dispose', async () => {
-		const world = await MainWorld.create();
+		const world = await createWorld().build();
 		await world.dispose();
 		expect(() => world.registry).toThrow();
 		expect(() => world.events).toThrow();
@@ -698,7 +704,7 @@ describe('MainWorld', () => {
 			runs++;
 		});
 
-		const world = await MainWorld.create({ systems: [sys] });
+		const world = await createWorld().registerSystem(sys).build();
 		world.systems.disable(sys);
 		await world.tick(0);
 		expect(runs).toBe(0);
@@ -710,7 +716,7 @@ describe('MainWorld', () => {
 
 	it('registers dedicated threads into the world', async () => {
 		const workerThread = thread('worker.js');
-		const world = await MainWorld.create({ threads: [workerThread] });
+		const world = await createWorld().registerThread(workerThread).build();
 		expect(world.threads.dedicatedCount).toBe(1);
 		expect(world.threads.dedicated.get(workerThread)).toBeTruthy();
 		await world.dispose();
@@ -720,24 +726,27 @@ describe('MainWorld', () => {
 		lastPool = null;
 		const Position = component({ x: f32 });
 		const Hit = event({ amount: f32 });
-		const sys = system([], () => undefined);
-
-		const world = await MainWorld.create({
-			threadCount: 2,
-			bootstrapPath: 'worker-bootstrap.js',
-			components: [Position],
-			events: [Hit],
-			systems: [sys]
+		const ticks: number[][] = [];
+		const sys = system([read(Time)], (time) => {
+			ticks.push([time.deltaSeconds, time.elapsedSeconds, time.tick]);
 		});
+
+		await using world = await createWorld()
+			.useThreads(2, 'worker-bootstrap.js')
+			.registerComponent(Position)
+			.registerEvent(Hit)
+			.registerSystem(sys)
+			.build();
 
 		expect(lastPool).toBeTruthy();
 		const initCall = lastPool.all.mock.calls.find((call: any[]) => call[0] === 'init');
 		expect(initCall).toBeTruthy();
-		const payload = initCall[1](0)[0];
+		const payload: WorkerInitPayload = initCall[1](0)[0];
 		expect(payload.eventProducer).toBe(1);
 		expect(initCall[1](1)[0].eventProducer).toBe(2);
 		expect(payload.bootstrapPath).toBe('worker-bootstrap.js');
-		expect(payload.componentIds.length).toBe(3);
+		expect(payload.componentIds).toHaveLength(4);
+		expect(payload.componentIds).toContain(world.registry.getComponentId(Time));
 		expect(payload.systemCount).toBe(1);
 		expect(payload.eventCount).toBe(1);
 		const entity = world.registry.createEntity([Position]);
@@ -747,6 +756,25 @@ describe('MainWorld', () => {
 		const [[, arrays]] = hits;
 		expect(arrays.amount.buffer).toBeInstanceOf(SharedArrayBuffer);
 
-		await world.dispose();
+		using worker = await createWorkerWorld()
+			.registerComponent(Position)
+			.registerEvent(Hit)
+			.registerSystem(sys)
+			.build();
+		worker.syncComponentIds(payload.componentIds);
+		for (const table of payload.sync.createdTables ?? []) {
+			worker.tables.createTable(table);
+		}
+		for (const page of payload.sync.createdTablePages ?? []) {
+			worker.tables.createPage(page);
+		}
+		for (const buffer of payload.sync.createdEntityIndexPages ?? []) {
+			worker.registry.createEntityIndexPage(buffer);
+		}
+		await worker.executor.runSystem(0);
+		await world.tick(0.125);
+		await worker.executor.runSystem(0);
+		expect(ticks.at(0)).toEqual([0, 0, 0]);
+		expect(ticks.at(-1)).toEqual([0.125, 0.125, 1]);
 	});
 });

@@ -1,7 +1,6 @@
-import { query, read, write } from '@dark-star/ecs';
+import { Time, query, read, write } from '@dark-star/ecs';
 
 import { MatchPhase, MatchState } from '../core/match-state.component';
-import { Time } from '../core/time.component';
 import { BATTLEFIELD_HEIGHT, SECTOR_NAMES } from '../enemy-ai/path-data';
 
 import { CameraAction, CameraInput } from './camera-input.event';

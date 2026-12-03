@@ -1,12 +1,12 @@
 import { createWorld } from '@dark-star/ecs';
 import { Transforms3 } from '@dark-star/transforms3';
+import { Kinematics3 } from '@dark-star/kinematics3';
 
 import { CorePlugin } from './core/core.plugin';
 import { CombatPlugin } from './combat/combat.plugin';
 import { EconomyPlugin } from './economy/economy.plugin';
 import { EnemyAiPlugin } from './enemy-ai/enemy-ai.plugin';
 import { BuildingPlugin } from './building/building.plugin';
-import { MovementPlugin } from './movement/movement.plugin';
 import { ProjectilesPlugin } from './projectiles/projectiles.plugin';
 import { RendererPlugin } from './renderer/renderer.plugin';
 
@@ -18,7 +18,7 @@ export default () =>
         .useThreads(4, import.meta.url)
         .addPlugin(CorePlugin)
         .addPlugin(Transforms3)
-        .addPlugin(MovementPlugin)
+        .addPlugin(Kinematics3)
         .addPlugin(CombatPlugin)
         .addPlugin(ProjectilesPlugin)
         .addPlugin(EnemyAiPlugin)

@@ -74,6 +74,9 @@ importers:
       '@dark-star/ecs':
         specifier: workspace:*
         version: link:../../../packages/ecs
+      '@dark-star/kinematics3':
+        specifier: workspace:*
+        version: link:../../../packages/plugins/kinematics3
       '@dark-star/transforms3':
         specifier: workspace:*
         version: link:../../../packages/plugins/transforms3
@@ -136,6 +139,24 @@ importers:
         version: link:../misc
 
   packages/misc: {}
+
+  packages/plugins/kinematics2:
+    devDependencies:
+      '@dark-star/ecs':
+        specifier: workspace:*
+        version: link:../../ecs
+      '@dark-star/transforms2':
+        specifier: workspace:*
+        version: link:../transforms2
+
+  packages/plugins/kinematics3:
+    devDependencies:
+      '@dark-star/ecs':
+        specifier: workspace:*
+        version: link:../../ecs
+      '@dark-star/transforms3':
+        specifier: workspace:*
+        version: link:../transforms3
 
   packages/plugins/transforms2:
     devDependencies:
