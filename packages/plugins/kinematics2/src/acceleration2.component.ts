@@ -11,5 +11,8 @@ import { component, f32 } from '@dark-star/ecs';
  * `applyAcceleration2` leaves these fields intact after updating velocity.
  * Set a field to zero when acceleration along that axis should stop.
  */
-export const Acceleration2 = component({ x: f32, y: f32 })
-	.meta({ name: '@dark-star/kinematics2/Acceleration2' });
+export const Acceleration2 = component({ x: f32, y: f32 }).meta({
+    displayName: 'Acceleration2',
+    name: '@dark-star/kinematics2/Acceleration2',
+    description: 'Stores a 2D acceleration vector in world units per second squared.'
+});

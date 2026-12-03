@@ -9,5 +9,8 @@ import { component, f32 } from '@dark-star/ecs';
  * to resize uniformly. A zero factor collapses that dimension, while a
  * negative factor reverses coordinates along the axis.
  */
-export const Scale2 = component({ x: f32, y: f32 })
-	.meta({ name: '@dark-star/transforms2/Scale2' });
+export const Scale2 = component({ x: f32, y: f32 }).meta({
+    displayName: 'Scale2',
+    name: '@dark-star/transforms2/Scale2',
+    description: 'Stores independent scale factors along the two axes.'
+});

@@ -13,4 +13,8 @@ export const Time = singleton({
     deltaSeconds: f64,
     elapsedSeconds: f64,
     tick: f64
-}).meta({ name: '@dark-star/ecs/Time' });
+}).meta({
+    displayName: 'Time',
+    name: '@dark-star/ecs/Time',
+    description: 'Tracks the current tick delta, total elapsed simulation time, and tick count.'
+});

@@ -52,8 +52,9 @@ export const EntitySchema = Object.freeze({
  */
 export const Entity: Component<typeof EntitySchema, typeof ComponentStorageType.Entity> = (() => {
 	let name: string | undefined = '@dark-star/entities/Entity';
-	let displayName: string | undefined;
-	let description: string | undefined;
+	let displayName: string | undefined = 'Entity';
+	let description: string | undefined =
+		'Stores entity IDs and exposes their index, generation, and relationship pair fields.';
 
 	const descriptor: typeof Entity = {
 		/**

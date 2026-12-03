@@ -8,8 +8,11 @@ import { tag } from './component-factory';
 /**
  * Tag component used to group singleton entities.
  */
-export const EcsSingleton = tag()
-	.meta({ name: '@dark-star/entities/EcsSingleton' });
+export const EcsSingleton = tag().meta({
+	displayName: 'EcsSingleton',
+	name: '@dark-star/entities/EcsSingleton',
+	description: 'Marks entities that hold singleton component data.'
+});
 
 /**
  * Component descriptor for singleton components.

@@ -34,5 +34,9 @@ export const applyAcceleration3 = query()
             }
         }
     })
-    .meta({ name: '@dark-star/kinematics3/applyAcceleration3' })
+    .meta({
+        displayName: 'Apply 3D Acceleration',
+        name: '@dark-star/kinematics3/applyAcceleration3',
+        description: 'Updates 3D velocity from acceleration and the current tick delta.'
+    })
     .parallel();

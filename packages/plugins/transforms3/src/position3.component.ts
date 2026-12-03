@@ -9,5 +9,8 @@ import { component, f32 } from '@dark-star/ecs';
  * each axis points. A movement system and a renderer must interpret the
  * coordinates in the same frame to agree on the entity's location.
  */
-export const Position3 = component({ x: f32, y: f32, z: f32 })
-	.meta({ name: '@dark-star/transforms3/Position3' });
+export const Position3 = component({ x: f32, y: f32, z: f32 }).meta({
+    displayName: 'Position3',
+    name: '@dark-star/transforms3/Position3',
+    description: 'Stores the x, y, and z coordinates of a 3D position vector.'
+});

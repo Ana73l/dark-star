@@ -33,5 +33,9 @@ export const applyAcceleration2 = query()
             }
         }
     })
-    .meta({ name: '@dark-star/kinematics2/applyAcceleration2' })
+    .meta({
+        displayName: 'Apply 2D Acceleration',
+        name: '@dark-star/kinematics2/applyAcceleration2',
+        description: 'Updates 2D velocity from acceleration and the current tick delta.'
+    })
     .parallel();

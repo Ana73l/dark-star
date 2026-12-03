@@ -36,6 +36,10 @@ export const integrateVelocity2 = query()
             }
         }
     })
-    .meta({ name: '@dark-star/kinematics2/integrateVelocity2' })
+    .meta({
+        displayName: 'Integrate 2D Velocity',
+        name: '@dark-star/kinematics2/integrateVelocity2',
+        description: 'Updates 2D position from velocity and the current tick delta.'
+    })
     .parallel()
     .after(applyAcceleration2);

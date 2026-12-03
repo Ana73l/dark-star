@@ -37,6 +37,10 @@ export const integrateVelocity3 = query()
             }
         }
     })
-    .meta({ name: '@dark-star/kinematics3/integrateVelocity3' })
+    .meta({
+        displayName: 'Integrate 3D Velocity',
+        name: '@dark-star/kinematics3/integrateVelocity3',
+        description: 'Updates 3D position from velocity and the current tick delta.'
+    })
     .parallel()
     .after(applyAcceleration3);
