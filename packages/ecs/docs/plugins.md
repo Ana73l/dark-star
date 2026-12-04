@@ -8,6 +8,8 @@ For example, a movement plugin can register `Position`, `Velocity`, and the syst
 
 Movement needs `Position` and `Velocity` wherever the feature is enabled. When the application calls `.addPlugin()`, the builder passes itself to the setup callback immediately. Each descriptor runs once per builder.
 
+Plugin setup runs synchronously. Register asynchronous initialization with `builder.onStartup()` so the main world can await it during the build.
+
 The same code works in JavaScript and TypeScript.
 
 ```js

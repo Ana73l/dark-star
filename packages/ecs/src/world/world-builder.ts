@@ -1,4 +1,4 @@
-import { assert, IS_WORKER } from '@dark-star/misc';
+import { assert, isPromiseLike, IS_WORKER } from '@dark-star/misc';
 import type { Component, ComponentWriteData, SingletonComponent } from '@dark-star/entities';
 
 import type { EventDescriptor } from '../event';
@@ -154,6 +154,7 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
      * Runs a plugin's setup immediately, once per builder.
      *
      * @remarks Setup can install other plugins through this same builder.
+     *   Register asynchronous initialization with {@link onStartup}.
      *   If setup throws, start with a new builder.
      * @param plugin - Descriptor created with `plugin()`.
      * @returns This builder after the plugin runs.
@@ -170,7 +171,12 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
         this.#plugins.add(plugin);
         try {
             const setup = plugin.setup;
-            setup(this);
+            const result = setup(this);
+            if (isPromiseLike(result)) {
+                // Consume a possible rejection after reporting the invalid setup.
+                void Promise.resolve(result).catch(() => undefined);
+                assert(false, 'Plugin setup must be synchronous. Use onStartup() for asynchronous initialization.');
+            }
         } catch (error) {
             this.#pluginSetupFailed = true;
             throw error;

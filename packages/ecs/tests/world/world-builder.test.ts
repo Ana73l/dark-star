@@ -66,6 +66,20 @@ describe('World builders', () => {
 		await expect(builder.build()).rejects.toThrow('Cannot build a world after plugin setup failed');
 	});
 
+	it('rejects asynchronous plugin setup and prevents building with partial registrations', async () => {
+		const Position = component({ x: f32 });
+		// @ts-expect-error Plugin setup must finish synchronously.
+		const Async = plugin(async (builder) => {
+			builder.registerComponent(Position);
+			await Promise.resolve();
+			throw new Error('asynchronous setup failed');
+		});
+		const builder = createWorld();
+
+		expect(() => builder.addPlugin(Async)).toThrow('Use onStartup() for asynchronous initialization');
+		await expect(builder.build()).rejects.toThrow('Cannot build a world after plugin setup failed');
+	});
+
 	it('dedupes resources and systems in the main builder', async () => {
 		expect(CounterResource).toBeInstanceOf(ResourceDescriptor);
 		expect(CounterResource.resolve).toBe(ResourceDescriptor.prototype.resolve);
