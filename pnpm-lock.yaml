@@ -140,6 +140,12 @@ importers:
 
   packages/misc: {}
 
+  packages/plugins/input:
+    devDependencies:
+      '@dark-star/ecs':
+        specifier: workspace:*
+        version: link:../../ecs
+
   packages/plugins/kinematics2:
     devDependencies:
       '@dark-star/ecs':

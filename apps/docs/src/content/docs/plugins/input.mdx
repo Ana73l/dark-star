@@ -1,0 +1,91 @@
+---
+title: '@dark-star/input'
+description: Read browser keyboard and mouse input from a shared ECS tick snapshot.
+---
+
+import InstallTabs from '../../../components/InstallTabs.astro';
+
+`@dark-star/input` provides keyboard and mouse resources for browser games and simulations. A movement system can read held keys while an interaction system reads clicks and pointer coordinates from the same tick snapshot.
+
+## Install
+
+Add the plugin to a project that already uses `@dark-star/ecs`.
+
+<InstallTabs packages="@dark-star/input" />
+
+## Usage
+
+Pass `BrowserInput` from `@dark-star/input/browser` to `addPlugin()` before registering systems that read input. The plugin registers the `Keyboard` and `Mouse` resources and their publication systems. Use `BrowserKeyboard` or `BrowserMouse` from the same entry point to install one device.
+
+```js
+import { createWorld, read, system } from '@dark-star/ecs';
+import { Keyboard, KeyboardKey, Mouse, MouseButton } from '@dark-star/input';
+import { BrowserInput } from '@dark-star/input/browser';
+
+const showInput = system([read(Keyboard), read(Mouse)], (keyboard, mouse) => {
+	if (keyboard.pressed(KeyboardKey.Space)) {
+		console.log('Space pressed');
+	}
+	if (mouse.pressed(MouseButton.Primary)) {
+		console.log('Pointer position this tick', mouse.x, mouse.y);
+	}
+});
+
+const world = await createWorld()
+	.addPlugin(BrowserInput)
+	.registerSystem(showInput)
+	.build();
+```
+
+Call `world.tick(deltaSeconds)` from your browser frame loop. The plugins attach `window` listeners when the main world is built and remove them when it is disposed.
+
+For a multithreaded world, register the plugins and reader systems in the shared bootstrap. The main thread collects browser events and ECS workers read the published snapshot. [Multithreading guide](/dark-star/guides/ecs/threading/#share-a-bootstrap-across-threads)
+
+## Resources
+
+A quick tap can set both `pressed()` and `released()` in the same tick. The held state reflects whether the key or button was down at publication. Losing window focus releases held keys and buttons.
+
+### `Keyboard`
+
+Declare `read(Keyboard)` to inspect physical keys. Pass a `KeyboardKey` to each method. `KeyboardKey.W` identifies the position browsers report as `KeyW` across keyboard layouts. The set includes international keys and function keys through F24. Browser auto-repeat leaves the held state in place without adding press transitions.
+
+| Method | Return type | Description |
+| --- | --- | --- |
+| `held(key)` | `boolean` | Whether the key was down at publication. |
+| `pressed(key)` | `boolean` | Whether the key went down at least once since the previous publication. |
+| `released(key)` | `boolean` | Whether the key went up at least once since the previous publication. |
+
+### `Mouse`
+
+Declare `read(Mouse)` to inspect mouse buttons, coordinates, movement, and scroll. Pass a `MouseButton`, such as `MouseButton.Primary`, to the button methods. Position carries across ticks. Movement and wheel deltas report input collected since the previous publication and return to zero when there is no new movement or scroll.
+
+| Read | Type | Description |
+| --- | --- | --- |
+| `held(button)` | `boolean` | Whether the button was down at publication. |
+| `pressed(button)` | `boolean` | Whether the button went down at least once since the previous publication. |
+| `released(button)` | `boolean` | Whether the button went up at least once since the previous publication. |
+| `x`, `y` | `number` | Latest pointer coordinates in viewport CSS pixels. |
+| `deltaX`, `deltaY` | `number` | Sum of reported horizontal and vertical mouse movement. |
+| `wheelX`, `wheelY` | `number` | Accumulated horizontal and vertical wheel deltas in pixels. |
+
+Line-mode wheel events use 16 pixels per line. Page-mode events use the viewport width for horizontal scroll and the viewport height for vertical scroll.
+
+## Systems
+
+Both systems run on the main thread during `world.tick(deltaSeconds)`. Their write access orders them before later systems that read the same resource. Events received after publication are picked up on the next tick.
+
+### `publishKeyboard`
+
+Registered by `BrowserKeyboard`. Publishes the pending keyboard state and clears expired press and release transitions. Held keys stay down across ticks until released.
+
+| Data | Access | Fields |
+| --- | --- | --- |
+| [`Keyboard`](#keyboard) | Read and write (`write`) | Held state, press and release transitions |
+
+### `publishMouse`
+
+Registered by `BrowserMouse`. Publishes pending button and pointer state. The system updates each part independently when input arrives or when a previous tick's transitions or deltas need clearing.
+
+| Data | Access | Fields |
+| --- | --- | --- |
+| [`Mouse`](#mouse) | Read and write (`write`) | Button state, pointer position, movement and wheel deltas |

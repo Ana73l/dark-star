@@ -1,0 +1,297 @@
+import { resource } from '@dark-star/ecs';
+import type { ResourceChanges, ResourceDescriptor, ResourceLifecycle } from '@dark-star/ecs';
+
+import { ButtonFlag, publishButtons, recordButton, releaseButtons } from '../button-state';
+import { allocateInputBuffer } from '../input-buffer';
+import { mouseButtonCount } from './mouse-button';
+import type { MouseButton } from './mouse-button';
+
+/**
+ * Indices in the pending and published pointer views.
+ *
+ * @remarks
+ * Position occupies the first two slots. Movement and wheel deltas follow it so
+ * publication can clear all four transient values without clearing position.
+ */
+const Pointer = {
+	X: 0,
+	Y: 1,
+	DeltaX: 2,
+	DeltaY: 3,
+	WheelX: 4,
+	WheelY: 5
+} as const;
+/** Number of floating-point values in the pointer view. */
+const pointerFieldCount = Object.keys(Pointer).length;
+/** Byte offset at which the button flags begin in the published buffer. */
+const pointerBytes = pointerFieldCount * Float64Array.BYTES_PER_ELEMENT;
+/** Pixel equivalent used for one line of a line-mode wheel event. */
+const wheelPixelsPerLine = 16;
+
+/**
+ * Holds the published mouse position, movement, wheel deltas, and button flags.
+ *
+ * @remarks
+ * Browser events update pending state on the main world. Publication updates
+ * the pointer and button views in a single backing buffer shared with ECS workers.
+ */
+class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> {
+	/** Published position, movement, and wheel values at the start of the backing buffer. */
+	#pointer!: Float64Array;
+	/** Published flag bytes immediately following the pointer values. */
+	#buttons!: Uint8Array;
+	/** Latest coordinates and accumulated deltas from main-thread events. */
+	#pendingPointer!: Float64Array;
+	/** Main-thread button states and transitions waiting for publication. */
+	#pendingButtons!: Uint8Array;
+	/** Snapshot buffer waiting to be sent to worker instances during initialization. */
+	#initialBuffer?: ArrayBufferLike;
+	/** Removes mouse, wheel, and focus listeners using their original references. */
+	#detachListeners?: () => void;
+	/** Whether a pointer sample arrived or previously published deltas need clearing. */
+	#needsPointerPublish = false;
+	/** Whether button state changed or previously published edges need clearing. */
+	#needsButtonPublish = false;
+
+	/** Latest published horizontal position in viewport CSS pixels, carried across idle ticks. */
+	public get x(): number {
+		return this.#pointer[Pointer.X];
+	}
+
+	/** Latest published vertical position in viewport CSS pixels, carried across idle ticks. */
+	public get y(): number {
+		return this.#pointer[Pointer.Y];
+	}
+
+	/** Sum of browser `movementX` values since the previous publication, or zero without movement. */
+	public get deltaX(): number {
+		return this.#pointer[Pointer.DeltaX];
+	}
+
+	/** Sum of browser `movementY` values since the previous publication, or zero without movement. */
+	public get deltaY(): number {
+		return this.#pointer[Pointer.DeltaY];
+	}
+
+	/**
+	 * Accumulated horizontal wheel delta in pixels for this tick.
+	 *
+	 * @remarks
+	 * Line-mode events use 16 pixels per line and page-mode events use the viewport
+	 * width per page. Pixel-mode values are accumulated directly.
+	 */
+	public get wheelX(): number {
+		return this.#pointer[Pointer.WheelX];
+	}
+
+	/**
+	 * Accumulated vertical wheel delta in pixels for this tick.
+	 *
+	 * @remarks
+	 * Line-mode events use 16 pixels per line and page-mode events use the viewport
+	 * height per page. Pixel-mode values are accumulated directly.
+	 */
+	public get wheelY(): number {
+		return this.#pointer[Pointer.WheelY];
+	}
+
+	/**
+	 * Reads the button's down state at publication.
+	 *
+	 * @param button - Button identifier from `MouseButton`.
+	 * @returns True while the button remains held, including ticks without new events.
+	 */
+	public held(button: MouseButton): boolean {
+		return (this.#buttons[button] & ButtonFlag.Held) !== 0;
+	}
+
+	/**
+	 * Reports whether the button went down at least once since the previous publication.
+	 *
+	 * @remarks A quick click can set both the press and release flags in the same tick.
+	 *
+	 * @param button - Button identifier from `MouseButton`.
+	 * @returns True when the current snapshot contains a press edge.
+	 */
+	public pressed(button: MouseButton): boolean {
+		return (this.#buttons[button] & ButtonFlag.Pressed) !== 0;
+	}
+
+	/**
+	 * Reports whether the button went up at least once since the previous publication.
+	 *
+	 * @param button - Button identifier from `MouseButton`.
+	 * @returns True when a mouseup event or window focus loss released the button.
+	 */
+	public released(button: MouseButton): boolean {
+		return (this.#buttons[button] & ButtonFlag.Released) !== 0;
+	}
+
+	/**
+	 * Allocates the published buffer and pending state, then attaches window listeners.
+	 *
+	 * @remarks
+	 * In a host without a window, the published views start at zero and the resource
+	 * receives no DOM input.
+	 *
+	 * @internal
+	 */
+	public init(): void {
+		const buffer = allocateInputBuffer(pointerBytes + mouseButtonCount);
+		this.applyChanges(buffer);
+		this.#initialBuffer = buffer;
+		this.#pendingPointer = new Float64Array(pointerFieldCount);
+		this.#pendingButtons = new Uint8Array(mouseButtonCount);
+
+		if (typeof window === 'undefined') {
+			return;
+		}
+
+		const target = window;
+		const onMouseDown = (event: MouseEvent): void => {
+			this.#recordButton(event, true);
+		};
+		const onMouseUp = (event: MouseEvent): void => {
+			this.#recordButton(event, false);
+		};
+		/** Retains the latest coordinates and accumulates each reported movement delta. */
+		const onMouseMove = (event: MouseEvent): void => {
+			this.#recordPosition(event);
+			this.#pendingPointer[Pointer.DeltaX] += event.movementX;
+			this.#pendingPointer[Pointer.DeltaY] += event.movementY;
+		};
+		/** Converts line or page deltas to pixels before adding them to the pending totals. */
+		const onWheel = (event: WheelEvent): void => {
+			this.#recordPosition(event);
+			const mode = event.deltaMode;
+			let scaleX = 1;
+			let scaleY = 1;
+			if (mode === WheelEvent.DOM_DELTA_LINE) {
+				scaleX = scaleY = wheelPixelsPerLine;
+			} else if (mode === WheelEvent.DOM_DELTA_PAGE) {
+				scaleX = target.innerWidth;
+				scaleY = target.innerHeight;
+			}
+			this.#pendingPointer[Pointer.WheelX] += event.deltaX * scaleX;
+			this.#pendingPointer[Pointer.WheelY] += event.deltaY * scaleY;
+		};
+		/** Releases held buttons when focus loss interrupts the normal mouseup sequence. */
+		const onBlur = (): void => {
+			if (releaseButtons(this.#pendingButtons)) {
+				this.#needsButtonPublish = true;
+			}
+		};
+
+		this.#detachListeners = () => {
+			target.removeEventListener('mousedown', onMouseDown);
+			target.removeEventListener('mouseup', onMouseUp);
+			target.removeEventListener('mousemove', onMouseMove);
+			target.removeEventListener('wheel', onWheel);
+			target.removeEventListener('blur', onBlur);
+		};
+		target.addEventListener('mousedown', onMouseDown);
+		target.addEventListener('mouseup', onMouseUp);
+		target.addEventListener('mousemove', onMouseMove);
+		target.addEventListener('wheel', onWheel, { passive: true });
+		target.addEventListener('blur', onBlur);
+	}
+
+	/**
+	 * Hands the combined pointer and button buffer to the ECS resource synchronizer once.
+	 *
+	 * @returns The initial buffer, or undefined after it has been drained.
+	 * @internal
+	 */
+	public drainChanges(): ArrayBufferLike | undefined {
+		const buffer = this.#initialBuffer;
+		this.#initialBuffer = undefined;
+		return buffer;
+	}
+
+	/**
+	 * Creates the pointer and button views over the published mouse state.
+	 *
+	 * @param buffer - Backing buffer with pointer values first and button flag bytes after them.
+	 * @internal
+	 */
+	public applyChanges(buffer: ArrayBufferLike): void {
+		this.#pointer = new Float64Array(buffer, 0, pointerFieldCount);
+		this.#buttons = new Uint8Array(buffer, pointerBytes, mouseButtonCount);
+	}
+
+	/**
+	 * Detaches the DOM listeners, if this instance attached them.
+	 *
+	 * @internal
+	 */
+	public dispose(): void {
+		this.#detachListeners?.();
+		this.#detachListeners = undefined;
+	}
+
+	/**
+	 * Publishes each pending mouse view that has an update or a transient value to clear.
+	 *
+	 * @remarks
+	 * Pointer coordinates and held buttons carry forward. Published movement, wheel
+	 * deltas, and button edges last for one tick, then the next publication replaces
+	 * them with new input or clears them.
+	 *
+	 * @internal
+	 */
+	public publish(): void {
+		if (this.#needsButtonPublish) {
+			this.#needsButtonPublish = publishButtons(this.#pendingButtons, this.#buttons);
+		}
+
+		if (this.#needsPointerPublish) {
+			const pending = this.#pendingPointer;
+			this.#pointer.set(pending);
+			this.#needsPointerPublish =
+				pending[Pointer.DeltaX] !== 0 ||
+				pending[Pointer.DeltaY] !== 0 ||
+				pending[Pointer.WheelX] !== 0 ||
+				pending[Pointer.WheelY] !== 0;
+			pending.fill(0, Pointer.DeltaX);
+		}
+	}
+
+	/**
+	 * Records the newest viewport coordinates for the next snapshot.
+	 *
+	 * @param event - Mouse or wheel event supplying the coordinates.
+	 */
+	#recordPosition(event: MouseEvent): void {
+		this.#pendingPointer[Pointer.X] = event.clientX;
+		this.#pendingPointer[Pointer.Y] = event.clientY;
+		this.#needsPointerPublish = true;
+	}
+
+	/**
+	 * Records a click's coordinates and updates the pending flags for a supported button.
+	 *
+	 * @param event - Mouse event supplying the coordinates and button identifier.
+	 * @param down - Whether the event puts the button in the down state.
+	 */
+	#recordButton(event: MouseEvent, down: boolean): void {
+		this.#recordPosition(event);
+		const button = event.button;
+		if (button >= 0 && button < mouseButtonCount && recordButton(this.#pendingButtons, button, down)) {
+			this.#needsButtonPublish = true;
+		}
+	}
+}
+
+/**
+ * Provides the tick snapshot of mouse buttons, position, movement, and wheel input.
+ *
+ * @remarks
+ * Register `BrowserMouse` or `BrowserInput`, then use `read(Mouse)` in systems
+ * on the main thread or ECS workers. Position is the latest sample. Motion and
+ * wheel deltas accumulate between publications, and every reader sees the same
+ * accumulated values for the tick.
+ */
+export const Mouse: ResourceDescriptor<MouseState, readonly [], false> = resource(
+	() => new MouseState(),
+	{ mainThreadOnly: false }
+);

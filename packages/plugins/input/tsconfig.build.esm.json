@@ -1,0 +1,9 @@
+{
+	"extends": "../../../tsconfig.build.json",
+	"compilerOptions": {
+		"lib": ["ESNext", "DOM"],
+		"outDir": "dist/esm",
+		"module": "esnext",
+		"moduleResolution": "bundler"
+	}
+}

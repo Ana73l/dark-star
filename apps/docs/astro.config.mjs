@@ -89,6 +89,7 @@ export default defineConfig({
 						{ slug: 'plugins/transforms3' },
 						{ slug: 'plugins/kinematics2' },
 						{ slug: 'plugins/kinematics3' },
+						{ slug: 'plugins/input' },
 					],
 				},
 				{ label: 'Supporting libraries', collapsed: true, items: libraries },

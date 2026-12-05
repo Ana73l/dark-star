@@ -1,0 +1,69 @@
+# @dark-star/input
+
+Browser keyboard and mouse input for [`@dark-star/ecs`](https://github.com/Ana73l/dark-star). Read physical keys, mouse buttons, pointer movement, and scroll from the same tick snapshot on the main thread and on ECS workers.
+
+## Install
+
+Add the plugin to a project that already uses `@dark-star/ecs`.
+
+```sh
+npm install @dark-star/input
+```
+
+```sh
+pnpm add @dark-star/input
+```
+
+## Usage
+
+`BrowserInput` registers the `Keyboard` and `Mouse` resources and both input systems. Add it to your world builder before systems that read input. Import `BrowserKeyboard` or `BrowserMouse` from the same entry point to install one device.
+
+```js
+import { createWorld, read, system } from '@dark-star/ecs';
+import { Keyboard, KeyboardKey, Mouse, MouseButton } from '@dark-star/input';
+import { BrowserInput } from '@dark-star/input/browser';
+
+const inspectInput = system([read(Keyboard), read(Mouse)], (keyboard, mouse) => {
+	if (keyboard.pressed(KeyboardKey.Space)) {
+		console.log('Space pressed');
+	}
+	if (mouse.pressed(MouseButton.Primary)) {
+		console.log('Pointer position this tick', mouse.x, mouse.y);
+	}
+});
+
+const world = await createWorld()
+	.addPlugin(BrowserInput)
+	.registerSystem(inspectInput)
+	.build();
+```
+
+Call `world.tick(deltaSeconds)` from your browser's frame loop. For a multithreaded world, put the builder configuration in the shared bootstrap used by the main world and its workers.
+
+## Resources
+
+Pass `KeyboardKey` values to `Keyboard` and `MouseButton` values to `Mouse`. `KeyboardKey` covers physical key positions, including international keys, and function keys through F24. See the [W3C key code catalogue](https://www.w3.org/TR/2025/REC-uievents-code-20250422/).
+
+| Resource | Reads | Meaning |
+| --- | --- | --- |
+| `Keyboard`, `Mouse` | `held(keyOrButton)` | The key or button was down at publication. |
+| `Keyboard`, `Mouse` | `pressed(keyOrButton)` | At least one press occurred since the previous publication. |
+| `Keyboard`, `Mouse` | `released(keyOrButton)` | At least one release occurred since the previous publication. |
+| `Mouse` | `x`, `y` | Latest pointer position in viewport CSS pixels. |
+| `Mouse` | `deltaX`, `deltaY` | Sum of reported mouse movement since the previous publication. |
+| `Mouse` | `wheelX`, `wheelY` | Accumulated wheel deltas in pixels. Line-mode scroll uses 16 pixels per line, and page-mode scroll uses the viewport dimensions. |
+
+A quick tap can report both `pressed()` and `released()` in the same tick. Held state and position carry across ticks, and transition flags and deltas report input for the current tick. Losing window focus releases held keys and buttons.
+
+## Systems
+
+- `publishKeyboard` writes `Keyboard` with held keys and key transitions.
+- `publishMouse` writes `Mouse` with button state, pointer position, movement, and wheel deltas.
+
+The plugins attach listeners to `window` when the main world is built and remove them on disposal. Both systems run on the main thread. The scheduler uses their write access to order publication before later systems that read the same resources. Events that arrive after publication enter the next tick's snapshot.
+
+See the [plugin documentation](https://ana73l.github.io/dark-star/plugins/input/) for resource methods and system access.
+
+## License
+
+[Apache-2.0](./LICENSE)

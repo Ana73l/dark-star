@@ -1,0 +1,57 @@
+{
+	"name": "@dark-star/input",
+	"version": "0.0.1",
+	"description": "Raw browser keyboard and mouse input for Dark Star ECS.",
+	"author": "ana73l",
+	"keywords": ["ecs", "input", "keyboard", "mouse", "game-development", "simulation"],
+	"license": "Apache-2.0",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Ana73l/dark-star.git",
+		"directory": "packages/plugins/input"
+	},
+	"bugs": {
+		"url": "https://github.com/Ana73l/dark-star/issues"
+	},
+	"main": "dist/cjs/index.js",
+	"module": "dist/esm/index.js",
+	"types": "dist/esm/index.d.ts",
+	"exports": {
+		".": {
+			"import": {
+				"types": "./dist/esm/index.d.ts",
+				"default": "./dist/esm/index.js"
+			},
+			"require": {
+				"types": "./dist/cjs/index.d.ts",
+				"default": "./dist/cjs/index.js"
+			}
+		},
+		"./browser": {
+			"import": {
+				"types": "./dist/esm/browser.d.ts",
+				"default": "./dist/esm/browser.js"
+			},
+			"require": {
+				"types": "./dist/cjs/browser.d.ts",
+				"default": "./dist/cjs/browser.js"
+			}
+		}
+	},
+	"files": ["dist", "README.md", "LICENSE"],
+	"sideEffects": false,
+	"scripts": {
+		"build": "pnpm run build:cjs && pnpm run build:esm",
+		"build:cjs": "node ../../../scripts/build-package.cjs cjs",
+		"build:esm": "node ../../../scripts/build-package.cjs esm"
+	},
+	"peerDependencies": {
+		"@dark-star/ecs": "^0.0.1"
+	},
+	"devDependencies": {
+		"@dark-star/ecs": "workspace:*"
+	},
+	"publishConfig": {
+		"access": "public"
+	}
+}
