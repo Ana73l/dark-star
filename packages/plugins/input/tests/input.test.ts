@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorld, read, system } from '@dark-star/ecs';
 
-import { BrowserInput, BrowserKeyboard, BrowserMouse } from '../src/browser';
-import { Keyboard, KeyboardKey, Mouse, MouseButton } from '../src';
+import {
+	BrowserInput, BrowserKeyboard, BrowserMouse, Keyboard, KeyboardKey, Mouse, MouseButton,
+	publishKeyboard, publishMouse
+} from '../src';
 
 let target: EventTarget;
 
@@ -32,10 +34,10 @@ describe('Browser input', () => {
 				keyboard.pressed(KeyboardKey.IntlYen),
 				keyboard.released(KeyboardKey.IntlYen)
 			]);
-		});
+		}).after(publishKeyboard);
 		await using world = await createWorld()
-			.addPlugin(BrowserKeyboard)
 			.registerSystem(sample)
+			.addPlugin(BrowserKeyboard)
 			.build();
 
 		dispatch('keydown', { code: 'Space', repeat: false });
@@ -66,10 +68,10 @@ describe('Browser input', () => {
 				mouse.pressed(MouseButton.Forward),
 				mouse.released(MouseButton.Forward)
 			]);
-		});
+		}).after(publishMouse);
 		await using world = await createWorld()
-			.addPlugin(BrowserMouse)
 			.registerSystem(sample)
+			.addPlugin(BrowserMouse)
 			.build();
 
 		dispatch('mousemove', { clientX: 10, clientY: 20, movementX: 3, movementY: -2 });

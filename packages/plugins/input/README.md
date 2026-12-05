@@ -20,8 +20,7 @@ pnpm add @dark-star/input
 
 ```js
 import { createWorld, read, system } from '@dark-star/ecs';
-import { Keyboard, KeyboardKey, Mouse, MouseButton } from '@dark-star/input';
-import { BrowserInput } from '@dark-star/input/browser';
+import { BrowserInput, Keyboard, KeyboardKey, Mouse, MouseButton } from '@dark-star/input';
 
 const inspectInput = system([read(Keyboard), read(Mouse)], (keyboard, mouse) => {
 	if (keyboard.pressed(KeyboardKey.Space)) {
@@ -61,6 +60,8 @@ A quick tap can report both `pressed()` and `released()` in the same tick. Held 
 - `publishMouse` writes `Mouse` with button state, pointer position, movement, and wheel deltas.
 
 The plugins attach listeners to `window` when the main world is built and remove them on disposal. Both systems run on the main thread. The scheduler uses their write access to order publication before later systems that read the same resources. Events that arrive after publication enter the next tick's snapshot.
+
+Import the publication systems from `@dark-star/input` to declare explicit ordering with `.after(publishKeyboard)` or `.after(publishMouse)`.
 
 See the [plugin documentation](https://ana73l.github.io/dark-star/plugins/input/) for resource methods and system access.
 

@@ -1,8 +1,8 @@
-import { resource } from '@dark-star/ecs';
-import type { ResourceChanges, ResourceDescriptor, ResourceLifecycle } from '@dark-star/ecs';
+import { resource, type ResourceChanges, type ResourceLifecycle } from '@dark-star/ecs';
 
 import { ButtonFlag, publishButtons, recordButton, releaseButtons } from '../button-state';
 import { allocateInputBuffer } from '../input-buffer';
+
 import { keyboardKeyCount, keyboardKeyFromCode } from './keyboard-key';
 import type { KeyboardKey } from './keyboard-key';
 

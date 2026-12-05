@@ -15,12 +15,11 @@ Add the plugin to a project that already uses `@dark-star/ecs`.
 
 ## Usage
 
-Pass `BrowserInput` from `@dark-star/input/browser` to `addPlugin()` before registering systems that read input. The plugin registers the `Keyboard` and `Mouse` resources and their publication systems. Use `BrowserKeyboard` or `BrowserMouse` from the same entry point to install one device.
+Pass `BrowserInput` from `@dark-star/input` to `addPlugin()` before registering systems that read input. The plugin registers the `Keyboard` and `Mouse` resources and their publication systems. Use `BrowserKeyboard` or `BrowserMouse` from the same entry point to install one device.
 
 ```js
 import { createWorld, read, system } from '@dark-star/ecs';
-import { Keyboard, KeyboardKey, Mouse, MouseButton } from '@dark-star/input';
-import { BrowserInput } from '@dark-star/input/browser';
+import { BrowserInput, Keyboard, KeyboardKey, Mouse, MouseButton } from '@dark-star/input';
 
 const showInput = system([read(Keyboard), read(Mouse)], (keyboard, mouse) => {
 	if (keyboard.pressed(KeyboardKey.Space)) {
@@ -73,6 +72,8 @@ Line-mode wheel events use 16 pixels per line. Page-mode events use the viewport
 ## Systems
 
 Both systems run on the main thread during `world.tick(deltaSeconds)`. Their write access orders them before later systems that read the same resource. Events received after publication are picked up on the next tick.
+
+Import `publishKeyboard` and `publishMouse` from `@dark-star/input` to order a reader explicitly with `.after(publishKeyboard)` or `.after(publishMouse)`.
 
 ### `publishKeyboard`
 
