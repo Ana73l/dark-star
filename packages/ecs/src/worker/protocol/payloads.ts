@@ -1,7 +1,7 @@
 import type { ComponentId } from '@dark-star/entities';
 import type { TableId, TableType } from '@dark-star/entities';
 
-import type { EventChange } from '../../event/event-registry';
+import type { EventChange, EventCountsBuffer } from '../../event/event-registry';
 import type { ResourceDelta } from '../../resource/resource-store';
 import type { JobQueueView } from '../../system/executors/parallel/job-queue';
 
@@ -197,6 +197,8 @@ export type WorkerInitPayload = {
 	 * Expected number of registered event descriptors.
 	 */
 	eventCount: number;
+	/** Backing buffer for published event counts and versions. */
+	sharedEventCounts?: EventCountsBuffer;
 	/**
 	 * Producer lane index assigned to this worker for event publication.
 	 */

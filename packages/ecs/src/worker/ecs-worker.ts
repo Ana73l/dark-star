@@ -104,7 +104,7 @@ function createWorkerApi() {
 			worker.assertOrderCounts(payload.systemCount, payload.eventCount, payload.resourceCount);
 			applyStorageChanges(worker, payload.sync);
 			producer = payload.eventProducer;
-			worker.initializeEvents(producer, payload.sync.eventChanges);
+			worker.initializeEvents(producer, payload.sync.eventChanges, payload.sharedEventCounts);
 			worker.initializeResources(payload.sync.resourceChanges);
 
 			return collectOutput(worker);
@@ -118,6 +118,7 @@ function createWorkerApi() {
 		 */
 		sync(payload: WorkerSyncPayload): void {
 			const worker = getWorld();
+			worker.events.refreshSharedCounts();
 			applyStorageChanges(worker, payload);
 
 			if (payload.eventChanges) {

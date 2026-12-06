@@ -121,7 +121,10 @@ export class MainWorld implements World {
 		world.#plugins = Object.freeze([...plugins]);
 		world.#registry = new Registry({ useSharedBuffer, trackChanges: true });
 		world.#revisions = WorldRevisions.allocate(world.#registry, systems.length, useSharedBuffer);
-		world.#events = new EventRegistry({ useSharedBuffer });
+		const sharedEventCounts = useSharedBuffer && events.length > 0
+			? EventRegistry.allocateSharedCounts(events.length, requestedThreads + 1)
+			: undefined;
+		world.#events = new EventRegistry({ useSharedBuffer, sharedCounts: sharedEventCounts });
 		world.#resources = new ResourceStore(resources);
 		world.#threads = new ThreadRegistry({ threadCount: useSharedBuffer ? requestedThreads : 1 });
 		world.#commands = new MainCommandBuffer(world.#registry);
@@ -160,14 +163,20 @@ export class MainWorld implements World {
 				);
 				world.#commands.apply();
 
+				const resourceChanges = world.#resources.drainChanges();
+				const eventChanges = world.#events.publishChanges();
+				// Worker initialization attaches event pages before resolving resources.
+				world.#events.publishSharedCounts(eventChanges);
+
 				const payload: Omit<WorkerInitPayload, 'eventProducer'> = {
 					bootstrapPath: bootstrapPath!,
 					componentIds,
 					revisionBuffer: world.#revisions.buffer,
 					systemCount: systems.length,
 					eventCount: events.length,
+					sharedEventCounts,
 					resourceCount: world.#resources.count,
-					sync: pooledSync.takePayload(world.#resources.drainChanges(), world.#events.publishChanges())
+					sync: pooledSync.takePayload(resourceChanges, eventChanges)
 				};
 				const outputs = await pool.all('init', (index) => [{ ...payload, eventProducer: index + 1 }]);
 				for (const output of outputs) {

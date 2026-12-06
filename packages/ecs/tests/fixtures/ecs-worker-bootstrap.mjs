@@ -53,6 +53,7 @@ const world = {
 		}
 	},
 	events: {
+		refreshSharedCounts: () => {},
 		applyChanges: (changes) => state.eventChanges.push(...changes),
 		drainChanges: () => undefined
 	},

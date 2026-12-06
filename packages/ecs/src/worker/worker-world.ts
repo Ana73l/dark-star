@@ -4,7 +4,7 @@ import type { Component, ComponentId, QueryRegistry } from '@dark-star/entities'
 
 import { EventRegistry } from '../event';
 import type { EventDescriptor } from '../event';
-import type { EventChange } from '../event/event-registry';
+import type { EventChange, EventCountsBuffer } from '../event/event-registry';
 import type { ResourceDescriptor } from '../resource';
 import { ResourceStore } from '../resource/resource-store';
 import type { ResourceDelta } from '../resource/resource-store';
@@ -201,15 +201,21 @@ export class WorkerWorld implements WorldContext, Disposable {
 	 *
 	 * @param producer - Lane ID owned by this worker.
 	 * @param changes - Published lane state available at worker startup.
+	 * @param sharedCounts - Shared publication state from the main world.
 	 */
-	public initializeEvents(producer: number, changes?: readonly EventChange[]): void {
-		this.#events = new EventRegistry({ useSharedBuffer: true, producer });
+	public initializeEvents(
+		producer: number,
+		changes?: readonly EventChange[],
+		sharedCounts?: EventCountsBuffer
+	): void {
+		this.#events = new EventRegistry({ useSharedBuffer: true, producer, sharedCounts });
 		for (const descriptor of this.eventOrder) {
 			this.#events.register(descriptor);
 		}
 		if (changes) {
 			this.#events.applyChanges(changes);
 		}
+		this.#events.refreshSharedCounts();
 	}
 
 	/**

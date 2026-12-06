@@ -5,6 +5,18 @@ import type { EventDescriptor } from './event';
 import { EventStream } from './event-stream';
 import type { EventLaneChange } from './event-stream';
 
+/** @internal Shared row counts allocated by the main world. */
+export type EventCountsBuffer = {
+	buffer: SharedArrayBuffer;
+	eventCount: number;
+	producerCount: number;
+};
+
+const EventVersionSlot = {
+	World: 0,
+	FirstStream: 1
+} as const;
+
 /**
  * Selects the buffer and producer configuration of an event registry.
  */
@@ -17,6 +29,8 @@ export type EventRegistryOptions = {
 	 * Identifies the event lane owned by this registry.
 	 */
 	producer?: number;
+	/** @internal Published counts shared by the ECS workers. */
+	sharedCounts?: EventCountsBuffer;
 };
 
 /**
@@ -32,6 +46,25 @@ export type EventChange = EventLaneChange & {
  * Owns registered event streams and coordinates publication of their producer lanes.
  */
 export class EventRegistry implements Disposable {
+	/** @internal Creates the publication buffer for the registered events. */
+	public static allocateSharedCounts(eventCount: number, producerCount: number): EventCountsBuffer {
+		const countBytes = eventCount * producerCount * Float64Array.BYTES_PER_ELEMENT;
+		const versionBytes = (eventCount + EventVersionSlot.FirstStream) * Uint32Array.BYTES_PER_ELEMENT;
+		return {
+			buffer: new SharedArrayBuffer(countBytes + versionBytes),
+			eventCount,
+			producerCount
+		};
+	}
+
+	readonly #sharedCounts?: {
+		counts: Float64Array;
+		versions: Uint32Array;
+		seen: Uint32Array;
+		producerCount: number;
+	};
+	#seenVersion = 0;
+
 	/**
 	 * @private
 	 *
@@ -80,9 +113,20 @@ export class EventRegistry implements Disposable {
 	 *
 	 * @param options - Shared buffer preference and producer ID for this world.
 	 */
-	constructor({ useSharedBuffer = false, producer = 0 }: EventRegistryOptions = {}) {
+	constructor({ useSharedBuffer = false, producer = 0, sharedCounts }: EventRegistryOptions = {}) {
 		this.#useSharedBuffer = useSharedBuffer;
 		this.#producer = producer;
+
+		if (sharedCounts) {
+			const { buffer, eventCount, producerCount } = sharedCounts;
+			const countLength = eventCount * producerCount;
+			this.#sharedCounts = {
+				counts: new Float64Array(buffer, 0, countLength),
+				versions: new Uint32Array(buffer, countLength * Float64Array.BYTES_PER_ELEMENT),
+				seen: new Uint32Array(eventCount),
+				producerCount
+			};
+		}
 	}
 
 	/**
@@ -209,6 +253,61 @@ export class EventRegistry implements Disposable {
 		}
 
 		return changes;
+	}
+
+	/** @internal Whether these changes require a worker message on their own. */
+	public requiresWorkerSync(changes?: readonly EventChange[]): boolean {
+		if (!changes?.length) {
+			return false;
+		}
+		return !this.#sharedCounts || changes.some(({ pages }) => pages !== undefined);
+	}
+
+	/** @internal Publishes counts after workers have attached any new pages. */
+	public publishSharedCounts(changes?: readonly EventChange[]): void {
+		const shared = this.#sharedCounts;
+		if (!shared || !changes?.length) {
+			return;
+		}
+		assert(this.#producer === 0, 'Only the main world publishes shared event counts');
+
+		const { counts, versions, producerCount } = shared;
+		for (const { eventId, clear } of changes) {
+			if (clear) {
+				const start = eventId * producerCount;
+				counts.fill(0, start, start + producerCount);
+			}
+		}
+
+		for (const { eventId, producer, count } of changes) {
+			counts[eventId * producerCount + producer] = count;
+			versions[EventVersionSlot.FirstStream + eventId]++;
+		}
+
+		Atomics.add(versions, EventVersionSlot.World, 1);
+	}
+
+	/** @internal Refreshes worker-local counts before running a scheduled invocation. */
+	public refreshSharedCounts(): void {
+		const shared = this.#sharedCounts;
+		if (!shared) {
+			return;
+		}
+
+		const { counts, versions, seen, producerCount } = shared;
+		const version = Atomics.load(versions, EventVersionSlot.World);
+		if (version === this.#seenVersion) {
+			return;
+		}
+
+		for (let eventId = 0; eventId < this.#byId.length; eventId++) {
+			const streamVersion = versions[EventVersionSlot.FirstStream + eventId];
+			if (streamVersion !== seen[eventId]) {
+				this.#byId[eventId].refreshCounts(counts, eventId * producerCount, producerCount);
+				seen[eventId] = streamVersion;
+			}
+		}
+		this.#seenVersion = version;
 	}
 
 	/**

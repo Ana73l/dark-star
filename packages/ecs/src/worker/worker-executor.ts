@@ -139,6 +139,7 @@ export class WorkerExecutor implements Disposable {
 	 * @returns A promise that settles when the invocation completes.
 	 */
 	public async runSystem(systemId: number): Promise<void> {
+		this.#world.events.refreshSharedCounts();
 		this.#world.registry.setWriteRevision(this.#world.revisions.current);
 		const { fn, params, partitions } = this.#requireSystem(systemId);
 		const result = partitions ? partitions.runAll() : fn(...params);
@@ -159,6 +160,7 @@ export class WorkerExecutor implements Disposable {
 			return;
 		}
 
+		this.#world.events.refreshSharedCounts();
 		this.#world.registry.setWriteRevision(this.#world.revisions.current);
 		const { shards } = this.#requireSystem(systemId);
 		assert(shards, 'Parallel systems require a query selector as the first param');
@@ -200,6 +202,7 @@ export class WorkerExecutor implements Disposable {
 			return;
 		}
 
+		this.#world.events.refreshSharedCounts();
 		this.#world.registry.setWriteRevision(this.#world.revisions.current);
 		const tables = this.#tablePool.pop() ?? [];
 		try {

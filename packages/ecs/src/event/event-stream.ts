@@ -1,5 +1,6 @@
 import { alignToCacheLine, assert } from '@dark-star/misc';
 import type { TypedArray } from '@dark-star/misc';
+import { f32 } from '@dark-star/schema';
 import type { DataFromSchema, MutableSchemaViewSoA, ReadonlySchemaViewSoA, Schema, SoAContainer } from '@dark-star/schema';
 
 import type { EventDescriptor } from './event';
@@ -61,6 +62,17 @@ export interface EventStreamWriter<T extends Schema = Schema> extends EventStrea
 	 * @returns True when emitted, or false when the stream is disposed or has zero capacity.
 	 */
 	emit(data?: Partial<DataFromSchema<T>>): boolean;
+	/**
+	 * Appends a batch to this producer's lane in column order. Each column must provide
+	 * the raw storage for at least `count` rows, including all elements of multi-element fields.
+	 * The stream copies the data before returning, so the caller can reuse the columns.
+	 *
+	 * @param count - Number of rows to append.
+	 * @param columns - Typed arrays holding the encoded fields, beginning at row zero.
+	 * @returns True when rows were written, or false for an empty batch, disposed stream, or zero capacity.
+	 * @throws If the count is invalid or a column has insufficient or incompatible storage.
+	 */
+	emit(count: number, columns: SoAContainer<T>): boolean;
 	/**
 	 * Clears the visible rows and schedules a clear for publication.
 	 */
@@ -134,6 +146,9 @@ type EventLane<T extends Schema> = {
 	count: number;
 };
 
+type EventRowWriter<T extends Schema> =
+	(arrays: SoAContainer<T>, row: number, data?: Partial<DataFromSchema<T>>) => void;
+
 /**
  * Stores event rows in separate producer lanes and exposes the visible rows for iteration.
  *
@@ -170,6 +185,8 @@ export class EventStream<T extends Schema = Schema> implements EventStreamWriter
 	 * Producer lane whose pages and counters this stream may write.
 	 */
 	readonly #local: EventLane<T> = { pages: [], count: 0 };
+	// A batch can use columns from this stream as its source.
+	readonly #localPageBuffers = new WeakSet<ArrayBufferLike>();
 	/**
 	 * @private
 	 *
@@ -188,6 +205,7 @@ export class EventStream<T extends Schema = Schema> implements EventStreamWriter
 	 * Number of typed array elements occupied by one event for each field.
 	 */
 	readonly #fieldStrides: number[] = [];
+	readonly #fieldZeros: (number | bigint)[] = [];
 	/**
 	 * @private
 	 *
@@ -206,6 +224,7 @@ export class EventStream<T extends Schema = Schema> implements EventStreamWriter
 	 * Reusable writable row view bound during local emission.
 	 */
 	#writer?: MutableSchemaViewSoA<T>;
+	readonly #writeRow: EventRowWriter<T>;
 	/**
 	 * @private
 	 *
@@ -259,9 +278,11 @@ export class EventStream<T extends Schema = Schema> implements EventStreamWriter
 			const start = alignToCacheLine(offset);
 			this.#fieldOffsets.push(start);
 			this.#fieldStrides.push(field.bytes / field.typedArray.BYTES_PER_ELEMENT);
+			this.#fieldZeros.push(new field.typedArray(1)[0]);
 			offset = start + descriptor.pageCapacity * field.bytes;
 		}
 		this.#byteLength = offset;
+		this.#writeRow = this.#prepareRowWriter();
 	}
 
 	/**
@@ -288,28 +309,92 @@ export class EventStream<T extends Schema = Schema> implements EventStreamWriter
 	 * @param data - Fields to store for the emitted event.
 	 * @returns True when written, or false when the stream is disposed or has zero capacity.
 	 */
-	public emit(data?: Partial<DataFromSchema<T>>): boolean {
+	public emit(data?: Partial<DataFromSchema<T>>): boolean;
+	/**
+	 * Copies rows from raw field columns into the local producer lane.
+	 *
+	 * @param count - Number of rows to append.
+	 * @param columns - Typed arrays holding at least `count` rows of encoded fields.
+	 * @returns True when rows were written, or false for an empty batch, disposed stream, or zero capacity.
+	 */
+	public emit(count: number, columns: SoAContainer<T>): boolean;
+	public emit(data?: Partial<DataFromSchema<T>> | number, columns?: SoAContainer<T>): boolean {
 		const capacity = this.pageCapacity;
 		if (capacity === 0 || this.#disposed) {
 			return false;
+		}
+		if (typeof data === 'number') {
+			return this.#emitBatch(data, capacity, columns);
 		}
 
 		const local = this.#local;
 		const pageIndex = Math.floor(local.count / capacity);
 		const row = local.count % capacity;
-		let page = local.pages[pageIndex];
+		const page = local.pages[pageIndex] ?? this.#allocateLocalPage();
 
-		if (!page) {
-			const Buffer = this.#useSharedBuffer ? SharedArrayBuffer : ArrayBuffer;
-			page = this.#createPage(new Buffer(this.#byteLength));
-			local.pages.push(page);
-		}
-
-		this.#write(page.arrays, row, data);
+		this.#writeRow(page.arrays, row, data);
 		local.count++;
 		this.#count++;
 		this.#markChanged();
 
+		return true;
+	}
+
+	#emitBatch(count: number, capacity: number, columns?: SoAContainer<T>): boolean {
+		if (count === 0) {
+			return false;
+		}
+		assert(
+			Number.isSafeInteger(count) && count > 0 && Number.isSafeInteger(this.#count + count),
+			'Invalid event batch count'
+		);
+		assert(columns, 'Event batch columns are required');
+
+		const names = this.#fieldNames;
+		const strides = this.#fieldStrides;
+		let copies: Map<string, TypedArray> | undefined;
+		for (let field = 0; field < names.length; field++) {
+			const name = names[field];
+			const source: TypedArray = columns[name];
+			const length = count * strides[field];
+			assert(
+				ArrayBuffer.isView(source) && source.length >= length &&
+					(length === 0 || typeof source[0] === typeof this.#fieldZeros[field]),
+				'Incomplete or incompatible event batch column'
+			);
+			if (length > 0 && this.#localPageBuffers.has(source.buffer)) {
+				// Copy before writing any pages so an append cannot overwrite its own source.
+				(copies ??= new Map()).set(name, source.slice(0, length));
+			}
+		}
+
+		const local = this.#local;
+		const end = local.count + count;
+		let sourceRow = 0;
+		let destinationRow = local.count;
+		while (destinationRow < end) {
+			const pageIndex = Math.floor(destinationRow / capacity);
+			const row = destinationRow % capacity;
+			const span = Math.min(end - destinationRow, capacity - row);
+			const page = local.pages[pageIndex] ?? this.#allocateLocalPage();
+			for (let field = 0; field < names.length; field++) {
+				const name = names[field];
+				const stride = strides[field];
+				if (stride === 0) {
+					continue;
+				}
+				const source = copies?.get(name) ?? columns[name];
+				const start = sourceRow * stride;
+				const length = span * stride;
+				const values = start === 0 && length === source.length ? source : source.subarray(start, start + length);
+				page.arrays[name].set(values as never, row * stride);
+			}
+			sourceRow += span;
+			destinationRow += span;
+		}
+		local.count = end;
+		this.#count += count;
+		this.#markChanged();
 		return true;
 	}
 
@@ -451,6 +536,29 @@ export class EventStream<T extends Schema = Schema> implements EventStreamWriter
 		lane.count = change.count;
 	}
 
+	/** @internal Refreshes committed counts for already attached producer lanes. */
+	public refreshCounts(counts: Float64Array, start: number, producerCount: number): void {
+		// Resource synchronization can call a worker-local writer before main commits the counts.
+		if (this.#cleared) {
+			return;
+		}
+
+		let total = 0;
+		const capacity = this.pageCapacity;
+		for (let producer = 0; producer < producerCount; producer++) {
+			const lane = this.#lanes[producer];
+			const count = producer === this.#producer && this.#changed
+				? this.#local.count
+				: counts[start + producer];
+			assert(count >= 0 && count <= (lane?.pages.length ?? 0) * capacity, 'Invalid event count');
+			if (lane) {
+				lane.count = count;
+			}
+			total += count;
+		}
+		this.#count = total;
+	}
+
 	/**
 	 * Drops lane references and clears local publication state.
 	 */
@@ -530,6 +638,45 @@ export class EventStream<T extends Schema = Schema> implements EventStreamWriter
 		return { buffer, arrays: arrays as SoAContainer<T> };
 	}
 
+	#allocateLocalPage(): EventPage<T> {
+		const Buffer = this.#useSharedBuffer ? SharedArrayBuffer : ArrayBuffer;
+		const page = this.#createPage(new Buffer(this.#byteLength));
+		this.#local.pages.push(page);
+		this.#localPageBuffers.add(page.buffer);
+		return page;
+	}
+
+	#prepareRowWriter(): EventRowWriter<T> {
+		const names = this.#fieldNames;
+		const schema = this.descriptor.schema;
+		// Primitive numeric fields share this direct typed-array setter.
+		if (!names.every((name, i) => this.#fieldStrides[i] === 1 &&
+			schema[name].createDescriptorSoA === f32.createDescriptorSoA)) {
+			return this.#writeView;
+		}
+
+		const zeros = this.#fieldZeros;
+		if (names.length === 3) {
+			const [first, second, third] = names;
+			const [firstZero, secondZero, thirdZero] = zeros;
+			return (arrays, row, data) => {
+				const a = data?.[first] as number | bigint | undefined;
+				arrays[first][row] = a === undefined ? firstZero : a;
+				const b = data?.[second] as number | bigint | undefined;
+				arrays[second][row] = b === undefined ? secondZero : b;
+				const c = data?.[third] as number | bigint | undefined;
+				arrays[third][row] = c === undefined ? thirdZero : c;
+			};
+		}
+		return (arrays, row, data) => {
+			for (let field = 0; field < names.length; field++) {
+				const name = names[field];
+				const value = data?.[name] as number | bigint | undefined;
+				arrays[name][row] = value === undefined ? zeros[field] : value;
+			}
+		};
+	}
+
 	/**
 	 * @private
 	 *
@@ -539,7 +686,7 @@ export class EventStream<T extends Schema = Schema> implements EventStreamWriter
 	 * @param row - Row to initialize.
 	 * @param data - Fields to write to the row.
 	 */
-	#write(arrays: SoAContainer<T>, row: number, data?: Partial<DataFromSchema<T>>): void {
+	#writeView(arrays: SoAContainer<T>, row: number, data?: Partial<DataFromSchema<T>>): void {
 		const view = this.#writer ??= this.descriptor.createInstance(arrays, row);
 		view.__arrays = arrays;
 		view.__index = row;
@@ -557,7 +704,7 @@ export class EventStream<T extends Schema = Schema> implements EventStreamWriter
 			const array = arrays[name];
 			const stride = this.#fieldStrides[i];
 			const start = row * stride;
-			const zero = typeof array[start] === 'bigint' ? 0n : 0;
+			const zero = this.#fieldZeros[i];
 			for (let j = start; j < start + stride; j++) {
 				array[j] = zero as never;
 			}

@@ -438,9 +438,10 @@ export class PooledWorldSync implements WorldSync {
 			const resourceChanges = this.#takeResourceChanges();
 			const eventChanges = this.#events.publishChanges();
 
-			if (pool && (this.#hasStorageChanges() || resourceChanges || eventChanges)) {
+			if (pool && (this.#hasStorageChanges() || resourceChanges || this.#events.requiresWorkerSync(eventChanges))) {
 				await pool.all('sync', [this.takePayload(resourceChanges, eventChanges)]);
 			}
+			this.#events.publishSharedCounts(eventChanges);
 		} catch (error) {
 			this.#failed = true;
 			throw error;
