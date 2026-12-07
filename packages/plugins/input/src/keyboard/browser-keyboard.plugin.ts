@@ -1,5 +1,8 @@
 import { plugin } from '@dark-star/ecs';
 
+import { InputEventSequence } from '../input-event-sequence.resource';
+
+import { KeyboardInputEvent } from './keyboard-input.event';
 import { Keyboard } from './keyboard.resource';
 import { publishKeyboard } from './publish-keyboard.system';
 
@@ -7,14 +10,16 @@ import { publishKeyboard } from './publish-keyboard.system';
  * Installs physical keyboard input for a browser world.
  *
  * @remarks
- * Registers the {@link Keyboard} resource and the {@link publishKeyboard} system.
+ * Registers the {@link Keyboard} snapshot, {@link KeyboardInputEvent} stream,
+ * and {@link publishKeyboard} system.
  * The resource listens for keydown, keyup, and blur on the browser window.
- * Install the plugin before gameplay systems that use `read(Keyboard)` so
- * they see the current tick's snapshot.
+ * Order gameplay readers after the publisher to observe the current tick's input.
  */
 export const BrowserKeyboard = plugin((builder) => {
 	builder
+		.registerResource(InputEventSequence)
 		.registerResource(Keyboard)
+		.registerEvent(KeyboardInputEvent)
 		.registerSystem(publishKeyboard);
 }).meta({
 	name: '@dark-star/input/BrowserKeyboard',

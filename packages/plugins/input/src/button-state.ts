@@ -48,13 +48,15 @@ export const recordButton = (pending: Uint8Array, button: number, down: boolean)
  * receive from a keyup or mouseup event. Press edges already recorded are retained.
  *
  * @param pending - Pending flag bytes for one device.
+ * @param onReleased - Records the release of each previously held key or button.
  * @returns Whether any held key or button was released.
  */
-export const releaseButtons = (pending: Uint8Array): boolean => {
+export const releaseButtons = (pending: Uint8Array, onReleased: (button: number) => void): boolean => {
 	let changed = false;
 	for (let button = 0; button < pending.length; button++) {
 		if (recordButton(pending, button, false)) {
 			changed = true;
+			onReleased(button);
 		}
 	}
 	return changed;

@@ -1,14 +1,17 @@
 /**
  * @packageDocumentation
  *
- * Browser keyboard and mouse plugins, resources, and snapshot systems for Dark Star ECS.
+ * Browser keyboard and mouse snapshots, event streams, and publishers for Dark Star ECS.
  */
 export { BrowserInput } from './browser-input.plugin';
+export { InputEventSequence } from './input-event-sequence.resource';
 export { BrowserKeyboard } from './keyboard/browser-keyboard.plugin';
+export { KeyboardEventKind, KeyboardInputEvent } from './keyboard/keyboard-input.event';
 export { KeyboardKey } from './keyboard/keyboard-key';
 export { Keyboard } from './keyboard/keyboard.resource';
 export { publishKeyboard } from './keyboard/publish-keyboard.system';
 export { BrowserMouse } from './mouse/browser-mouse.plugin';
 export { MouseButton } from './mouse/mouse-button';
+export { MouseEventKind, MouseInputEvent } from './mouse/mouse-input.event';
 export { Mouse } from './mouse/mouse.resource';
 export { publishMouse } from './mouse/publish-mouse.system';

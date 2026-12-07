@@ -1,10 +1,16 @@
-import { resource, type ResourceChanges, type ResourceLifecycle } from '@dark-star/ecs';
+import { resource, type DataFromSchema, type EventStreamWriter, type ResourceChanges, type ResourceLifecycle } from '@dark-star/ecs';
 
 import { ButtonFlag, publishButtons, recordButton, releaseButtons } from '../button-state';
 import { allocateInputBuffer } from '../input-buffer';
+import { InputEventSequence } from '../input-event-sequence.resource';
 
 import { mouseButtonCount } from './mouse-button';
 import type { MouseButton } from './mouse-button';
+import { MouseEventKind, MouseInputEvent } from './mouse-input.event';
+
+type MouseInputRow = DataFromSchema<{
+	-readonly [Field in keyof typeof MouseInputEvent.schema]: typeof MouseInputEvent.schema[Field];
+}>;
 
 /**
  * Indices in the pending and published pointer views.
@@ -52,6 +58,15 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
     #needsPointerPublish = false;
     /** Whether button state changed or previously published edges need clearing. */
     #needsButtonPublish = false;
+
+	/** Reusable payloads indexed in capture order. */
+	readonly #pendingEvents: MouseInputRow[] = [];
+	#pendingEventCount = 0;
+	readonly #nextSequence: () => number;
+
+	constructor(nextSequence: () => number) {
+		this.#nextSequence = nextSequence;
+	}
 
     /** Latest published horizontal position in viewport CSS pixels, carried across idle ticks. */
     public get x(): number {
@@ -154,33 +169,39 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
         const onMouseUp = (event: MouseEvent): void => {
             this.#recordButton(event, false);
         };
-        /** Retains the latest coordinates and accumulates each reported movement delta. */
-        const onMouseMove = (event: MouseEvent): void => {
-            this.#recordPosition(event);
-            this.#pendingPointer[Pointer.DeltaX] += event.movementX;
-            this.#pendingPointer[Pointer.DeltaY] += event.movementY;
-        };
-        /** Converts line or page deltas to pixels before adding them to the pending totals. */
-        const onWheel = (event: WheelEvent): void => {
-            this.#recordPosition(event);
-            const mode = event.deltaMode;
-            let scaleX = 1;
-            let scaleY = 1;
-            if (mode === WheelEvent.DOM_DELTA_LINE) {
-                scaleX = scaleY = wheelPixelsPerLine;
-            } else if (mode === WheelEvent.DOM_DELTA_PAGE) {
-                scaleX = target.innerWidth;
-                scaleY = target.innerHeight;
-            }
-            this.#pendingPointer[Pointer.WheelX] += event.deltaX * scaleX;
-            this.#pendingPointer[Pointer.WheelY] += event.deltaY * scaleY;
-        };
-        /** Releases held buttons when focus loss interrupts the normal mouseup sequence. */
-        const onBlur = (): void => {
-            if (releaseButtons(this.#pendingButtons)) {
-                this.#needsButtonPublish = true;
-            }
-        };
+		/** Retains the latest coordinates and accumulates each reported movement delta. */
+		const onMouseMove = (event: MouseEvent): void => {
+			this.#recordPosition(event);
+			const { movementX, movementY, timeStamp } = event;
+			this.#pendingPointer[Pointer.DeltaX] += movementX;
+			this.#pendingPointer[Pointer.DeltaY] += movementY;
+			this.#queueEvent(MouseEventKind.Moved, timeStamp, 0, movementX, movementY);
+		};
+		/** Converts line or page deltas to pixels before adding them to the pending totals. */
+		const onWheel = (event: WheelEvent): void => {
+			this.#recordPosition(event);
+			const mode = event.deltaMode;
+			let scaleX = 1;
+			let scaleY = 1;
+			if (mode === WheelEvent.DOM_DELTA_LINE) {
+				scaleX = scaleY = wheelPixelsPerLine;
+			} else if (mode === WheelEvent.DOM_DELTA_PAGE) {
+				scaleX = target.innerWidth;
+				scaleY = target.innerHeight;
+			}
+			const deltaX = event.deltaX * scaleX;
+			const deltaY = event.deltaY * scaleY;
+			this.#pendingPointer[Pointer.WheelX] += deltaX;
+			this.#pendingPointer[Pointer.WheelY] += deltaY;
+			this.#queueEvent(MouseEventKind.Scrolled, event.timeStamp, 0, deltaX, deltaY);
+		};
+		/** Releases held buttons when focus loss interrupts the normal mouseup sequence. */
+		const onBlur = (event: Event): void => {
+			const timestamp = event.timeStamp;
+			if (releaseButtons(this.#pendingButtons, (button) => this.#queueEvent(MouseEventKind.Released, timestamp, button))) {
+				this.#needsButtonPublish = true;
+			}
+		};
 
         this.#detachListeners = () => {
             target.removeEventListener('mousedown', onMouseDown);
@@ -224,10 +245,12 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
      *
      * @internal
      */
-    public dispose(): void {
-        this.#detachListeners?.();
-        this.#detachListeners = undefined;
-    }
+	public dispose(): void {
+		this.#detachListeners?.();
+		this.#detachListeners = undefined;
+		this.#pendingEvents.length = 0;
+		this.#pendingEventCount = 0;
+	}
 
     /**
      * Publishes each pending mouse view that has an update or a transient value to clear.
@@ -256,6 +279,21 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
         }
     }
 
+	/**
+	 * Replaces the previous tick's records with captured mouse events.
+	 *
+	 * @internal
+	 */
+	public publishEvents(events: EventStreamWriter<typeof MouseInputEvent.schema>): void {
+		events.clear();
+		const pending = this.#pendingEvents;
+		const count = this.#pendingEventCount;
+		for (let index = 0; index < count; index++) {
+			events.emit(pending[index]);
+		}
+		this.#pendingEventCount = 0;
+	}
+
     /**
      * Records the newest viewport coordinates for the next snapshot.
      *
@@ -273,17 +311,34 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
      * @param event - Mouse event supplying the coordinates and button identifier.
      * @param down - Whether the event puts the button in the down state.
      */
-    #recordButton(event: MouseEvent, down: boolean): void {
-        this.#recordPosition(event);
-        const button = event.button;
-        if (
-            button >= 0 &&
-            button < mouseButtonCount &&
-            recordButton(this.#pendingButtons, button, down)
-        ) {
-            this.#needsButtonPublish = true;
-        }
-    }
+	#recordButton(event: MouseEvent, down: boolean): void {
+		this.#recordPosition(event);
+		const button = event.button;
+		if (
+			button >= 0 &&
+			button < mouseButtonCount &&
+			recordButton(this.#pendingButtons, button, down)
+		) {
+			this.#needsButtonPublish = true;
+			this.#queueEvent(down ? MouseEventKind.Pressed : MouseEventKind.Released, event.timeStamp, button);
+		}
+	}
+
+	#queueEvent(kind: MouseEventKind, timestamp: number, button: number, deltaX = 0, deltaY = 0): void {
+		const index = this.#pendingEventCount++;
+		const row = this.#pendingEvents[index] ??= {
+			kind: 0, button: 0, x: 0, y: 0, deltaX: 0, deltaY: 0, timestamp: 0, sequence: 0
+		};
+		const pointer = this.#pendingPointer;
+		row.kind = kind;
+		row.button = button;
+		row.x = pointer[Pointer.X];
+		row.y = pointer[Pointer.Y];
+		row.deltaX = deltaX;
+		row.deltaY = deltaY;
+		row.timestamp = timestamp;
+		row.sequence = this.#nextSequence();
+	}
 }
 
 /**
@@ -295,4 +350,8 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
  * wheel deltas accumulate between publications, and every reader sees the same
  * accumulated values for the tick.
  */
-export const Mouse = resource(() => new MouseState(), { mainThreadOnly: false });
+export const Mouse = resource(
+	[InputEventSequence],
+	(nextSequence) => new MouseState(nextSequence),
+	{ mainThreadOnly: false }
+);

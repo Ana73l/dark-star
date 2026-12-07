@@ -16,7 +16,7 @@ pnpm add @dark-star/input
 
 ## Usage
 
-`BrowserInput` registers the `Keyboard` and `Mouse` resources and both input systems. Add it to your world builder before systems that read input. Import `BrowserKeyboard` or `BrowserMouse` from the same entry point to install one device.
+`BrowserInput` installs the keyboard and mouse snapshots, event streams, and publishers. Add it to your world builder before systems that read input. Import `BrowserKeyboard` or `BrowserMouse` from the same entry point to install one device.
 
 ```js
 import { createWorld, read, system } from '@dark-star/ecs';
@@ -54,10 +54,14 @@ Pass `KeyboardKey` values to `Keyboard` and `MouseButton` values to `Mouse`. `Ke
 
 A quick tap can report both `pressed()` and `released()` in the same tick. Held state and position carry across ticks, and transition flags and deltas report input for the current tick. Losing window focus releases held keys and buttons.
 
+## Events
+
+Use `read(KeyboardInputEvent)` for individual key transitions and `read(MouseInputEvent)` for individual button, movement, and scroll events. Each stream contains the records for the current tick in capture order. The `timestamp` field holds the browser event time in milliseconds, and `sequence` orders records across both devices within a world. Losing window focus emits a release for each held key and button.
+
 ## Systems
 
-- `publishKeyboard` writes `Keyboard` with held keys and key transitions.
-- `publishMouse` writes `Mouse` with button state, pointer position, movement, and wheel deltas.
+- `publishKeyboard` writes the `Keyboard` snapshot and the `KeyboardInputEvent` stream.
+- `publishMouse` writes the `Mouse` snapshot and the `MouseInputEvent` stream.
 
 The plugins attach listeners to `window` when the main world is built and remove them on disposal. Both systems run on the main thread. The scheduler uses their write access to order publication before later systems that read the same resources. Events that arrive after publication enter the next tick's snapshot.
 

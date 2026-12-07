@@ -2,14 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorld, read, system } from '@dark-star/ecs';
 
 import {
-	BrowserInput, BrowserKeyboard, BrowserMouse, Keyboard, KeyboardKey, Mouse, MouseButton,
+	BrowserInput, BrowserKeyboard, BrowserMouse, InputEventSequence,
+	Keyboard, KeyboardEventKind, KeyboardInputEvent, KeyboardKey,
+	Mouse, MouseButton, MouseEventKind, MouseInputEvent,
 	publishKeyboard, publishMouse
 } from '../src';
 
 let target: EventTarget;
 
-function dispatch(type: string, properties: Record<string, string | number | boolean> = {}): void {
-	target.dispatchEvent(Object.assign(new Event(type), properties));
+function dispatch(type: string, properties: Record<string, string | number | boolean> = {}): number {
+	const event = Object.assign(new Event(type), properties);
+	target.dispatchEvent(event);
+	return event.timeStamp;
 }
 
 beforeEach(() => {
@@ -25,7 +29,8 @@ afterEach(() => {
 describe('Browser input', () => {
 	it('keeps quick taps and held keys while clearing old transitions', async () => {
 		const samples: boolean[][] = [];
-		const sample = system([read(Keyboard)], (keyboard) => {
+		const transitions: number[][][] = [];
+		const sample = system([read(Keyboard), read(KeyboardInputEvent)], (keyboard, events) => {
 			samples.push([
 				keyboard.held(KeyboardKey.Space),
 				keyboard.pressed(KeyboardKey.Space),
@@ -34,20 +39,29 @@ describe('Browser input', () => {
 				keyboard.pressed(KeyboardKey.IntlYen),
 				keyboard.released(KeyboardKey.IntlYen)
 			]);
+			const rows: number[][] = [];
+			for (const [count, { kind, key, timestamp, sequence }] of events) {
+				for (let row = 0; row < count; row++) {
+					rows.push([kind[row], key[row], timestamp[row], sequence[row]]);
+				}
+			}
+			transitions.push(rows);
 		}).after(publishKeyboard);
 		await using world = await createWorld()
 			.registerSystem(sample)
 			.addPlugin(BrowserKeyboard)
 			.build();
 
+		const spaceDown = dispatch('keydown', { code: 'Space', repeat: false });
 		dispatch('keydown', { code: 'Space', repeat: false });
-		dispatch('keyup', { code: 'Space' });
-		dispatch('keydown', { code: 'IntlYen', repeat: false });
+		dispatch('keydown', { code: 'Unidentified', repeat: false });
+		const spaceUp = dispatch('keyup', { code: 'Space' });
+		const yenDown = dispatch('keydown', { code: 'IntlYen', repeat: false });
 		await world.tick();
 
 		dispatch('keydown', { code: 'IntlYen', repeat: true });
 		await world.tick();
-		dispatch('blur');
+		const blur = dispatch('blur');
 		await world.tick();
 		await world.tick();
 
@@ -57,6 +71,77 @@ describe('Browser input', () => {
 			[false, false, false, false, false, true],
 			[false, false, false, false, false, false]
 		]);
+		expect(transitions).toEqual([
+			[
+				[KeyboardEventKind.Pressed, KeyboardKey.Space, spaceDown, 0],
+				[KeyboardEventKind.Released, KeyboardKey.Space, spaceUp, 1],
+				[KeyboardEventKind.Pressed, KeyboardKey.IntlYen, yenDown, 2]
+			],
+			[],
+			[[KeyboardEventKind.Released, KeyboardKey.IntlYen, blur, 3]],
+			[]
+		]);
+	});
+
+	it('publishes individual mouse samples and releases held buttons on blur', async () => {
+		await using world = await createWorld().addPlugin(BrowserMouse).build();
+		const stream = world.events.get(MouseInputEvent)!;
+
+		const movement = dispatch('mousemove', { clientX: 10, clientY: 20, movementX: 3, movementY: -2 });
+		const scroll = dispatch('wheel', { clientX: 14, clientY: 25, deltaX: 0.5, deltaY: -0.5, deltaMode: 2 });
+		const down = dispatch('mousedown', { clientX: 14, clientY: 25, button: MouseButton.Forward });
+		dispatch('mousedown', { clientX: 14, clientY: 25, button: MouseButton.Forward });
+		dispatch('mousedown', { clientX: 14, clientY: 25, button: 7 });
+		expect(stream.count).toBe(0);
+		await world.tick();
+
+		expect(stream.count).toBe(3);
+		expect(stream.get(0)).toMatchObject({
+			kind: MouseEventKind.Moved, x: 10, y: 20, deltaX: 3, deltaY: -2, timestamp: movement, sequence: 0
+		});
+		expect(stream.get(1)).toMatchObject({
+			kind: MouseEventKind.Scrolled, x: 14, y: 25, deltaX: 400, deltaY: -300, timestamp: scroll, sequence: 1
+		});
+		expect(stream.get(2)).toMatchObject({
+			kind: MouseEventKind.Pressed, button: MouseButton.Forward, x: 14, y: 25,
+			deltaX: 0, deltaY: 0, timestamp: down, sequence: 2
+		});
+
+		const blur = dispatch('blur');
+		await world.tick();
+		expect(stream.count).toBe(1);
+		expect(stream.get(0)).toMatchObject({
+			kind: MouseEventKind.Released, button: MouseButton.Forward, x: 14, y: 25,
+			deltaX: 0, deltaY: 0, timestamp: blur, sequence: 3
+		});
+		expect(world.resources.get(Mouse).released(MouseButton.Forward)).toBe(true);
+
+		dispatch('mouseup', { clientX: 14, clientY: 25, button: MouseButton.Forward });
+		await world.tick();
+		expect(stream.count).toBe(0);
+	});
+
+	it('shares sequence numbers between devices and starts a fresh sequence in each world', async () => {
+		await using first = await createWorld().addPlugin(BrowserInput).build();
+		dispatch('keydown', { code: 'Space', repeat: false });
+		await first.tick();
+		expect(first.events.get(KeyboardInputEvent)!.get(0).sequence).toBe(0);
+
+		await using second = await createWorld().addPlugin(BrowserInput).build();
+		dispatch('mousemove', { clientX: 2, clientY: 0, movementX: 2, movementY: 0 });
+		dispatch('keydown', { code: 'ShiftLeft', repeat: false });
+		dispatch('mousemove', { clientX: 7, clientY: 0, movementX: 5, movementY: 0 });
+		await first.tick();
+		await second.tick();
+
+		const firstMouse = first.events.get(MouseInputEvent)!;
+		const secondMouse = second.events.get(MouseInputEvent)!;
+		expect([
+			firstMouse.get(0).sequence, first.events.get(KeyboardInputEvent)!.get(0).sequence, firstMouse.get(1).sequence
+		]).toEqual([1, 2, 3]);
+		expect([
+			secondMouse.get(0).sequence, second.events.get(KeyboardInputEvent)!.get(0).sequence, secondMouse.get(1).sequence
+		]).toEqual([0, 1, 2]);
 	});
 
 	it('accumulates movement and wheel deltas and keeps button edges', async () => {
@@ -129,8 +214,9 @@ describe('Browser input', () => {
 	});
 
 	it('shares the backing buffers at initialization and updates their views in place', () => {
-		const keyboard = Keyboard.create();
-		const mouse = Mouse.create();
+		const nextSequence = InputEventSequence.create();
+		const keyboard = Keyboard.create(nextSequence);
+		const mouse = Mouse.create(nextSequence);
 		keyboard.init();
 		mouse.init();
 
@@ -143,8 +229,9 @@ describe('Browser input', () => {
 
 			expect(keyboardBuffer).toBeInstanceOf(SharedArrayBuffer);
 			expect(keyboardBuffer.byteLength).toBe(183);
-			const keyboardReader = Keyboard.create();
-			const mouseReader = Mouse.create();
+			const workerSequence = InputEventSequence.create();
+			const keyboardReader = Keyboard.create(workerSequence);
+			const mouseReader = Mouse.create(workerSequence);
 			keyboardReader.applyChanges(keyboardBuffer);
 			mouseReader.applyChanges(mouseBuffer);
 
