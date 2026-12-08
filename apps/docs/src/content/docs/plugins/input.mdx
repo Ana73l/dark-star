@@ -172,6 +172,41 @@ const panAndZoom = system([read(Mouse), write(Viewport)], (mouse, viewport) => {
 	.after(publishMouse);
 ```
 
+## Events
+
+Use `read(KeyboardInputEvent)` for individual key transitions and `read(MouseInputEvent)` for individual button presses, releases, movement, and scroll. Each stream has its own records in capture order. Compare `sequence` across both streams to find which event came first. The `timestamp` field holds the browser event time in milliseconds.
+
+### Mouse modifiers
+
+If the player holds Shift while scrolling and releases it before the next tick, the scroll event still records that Shift was held. Each browser mouse event carries its own `modifiers` value, so this also works with `BrowserMouse()` alone.
+
+Pass the value to `hasModifier()` with `InputModifier.Shift`, `InputModifier.Control`, `InputModifier.Alt`, or `InputModifier.Meta`. Combine checks with `&&` to require both keys or `||` to accept either. Releases generated when the window loses focus or a drag loses pointer capture have a `modifiers` value of zero.
+
+This system uses Shift to turn vertical scroll into horizontal panning. It also applies any horizontal scroll the device reports.
+
+```js
+import { f32, read, singleton, system, write } from '@dark-star/ecs';
+import { hasModifier, InputModifier, MouseEventKind, MouseInputEvent, publishMouse } from '@dark-star/input';
+
+const ScrollOffset = singleton({ x: f32, y: f32 });
+
+const panOnScroll = system([read(MouseInputEvent), write(ScrollOffset)], (mouse, offset) => {
+	for (const [count, { kind, modifiers, deltaX, deltaY }] of mouse) {
+		for (let row = 0; row < count; row++) {
+			if (kind[row] === MouseEventKind.Scrolled) {
+				offset.x += deltaX[row];
+				if (hasModifier(modifiers[row], InputModifier.Shift)) {
+					offset.x += deltaY[row];
+				} else {
+					offset.y += deltaY[row];
+				}
+			}
+		}
+	}
+})
+	.after(publishMouse);
+```
+
 ## Systems
 
 Both publishers run on the main thread during `world.tick(deltaSeconds)`. Each declares `write()` access to its snapshot resource and event stream. Input received after publication is available on the next tick.
@@ -192,7 +227,7 @@ Registered by `BrowserMouse()`. Publishes pending button and pointer state. The 
 | Data | System parameter | Published data |
 | --- | --- | --- |
 | [`Mouse`](#mouse) | `write(Mouse)` | Button state, pointer position, movement and wheel deltas |
-| `MouseInputEvent` | `write(MouseInputEvent)` | Individual button, movement, and scroll records |
+| `MouseInputEvent` | `write(MouseInputEvent)` | Individual button, movement, and scroll records with [modifier keys](#mouse-modifiers) |
 
 ### Order input readers
 

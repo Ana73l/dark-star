@@ -3,6 +3,7 @@ import { resource, type DataFromSchema, type EventStreamWriter, type ResourceCha
 import { ButtonFlag, publishButtons, recordButton, releaseButtons } from '../button-state';
 import { allocateInputBuffer } from '../input-buffer';
 import { InputEventSequence } from '../input-event-sequence.resource';
+import { InputModifier } from '../input-modifier';
 
 import { mouseButtonCount } from './mouse-button';
 import type { MouseButton } from './mouse-button';
@@ -33,6 +34,13 @@ const pointerFieldCount = Object.keys(Pointer).length;
 const pointerBytes = pointerFieldCount * Float64Array.BYTES_PER_ELEMENT;
 /** Pixel equivalent used for one line of a line-mode wheel event. */
 const wheelPixelsPerLine = 16;
+
+function readMouseModifiers(event: MouseEvent): number {
+	return (event.shiftKey ? InputModifier.Shift : 0)
+		| (event.ctrlKey ? InputModifier.Control : 0)
+		| (event.altKey ? InputModifier.Alt : 0)
+		| (event.metaKey ? InputModifier.Meta : 0);
+}
 
 /**
  * Holds the published mouse position, movement, wheel deltas, and button flags.
@@ -182,7 +190,7 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 			const { movementX, movementY, timeStamp } = event;
 			this.#pendingPointer[Pointer.DeltaX] += movementX;
 			this.#pendingPointer[Pointer.DeltaY] += movementY;
-			this.#queueEvent(MouseEventKind.Moved, timeStamp, 0, movementX, movementY);
+			this.#queueEvent(MouseEventKind.Moved, timeStamp, 0, readMouseModifiers(event), movementX, movementY);
 		};
 		/** Converts line or page deltas to pixels before adding them to the pending totals. */
 		const onWheel = (event: WheelEvent): void => {
@@ -203,12 +211,12 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 			const deltaY = event.deltaY * scaleY;
 			this.#pendingPointer[Pointer.WheelX] += deltaX;
 			this.#pendingPointer[Pointer.WheelY] += deltaY;
-			this.#queueEvent(MouseEventKind.Scrolled, event.timeStamp, 0, deltaX, deltaY);
+			this.#queueEvent(MouseEventKind.Scrolled, event.timeStamp, 0, readMouseModifiers(event), deltaX, deltaY);
 		};
 		/** Releases held buttons when the surface stops receiving mouseup events. */
 		const releaseButtonsOnInterrupt = (event: Event): void => {
 			const timestamp = event.timeStamp;
-			if (releaseButtons(this.#pendingButtons, (button) => this.#queueEvent(MouseEventKind.Released, timestamp, button))) {
+			if (releaseButtons(this.#pendingButtons, (button) => this.#queueEvent(MouseEventKind.Released, timestamp, button, 0))) {
 				this.#needsButtonPublish = true;
 			}
 		};
@@ -359,18 +367,24 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 			recordButton(this.#pendingButtons, button, down)
 		) {
 			this.#needsButtonPublish = true;
-			this.#queueEvent(down ? MouseEventKind.Pressed : MouseEventKind.Released, event.timeStamp, button);
+			this.#queueEvent(
+				down ? MouseEventKind.Pressed : MouseEventKind.Released,
+				event.timeStamp,
+				button,
+				readMouseModifiers(event)
+			);
 		}
 	}
 
-	#queueEvent(kind: MouseEventKind, timestamp: number, button: number, deltaX = 0, deltaY = 0): void {
+	#queueEvent(kind: MouseEventKind, timestamp: number, button: number, modifiers: number, deltaX = 0, deltaY = 0): void {
 		const index = this.#pendingEventCount++;
 		const row = this.#pendingEvents[index] ??= {
-			kind: 0, button: 0, x: 0, y: 0, deltaX: 0, deltaY: 0, timestamp: 0, sequence: 0
+			kind: 0, button: 0, modifiers: 0, x: 0, y: 0, deltaX: 0, deltaY: 0, timestamp: 0, sequence: 0
 		};
 		const pointer = this.#pendingPointer;
 		row.kind = kind;
 		row.button = button;
+		row.modifiers = modifiers;
 		row.x = pointer[Pointer.X];
 		row.y = pointer[Pointer.Y];
 		row.deltaX = deltaX;

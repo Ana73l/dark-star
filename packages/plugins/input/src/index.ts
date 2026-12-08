@@ -6,6 +6,7 @@
 export { BrowserInput } from './browser-input.plugin';
 export type { BrowserInputOptions } from './browser-input-options';
 export { InputEventSequence } from './input-event-sequence.resource';
+export { hasModifier, InputModifier } from './input-modifier';
 export { BrowserKeyboard } from './keyboard/browser-keyboard.plugin';
 export { KeyboardEventKind, KeyboardInputEvent } from './keyboard/keyboard-input.event';
 export { KeyboardKey } from './keyboard/keyboard-key';

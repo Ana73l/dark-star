@@ -73,6 +73,8 @@ A quick tap can report both `pressed()` and `released()` in the same tick. Held 
 
 Use `read(KeyboardInputEvent)` for individual key transitions and `read(MouseInputEvent)` for individual button, movement, and scroll events. Each stream contains the records for the current tick in capture order. The `timestamp` field holds the browser event time in milliseconds, and `sequence` orders records across both devices within a world. Losing window focus emits a release for each held key and button.
 
+Mouse events include the modifier keys held when each event arrived. Import `hasModifier` and `InputModifier`, then use `hasModifier(modifiers[row], InputModifier.Shift)` when iterating the event columns. The other flags are `Control`, `Alt`, and `Meta`. This also works with `BrowserMouse()` alone. Releases generated on focus or pointer capture loss use a `modifiers` value of zero.
+
 ## Systems
 
 - `publishKeyboard` writes the `Keyboard` snapshot and the `KeyboardInputEvent` stream.

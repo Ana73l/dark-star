@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWorld, read, system } from '@dark-star/ecs';
 
 import {
-	BrowserInput, BrowserKeyboard, BrowserMouse, InputEventSequence,
+	BrowserInput, BrowserKeyboard, BrowserMouse, hasModifier, InputEventSequence, InputModifier,
 	Keyboard, KeyboardEventKind, KeyboardInputEvent, KeyboardKey,
 	Mouse, MouseButton, MouseEventKind, MouseInputEvent,
 	publishKeyboard, publishMouse
@@ -87,9 +87,13 @@ describe('Browser input', () => {
 		await using world = await createWorld().addPlugin(BrowserMouse()).build();
 		const stream = world.events.get(MouseInputEvent)!;
 
-		const movement = dispatch('mousemove', { clientX: 10, clientY: 20, movementX: 3, movementY: -2 });
-		const scroll = dispatch('wheel', { clientX: 14, clientY: 25, deltaX: 0.5, deltaY: -0.5, deltaMode: 2 });
-		const down = dispatch('mousedown', { clientX: 14, clientY: 25, button: MouseButton.Forward });
+		const movement = dispatch('mousemove', {
+			clientX: 10, clientY: 20, movementX: 3, movementY: -2, shiftKey: true, altKey: true
+		});
+		const scroll = dispatch('wheel', {
+			clientX: 14, clientY: 25, deltaX: 0.5, deltaY: -0.5, deltaMode: 2, metaKey: true
+		});
+		const down = dispatch('mousedown', { clientX: 14, clientY: 25, button: MouseButton.Forward, ctrlKey: true });
 		dispatch('mousedown', { clientX: 14, clientY: 25, button: MouseButton.Forward });
 		dispatch('mousedown', { clientX: 14, clientY: 25, button: 7 });
 		expect(stream.count).toBe(0);
@@ -97,14 +101,16 @@ describe('Browser input', () => {
 
 		expect(stream.count).toBe(3);
 		expect(stream.get(0)).toMatchObject({
-			kind: MouseEventKind.Moved, x: 10, y: 20, deltaX: 3, deltaY: -2, timestamp: movement, sequence: 0
+			kind: MouseEventKind.Moved, x: 10, y: 20, deltaX: 3, deltaY: -2, timestamp: movement, sequence: 0,
+			modifiers: InputModifier.Shift | InputModifier.Alt
 		});
 		expect(stream.get(1)).toMatchObject({
-			kind: MouseEventKind.Scrolled, x: 14, y: 25, deltaX: 400, deltaY: -300, timestamp: scroll, sequence: 1
+			kind: MouseEventKind.Scrolled, x: 14, y: 25, deltaX: 400, deltaY: -300, timestamp: scroll, sequence: 1,
+			modifiers: InputModifier.Meta
 		});
 		expect(stream.get(2)).toMatchObject({
 			kind: MouseEventKind.Pressed, button: MouseButton.Forward, x: 14, y: 25,
-			deltaX: 0, deltaY: 0, timestamp: down, sequence: 2
+			deltaX: 0, deltaY: 0, timestamp: down, sequence: 2, modifiers: InputModifier.Control
 		});
 
 		const blur = dispatch('blur');
@@ -112,13 +118,43 @@ describe('Browser input', () => {
 		expect(stream.count).toBe(1);
 		expect(stream.get(0)).toMatchObject({
 			kind: MouseEventKind.Released, button: MouseButton.Forward, x: 14, y: 25,
-			deltaX: 0, deltaY: 0, timestamp: blur, sequence: 3
+			deltaX: 0, deltaY: 0, timestamp: blur, sequence: 3, modifiers: 0
 		});
 		expect(world.resources.get(Mouse).released(MouseButton.Forward)).toBe(true);
 
 		dispatch('mouseup', { clientX: 14, clientY: 25, button: MouseButton.Forward });
 		await world.tick();
 		expect(stream.count).toBe(0);
+	});
+
+	it('reads the modifiers on a physical release from the event column', async () => {
+		const samples: boolean[][] = [];
+		const readModifiers = system([read(MouseInputEvent)], (mouse) => {
+			for (const [count, { modifiers }] of mouse) {
+				for (let row = 0; row < count; row++) {
+					const mask = modifiers[row];
+					samples.push([
+						hasModifier(mask, InputModifier.Shift),
+						hasModifier(mask, InputModifier.Control),
+						hasModifier(mask, InputModifier.Alt),
+						hasModifier(mask, InputModifier.Meta)
+					]);
+				}
+			}
+		})
+			.after(publishMouse);
+		await using world = await createWorld()
+			.addPlugin(BrowserMouse())
+			.registerSystem(readModifiers)
+			.build();
+
+		dispatch('mousedown', { clientX: 0, clientY: 0, button: MouseButton.Primary, shiftKey: true, altKey: true });
+		dispatch('mouseup', {
+			clientX: 0, clientY: 0, button: MouseButton.Primary, shiftKey: true, ctrlKey: true, altKey: true, metaKey: true
+		});
+		await world.tick();
+
+		expect(samples).toEqual([[true, false, true, false], [true, true, true, true]]);
 	});
 
 	it('shares sequence numbers between devices and starts a fresh sequence in each world', async () => {

@@ -27,6 +27,8 @@ export const MouseInputEvent = event({
 	kind: u8,
 	/** `MouseButton` identifier for press and release events. */
 	button: u8,
+	/** Modifier keys held at capture time. Releases generated on blur or capture loss have a value of zero. */
+	modifiers: u8,
 	/** Horizontal position in viewport CSS pixels. */
 	x: f64,
 	/** Vertical position in viewport CSS pixels. */
