@@ -4,6 +4,7 @@
  * Browser keyboard and mouse snapshots, event streams, and publishers for Dark Star ECS.
  */
 export { BrowserInput } from './browser-input.plugin';
+export type { BrowserInputOptions } from './browser-input-options';
 export { InputEventSequence } from './input-event-sequence.resource';
 export { BrowserKeyboard } from './keyboard/browser-keyboard.plugin';
 export { KeyboardEventKind, KeyboardInputEvent } from './keyboard/keyboard-input.event';

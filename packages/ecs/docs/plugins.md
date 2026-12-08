@@ -66,6 +66,51 @@ Workers need the same registration order to identify the components and systems 
 
 Use `before()` and `after()` when a system in one plugin depends on a system in another. See [Systems](systems.md#ordering) for ordering and [World](world.md#build-a-world-with-workers) for the shared worker setup.
 
+## Plugin factories
+
+A plugin factory is a function that takes options and returns a descriptor from `plugin()`. Call the factory and pass its result to `addPlugin()`. For example, the scene plugin above can accept the starting position as an option.
+
+```js
+import { EntityCommands, plugin } from '@dark-star/ecs';
+
+export const ScenePlugin = ({ startX = 10 } = {}) => plugin((builder) => {
+	builder
+		.addPlugin(MovementPlugin)
+		.onStartup([EntityCommands], (commands) => {
+			commands.spawn([Position, Velocity], (position, velocity) => {
+				position.x = startX;
+				velocity.x = 2;
+			});
+		});
+});
+```
+
+Install the configured descriptor with `.addPlugin(ScenePlugin({ startX: 20 }))`.
+
+- Keep the factory and plugin setup synchronous. Use `onStartup()` or a resource's `init()` hook for work that needs the initialized main world.
+- Define components, systems, resources, and event streams at module scope so other plugins and systems can import the same descriptors. If you reuse a configured plugin in several places, keep its returned descriptor and pass that same object to each `addPlugin()` call. The builder deduplicates by descriptor identity.
+- In a multithreaded world, register the same plugins, components, systems, resources, and events in the same order on every thread. Workers call the bootstrap without arguments. Use main-thread options for local initialization. If workers need the resulting values, publish them through shared ECS data.
+
+For example, the browser input factory accepts a DOM element for main-thread listeners. It registers the same input resources and systems when workers call the bootstrap and `target` is undefined.
+
+```js
+// bootstrap.js
+import { createWorld } from '@dark-star/ecs';
+import { BrowserInput } from '@dark-star/input';
+
+export default (target) => createWorld()
+	.useThreads(4, import.meta.url)
+	.addPlugin(BrowserInput({ target }));
+```
+
+```js
+// main.js
+import prepareWorld from './bootstrap.js';
+
+const target = document.querySelector('#game');
+const world = await prepareWorld(target).build();
+```
+
 ## Available plugins
 
 | Plugin | Description |
@@ -74,6 +119,7 @@ Use `before()` and `after()` when a system in one plugin depends on a system in 
 | [`@dark-star/transforms3`](https://ana73l.github.io/dark-star/plugins/transforms3/) | Provides position, rotation, and scale components for 3D worlds. |
 | [`@dark-star/kinematics2`](https://ana73l.github.io/dark-star/plugins/kinematics2/) | Provides 2D velocity and acceleration components and systems that move entities each tick. |
 | [`@dark-star/kinematics3`](https://ana73l.github.io/dark-star/plugins/kinematics3/) | Provides 3D velocity and acceleration components and systems that move entities each tick. |
+| [`@dark-star/input`](https://ana73l.github.io/dark-star/plugins/input/) | Provides browser keyboard and mouse snapshots and event streams. |
 
 ## Plugin metadata
 

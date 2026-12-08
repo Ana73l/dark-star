@@ -4,7 +4,7 @@ import { event, f64, u8 } from '@dark-star/ecs';
 export const MouseEventKind = {
 	/** A button changed from up to down. */
 	Pressed: 0,
-	/** A button changed from down to up, including releases on window blur. */
+	/** A button changed from down to up, including releases when a drag loses capture or the window loses focus. */
 	Released: 1,
 	/** The browser reported pointer movement. */
 	Moved: 2,

@@ -49,7 +49,7 @@ describe('Browser input', () => {
 		}).after(publishKeyboard);
 		await using world = await createWorld()
 			.registerSystem(sample)
-			.addPlugin(BrowserKeyboard)
+			.addPlugin(BrowserKeyboard())
 			.build();
 
 		const spaceDown = dispatch('keydown', { code: 'Space', repeat: false });
@@ -84,7 +84,7 @@ describe('Browser input', () => {
 	});
 
 	it('publishes individual mouse samples and releases held buttons on blur', async () => {
-		await using world = await createWorld().addPlugin(BrowserMouse).build();
+		await using world = await createWorld().addPlugin(BrowserMouse()).build();
 		const stream = world.events.get(MouseInputEvent)!;
 
 		const movement = dispatch('mousemove', { clientX: 10, clientY: 20, movementX: 3, movementY: -2 });
@@ -122,12 +122,12 @@ describe('Browser input', () => {
 	});
 
 	it('shares sequence numbers between devices and starts a fresh sequence in each world', async () => {
-		await using first = await createWorld().addPlugin(BrowserInput).build();
+		await using first = await createWorld().addPlugin(BrowserInput()).build();
 		dispatch('keydown', { code: 'Space', repeat: false });
 		await first.tick();
 		expect(first.events.get(KeyboardInputEvent)!.get(0).sequence).toBe(0);
 
-		await using second = await createWorld().addPlugin(BrowserInput).build();
+		await using second = await createWorld().addPlugin(BrowserInput()).build();
 		dispatch('mousemove', { clientX: 2, clientY: 0, movementX: 2, movementY: 0 });
 		dispatch('keydown', { code: 'ShiftLeft', repeat: false });
 		dispatch('mousemove', { clientX: 7, clientY: 0, movementX: 5, movementY: 0 });
@@ -156,7 +156,7 @@ describe('Browser input', () => {
 		}).after(publishMouse);
 		await using world = await createWorld()
 			.registerSystem(sample)
-			.addPlugin(BrowserMouse)
+			.addPlugin(BrowserMouse())
 			.build();
 
 		dispatch('mousemove', { clientX: 10, clientY: 20, movementX: 3, movementY: -2 });
@@ -183,7 +183,7 @@ describe('Browser input', () => {
 			samples.push(keyboard.pressed(KeyboardKey.W));
 		});
 		await using world = await createWorld()
-			.addPlugin(BrowserKeyboard)
+			.addPlugin(BrowserKeyboard())
 			.registerSystem(sample)
 			.build();
 
@@ -196,14 +196,14 @@ describe('Browser input', () => {
 		const add = vi.spyOn(target, 'addEventListener');
 		const remove = vi.spyOn(target, 'removeEventListener');
 		const world = await createWorld()
-			.addPlugin(BrowserInput)
-			.addPlugin(BrowserKeyboard)
-			.addPlugin(BrowserMouse)
+			.addPlugin(BrowserInput())
+			.addPlugin(BrowserKeyboard())
+			.addPlugin(BrowserMouse())
 			.build();
 
 		await world.dispose();
 
-		expect(world.plugins).toEqual([BrowserInput, BrowserKeyboard, BrowserMouse]);
+		expect(world.plugins).toEqual([BrowserInput(), BrowserKeyboard(), BrowserMouse()]);
 		expect(add.mock.calls.map(([type]) => type)).toEqual([
 			'keydown', 'keyup', 'blur', 'mousedown', 'mouseup', 'mousemove', 'wheel', 'blur'
 		]);
@@ -213,12 +213,87 @@ describe('Browser input', () => {
 		expect(remove).toHaveBeenCalledTimes(add.mock.calls.length);
 	});
 
+	it('resolves an element selector at startup and scopes both input devices', async () => {
+		const surface = new EventTarget();
+		const outside = new EventTarget();
+		const querySelector = vi.fn(() => surface);
+		vi.stubGlobal('document', { querySelector });
+		vi.stubGlobal('HTMLElement', EventTarget);
+		const input = BrowserInput({ target: '#game' });
+		expect(querySelector).not.toHaveBeenCalled();
+
+		await using world = await createWorld().addPlugin(input).build();
+		expect(querySelector).toHaveBeenCalledWith('#game');
+		const keyboard = world.resources.get(Keyboard);
+		const mouse = world.resources.get(Mouse);
+
+		dispatch('keydown', { code: 'KeyW' });
+		dispatch('mousedown', { clientX: 10, clientY: 20, button: MouseButton.Primary });
+		const outsideWheel = Object.assign(new Event('wheel', { cancelable: true }), { deltaY: 40 });
+		expect(outside.dispatchEvent(outsideWheel)).toBe(true);
+		await world.tick();
+		expect(keyboard.held(KeyboardKey.W)).toBe(false);
+		expect(mouse.held(MouseButton.Primary)).toBe(false);
+		expect(mouse.wheelY).toBe(0);
+
+		surface.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyW' }));
+		surface.dispatchEvent(Object.assign(new Event('mousedown'), {
+			clientX: 10, clientY: 20, button: MouseButton.Primary
+		}));
+		const wheel = Object.assign(new Event('wheel', { cancelable: true }), {
+			clientX: 10, clientY: 20, deltaX: 0, deltaY: 15, deltaMode: 0
+		});
+		expect(surface.dispatchEvent(wheel)).toBe(false);
+		await world.tick();
+		expect(keyboard.held(KeyboardKey.W)).toBe(true);
+		expect(mouse.held(MouseButton.Primary)).toBe(true);
+		expect(mouse.wheelY).toBe(15);
+
+		dispatch('blur');
+		await world.tick();
+		expect(keyboard.released(KeyboardKey.W)).toBe(true);
+		expect(mouse.released(MouseButton.Primary)).toBe(true);
+	});
+
+	it('fails to build when a configured selector matches no element', async () => {
+		vi.stubGlobal('document', { querySelector: () => null });
+		const builder = createWorld().addPlugin(BrowserInput({ target: '#missing' }));
+		await expect(builder.build()).rejects.toThrow('Browser input target not found: #missing');
+	});
+
+	it('allows the keyboard and mouse to use different element targets', async () => {
+		const keyboardTarget = new EventTarget();
+		const mouseTarget = new EventTarget();
+		const builder = createWorld()
+			.addPlugin(BrowserKeyboard({ target: keyboardTarget as HTMLElement }))
+			.addPlugin(BrowserMouse({ target: mouseTarget as HTMLElement }));
+		await using world = await builder.build();
+
+		mouseTarget.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyW' }));
+		keyboardTarget.dispatchEvent(Object.assign(new Event('mousedown'), {
+			clientX: 10, clientY: 20, button: MouseButton.Primary
+		}));
+		await world.tick();
+		expect(world.resources.get(Keyboard).held(KeyboardKey.W)).toBe(false);
+		expect(world.resources.get(Mouse).held(MouseButton.Primary)).toBe(false);
+
+		keyboardTarget.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyW' }));
+		mouseTarget.dispatchEvent(Object.assign(new Event('mousedown'), {
+			clientX: 10, clientY: 20, button: MouseButton.Primary
+		}));
+		await world.tick();
+		expect(world.resources.get(Keyboard).held(KeyboardKey.W)).toBe(true);
+		expect(world.resources.get(Mouse).held(MouseButton.Primary)).toBe(true);
+	});
+
 	it('shares the backing buffers at initialization and updates their views in place', () => {
 		const nextSequence = InputEventSequence.create();
 		const keyboard = Keyboard.create(nextSequence);
 		const mouse = Mouse.create(nextSequence);
 		keyboard.init();
 		mouse.init();
+		keyboard.attach();
+		mouse.attach();
 
 		try {
 			const keyboardBuffer = keyboard.drainChanges();

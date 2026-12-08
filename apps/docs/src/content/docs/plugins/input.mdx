@@ -15,7 +15,7 @@ Add the plugin to a project that already uses `@dark-star/ecs`.
 
 ## Usage
 
-Pass `BrowserInput` from `@dark-star/input` to `addPlugin()` before registering systems that read input. The plugin registers the `Keyboard` and `Mouse` resources and their publication systems. Use `BrowserKeyboard` or `BrowserMouse` from the same entry point to install one device.
+Call `BrowserInput()` and pass the result to `addPlugin()`. Register it before input readers to use the default system order, or [declare the order explicitly](#order-input-readers). Use `BrowserKeyboard()` or `BrowserMouse()` to install one device.
 
 ```js
 import { createWorld, read, system } from '@dark-star/ecs';
@@ -31,14 +31,61 @@ const showInput = system([read(Keyboard), read(Mouse)], (keyboard, mouse) => {
 });
 
 const world = await createWorld()
-	.addPlugin(BrowserInput)
+	.addPlugin(BrowserInput())
 	.registerSystem(showInput)
 	.build();
 ```
 
-Call `world.tick(deltaSeconds)` from your browser frame loop. The plugins attach `window` listeners when the main world is built and remove them when it is disposed.
+Call `world.tick(deltaSeconds)` from your browser frame loop. The plugins attach listeners when the main world builds and remove them on disposal.
 
 For a multithreaded world, register the plugins and reader systems in the shared bootstrap. The main thread collects browser events and ECS workers read the published snapshot. [Multithreading guide](/dark-star/guides/ecs/threading/#share-a-bootstrap-across-threads)
+
+### Choose an input target
+
+The factories listen on `window` by default. Pass an HTML element or a CSS selector to scope input to a particular surface.
+
+```js
+const world = await createWorld()
+	.addPlugin(BrowserInput({ target: '#game' }))
+	.registerSystem(showInput)
+	.build();
+```
+
+The selector must match an HTML element when the main world builds. Keyboard input follows focus on the surface and its descendants. Use `tabindex="0"` to make a surface focusable if needed. Mouse drags that begin on the surface stay captured when they leave it. Wheel input on the surface cancels native scrolling, and mouse coordinates are measured in viewport CSS pixels.
+
+Use `BrowserKeyboard({ target })` and `BrowserMouse({ target })` to configure devices independently. For a threaded world, the main thread can pass an element to the shared bootstrap. Workers call the bootstrap without arguments. [Plugin factories](/dark-star/guides/ecs/plugins/#plugin-factories)
+
+## Input identifiers
+
+### `KeyboardKey`
+
+Import `KeyboardKey` from `@dark-star/input`. Pass a member to `held()`, `pressed()`, or `released()` on the keyboard snapshot. The `key` field of `KeyboardInputEvent` uses the same identifiers.
+
+Keys identify physical positions using the browser's `KeyboardEvent.code`. For example, `KeyboardKey.W` matches `KeyW` across keyboard layouts, even when that position produces a different character.
+
+| Keys | Examples |
+| --- | --- |
+| Letters and number row | `KeyboardKey.W`, `KeyboardKey.Digit1` |
+| Navigation and editing | `KeyboardKey.ArrowUp`, `KeyboardKey.Home`, `KeyboardKey.Delete` |
+| Modifiers by side | `KeyboardKey.ShiftLeft`, `KeyboardKey.ShiftRight`, `KeyboardKey.ControlLeft` |
+| Numeric keypad | `KeyboardKey.Numpad1`, `KeyboardKey.NumpadEnter` |
+| Function and international keys | `KeyboardKey.F24`, `KeyboardKey.IntlYen`, `KeyboardKey.KanaMode` |
+
+Use the named constants in code. The complete list is in the [`KeyboardKey` API reference](/dark-star/api/dark-star/input/variables/keyboardkey/).
+
+### `MouseButton`
+
+Import `MouseButton` from `@dark-star/input`. Pass a member to `held()`, `pressed()`, or `released()` on the mouse snapshot. The `button` field of `MouseInputEvent` uses these identifiers for press and release records.
+
+| Identifier | Value | Usual role |
+| --- | --- | --- |
+| `MouseButton.Primary` | `0` | Primary click, commonly the left button |
+| `MouseButton.Middle` | `1` | Auxiliary click, commonly pressing the scroll wheel |
+| `MouseButton.Secondary` | `2` | Secondary click, commonly the right button |
+| `MouseButton.Back` | `3` | Browser back |
+| `MouseButton.Forward` | `4` | Browser forward |
+
+The identifiers follow configured button roles. A left-handed setup can put the primary role on the right button. Read `mouse.wheelX` and `mouse.wheelY` for scroll input. [`MouseButton` API reference](/dark-star/api/dark-star/input/variables/mousebutton/)
 
 ## Resources
 
@@ -46,7 +93,7 @@ A quick tap can set both `pressed()` and `released()` in the same tick. The held
 
 ### `Keyboard`
 
-Declare `read(Keyboard)` to inspect physical keys. Pass a `KeyboardKey` to each method. `KeyboardKey.W` identifies the position browsers report as `KeyW` across keyboard layouts. The set includes international keys and function keys through F24. Browser auto-repeat leaves the held state in place without adding press transitions.
+Declare `read(Keyboard)` to inspect physical keys. Pass a [`KeyboardKey`](#keyboardkey) to each method. Browser auto-repeat leaves the held state in place without adding press transitions.
 
 | Method | Return type | Description |
 | --- | --- | --- |
@@ -54,9 +101,45 @@ Declare `read(Keyboard)` to inspect physical keys. Pass a `KeyboardKey` to each 
 | `pressed(key)` | `boolean` | Whether the key went down at least once since the previous publication. |
 | `released(key)` | `boolean` | Whether the key went up at least once since the previous publication. |
 
+Use `held()` for continuous WASD movement. The keyboard system sets `Velocity2` on entities tagged `KeyboardControlled`, using each entity's `MoveSpeed` in world units per second. Kinematics then uses the tick delta to update the shared `Position2` component. [2D kinematics](/dark-star/plugins/kinematics2/)
+
+```js
+import { component, f32, query, read, tag, write } from '@dark-star/ecs';
+import { Keyboard, KeyboardKey, publishKeyboard } from '@dark-star/input';
+import { Velocity2, integrateVelocity2 } from '@dark-star/kinematics2';
+
+const KeyboardControlled = tag();
+const MoveSpeed = component({ unitsPerSecond: f32 });
+
+const setKeyboardVelocity = query()
+	.with(KeyboardControlled, MoveSpeed, Velocity2)
+	.select(read(MoveSpeed), write(Velocity2))
+	.system([read(Keyboard)], (rows, keyboard) => {
+		const horizontal = Number(keyboard.held(KeyboardKey.D)) - Number(keyboard.held(KeyboardKey.A));
+		const vertical = Number(keyboard.held(KeyboardKey.S)) - Number(keyboard.held(KeyboardKey.W));
+		const directionLength = Math.sqrt(horizontal * horizontal + vertical * vertical);
+		const inverseLength = directionLength === 0 ? 0 : 1 / directionLength;
+		const directionX = horizontal * inverseLength;
+		const directionY = vertical * inverseLength;
+
+		for (const [count, speeds, velocities] of rows) {
+			const { unitsPerSecond } = speeds;
+			const { x, y } = velocities;
+			for (let row = 0; row < count; row++) {
+				x[row] = directionX * unitsPerSecond[row];
+				y[row] = directionY * unitsPerSecond[row];
+			}
+		}
+	})
+	.after(publishKeyboard)
+	.before(integrateVelocity2);
+```
+
+Normalizing the direction keeps diagonal movement at the entity's configured speed. The system sets velocity to zero when the player releases the movement keys. This example uses a coordinate system where Y increases downward.
+
 ### `Mouse`
 
-Declare `read(Mouse)` to inspect mouse buttons, coordinates, movement, and scroll. Pass a `MouseButton`, such as `MouseButton.Primary`, to the button methods. Position carries across ticks. Movement and wheel deltas report input collected since the previous publication and return to zero when there is no new movement or scroll.
+Declare `read(Mouse)` to inspect mouse buttons, coordinates, movement, and scroll. Pass a [`MouseButton`](#mousebutton) to the button methods. Position carries across ticks. Movement and wheel deltas report input collected since the previous publication and return to zero when there is no new movement or scroll.
 
 | Read | Type | Description |
 | --- | --- | --- |
@@ -69,24 +152,88 @@ Declare `read(Mouse)` to inspect mouse buttons, coordinates, movement, and scrol
 
 Line-mode wheel events use 16 pixels per line. Page-mode events use the viewport width for horizontal scroll and the viewport height for vertical scroll.
 
+Use the movement deltas to pan while the primary button is held and the wheel delta to zoom. The snapshot already contains the total movement and scroll since the previous publication.
+
+```js
+import { f32, read, singleton, system, write } from '@dark-star/ecs';
+import { Mouse, MouseButton, publishMouse } from '@dark-star/input';
+
+const Viewport = singleton({ offsetX: f32, offsetY: f32, zoom: f32 });
+
+const panAndZoom = system([read(Mouse), write(Viewport)], (mouse, viewport) => {
+	if (mouse.held(MouseButton.Primary)) {
+		viewport.offsetX += mouse.deltaX;
+		viewport.offsetY += mouse.deltaY;
+	}
+	if (mouse.wheelY !== 0) {
+		viewport.zoom = Math.max(0.25, Math.min(4, viewport.zoom - mouse.wheelY * 0.001));
+	}
+})
+	.after(publishMouse);
+```
+
 ## Systems
 
-Both systems run on the main thread during `world.tick(deltaSeconds)`. Their write access orders them before later systems that read the same resource. Events received after publication are picked up on the next tick.
-
-Import `publishKeyboard` and `publishMouse` from `@dark-star/input` to order a reader explicitly with `.after(publishKeyboard)` or `.after(publishMouse)`.
+Both publishers run on the main thread during `world.tick(deltaSeconds)`. Each declares `write()` access to its snapshot resource and event stream. Input received after publication is available on the next tick.
 
 ### `publishKeyboard`
 
-Registered by `BrowserKeyboard`. Publishes the pending keyboard state and clears expired press and release transitions. Held keys stay down across ticks until released.
+Registered by `BrowserKeyboard()`. Publishes the pending keyboard state and clears expired press and release transitions. Held keys stay down across ticks until released.
 
-| Data | Access | Fields |
+| Data | System parameter | Published data |
 | --- | --- | --- |
-| [`Keyboard`](#keyboard) | Read and write (`write`) | Held state, press and release transitions |
+| [`Keyboard`](#keyboard) | `write(Keyboard)` | Held state, press and release flags |
+| `KeyboardInputEvent` | `write(KeyboardInputEvent)` | Individual key press and release records |
 
 ### `publishMouse`
 
-Registered by `BrowserMouse`. Publishes pending button and pointer state. The system updates each part independently when input arrives or when a previous tick's transitions or deltas need clearing.
+Registered by `BrowserMouse()`. Publishes pending button and pointer state. The system updates each part independently when input arrives or when a previous tick's transitions or deltas need clearing.
 
-| Data | Access | Fields |
+| Data | System parameter | Published data |
 | --- | --- | --- |
-| [`Mouse`](#mouse) | Read and write (`write`) | Button state, pointer position, movement and wheel deltas |
+| [`Mouse`](#mouse) | `write(Mouse)` | Button state, pointer position, movement and wheel deltas |
+| `MouseInputEvent` | `write(MouseInputEvent)` | Individual button, movement, and scroll records |
+
+### Order input readers
+
+When you add the plugin first, the scheduler uses the publishers' `write()` access and the readers' `read()` access to publish input before the readers run. The examples declare that order with `.after(publishKeyboard)` and `.after(publishMouse)`, so you can also register the readers first. The keyboard system runs before `integrateVelocity2` so movement uses the new velocity in the same tick.
+
+```js
+import { EntityCommands, createWorld } from '@dark-star/ecs';
+import { BrowserInput } from '@dark-star/input';
+import { Kinematics2 } from '@dark-star/kinematics2';
+import { Position2 } from '@dark-star/transforms2';
+
+const world = await createWorld()
+	.addPlugin(Kinematics2)
+	.registerComponent(KeyboardControlled)
+	.registerComponent(MoveSpeed)
+	.registerComponent(Viewport, { offsetX: 0, offsetY: 0, zoom: 1 })
+	.registerSystem(setKeyboardVelocity)
+	.registerSystem(panAndZoom)
+	.addPlugin(BrowserInput())
+	.build();
+
+await world.execute([EntityCommands], (commands) => {
+	// Player
+	commands.spawn([Position2, Velocity2, MoveSpeed, KeyboardControlled], (position, velocity, speed) => {
+		position.x = 0;
+		position.y = 0;
+		velocity.x = 0;
+		velocity.y = 0;
+		speed.unitsPerSecond = 240;
+	});
+
+	// Crate
+	commands.spawn([Position2], (position) => {
+		position.x = 120;
+		position.y = 0;
+	});
+});
+```
+
+The player and crate share `Position2` for systems such as rendering. The player's `KeyboardControlled` tag selects it for input, and its `MoveSpeed` sets how fast it moves.
+
+## API reference
+
+[`@dark-star/input` API reference](/dark-star/api/dark-star/input/)

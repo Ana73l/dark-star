@@ -16,7 +16,7 @@ pnpm add @dark-star/input
 
 ## Usage
 
-`BrowserInput` installs the keyboard and mouse snapshots, event streams, and publishers. Add it to your world builder before systems that read input. Import `BrowserKeyboard` or `BrowserMouse` from the same entry point to install one device.
+`BrowserInput()` creates a plugin that installs the keyboard and mouse snapshots, event streams, and publishers. Add it to your world builder before systems that read input. Use `BrowserKeyboard()` or `BrowserMouse()` to install one device.
 
 ```js
 import { createWorld, read, system } from '@dark-star/ecs';
@@ -32,12 +32,27 @@ const inspectInput = system([read(Keyboard), read(Mouse)], (keyboard, mouse) => 
 });
 
 const world = await createWorld()
-	.addPlugin(BrowserInput)
+	.addPlugin(BrowserInput())
 	.registerSystem(inspectInput)
 	.build();
 ```
 
 Call `world.tick(deltaSeconds)` from your browser's frame loop. For a multithreaded world, put the builder configuration in the shared bootstrap used by the main world and its workers.
+
+### Choose an input target
+
+The factories listen on `window` by default. Pass an HTML element or a CSS selector to collect input on a specific surface.
+
+```js
+const world = await createWorld()
+	.addPlugin(BrowserInput({ target: '#game' }))
+	.registerSystem(inspectInput)
+	.build();
+```
+
+The selector must match an HTML element when the main world builds. Make the surface focusable, for example with `tabindex="0"`, to receive keyboard input when it or one of its descendants has focus. Mouse drags that begin on the surface stay captured when they leave it, and wheel events on the surface cancel native scrolling. Coordinates remain in viewport CSS pixels.
+
+Use the same `target` option with `BrowserKeyboard()` and `BrowserMouse()` to configure the devices independently. In a shared bootstrap, you can pass an element as an argument when building the main world. Workers call the bootstrap without arguments and read the published snapshot. [Plugin factories](https://ana73l.github.io/dark-star/guides/ecs/plugins/#plugin-factories)
 
 ## Resources
 
@@ -52,7 +67,7 @@ Pass `KeyboardKey` values to `Keyboard` and `MouseButton` values to `Mouse`. `Ke
 | `Mouse` | `deltaX`, `deltaY` | Sum of reported mouse movement since the previous publication. |
 | `Mouse` | `wheelX`, `wheelY` | Accumulated wheel deltas in pixels. Line-mode scroll uses 16 pixels per line, and page-mode scroll uses the viewport dimensions. |
 
-A quick tap can report both `pressed()` and `released()` in the same tick. Held state and position carry across ticks, and transition flags and deltas report input for the current tick. Losing window focus releases held keys and buttons.
+A quick tap can report both `pressed()` and `released()` in the same tick. Held state and position carry across ticks, and transition flags and deltas report input for the current tick. Losing window focus releases held keys and buttons. Moving focus outside a keyboard target releases its held keys.
 
 ## Events
 
@@ -63,7 +78,7 @@ Use `read(KeyboardInputEvent)` for individual key transitions and `read(MouseInp
 - `publishKeyboard` writes the `Keyboard` snapshot and the `KeyboardInputEvent` stream.
 - `publishMouse` writes the `Mouse` snapshot and the `MouseInputEvent` stream.
 
-The plugins attach listeners to `window` when the main world is built and remove them on disposal. Both systems run on the main thread. The scheduler uses their write access to order publication before later systems that read the same resources. Events that arrive after publication enter the next tick's snapshot.
+The plugins attach listeners when the main world builds and remove them on disposal. Both systems run on the main thread. The scheduler uses their write access to order publication before later systems that read the same resources. Events that arrive after publication enter the next tick's snapshot.
 
 Import the publication systems from `@dark-star/input` to declare explicit ordering with `.after(publishKeyboard)` or `.after(publishMouse)`.
 

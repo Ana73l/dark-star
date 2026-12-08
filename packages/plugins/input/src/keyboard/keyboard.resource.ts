@@ -16,7 +16,7 @@ type KeyboardInputRow = DataFromSchema<{
  * Holds the published state of each physical key for the current ECS tick.
  *
  * @remarks
- * The main-world instance collects window events in a pending buffer. The
+ * The main-world instance collects browser events in a pending buffer. The
  * keyboard publisher copies changes into the snapshot, which ECS workers view
  * through the backing buffer they receive during initialization.
  */
@@ -69,18 +69,14 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
      * Reports whether the key went up at least once since the previous publication.
      *
      * @param key - Physical key from `KeyboardKey`.
-     * @returns True when a keyup event or window focus loss released the key.
+     * @returns True when a keyup event or focus loss released the key.
      */
     public released(key: KeyboardKey): boolean {
         return (this.#keys[key] & ButtonFlag.Released) !== 0;
     }
 
     /**
-     * Allocates one flag byte per key in each buffer and attaches the window listeners.
-     *
-     * @remarks
-     * The main world calls this hook. In a host without a window, the buffers provide
-     * an empty keyboard snapshot.
+     * Allocates one flag byte per key in the pending and published buffers.
      *
      * @internal
      */
@@ -89,12 +85,22 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
         this.applyChanges(buffer);
         this.#initialBuffer = buffer;
         this.#pending = new Uint8Array(keyboardKeyCount);
+    }
 
+    /**
+     * Starts collecting keyboard events after the main world initializes the resource.
+     *
+     * @param element - Optional focused surface for key events. Defaults to the window.
+     * @internal
+     */
+    public attach(element?: HTMLElement): void {
         if (typeof window === 'undefined') {
             return;
         }
 
-        const target = window;
+        this.#detachListeners?.();
+        const view = window;
+        const target: GlobalEventHandlers = element ?? view;
 		/** Records the first keydown in a press and ignores repeated keydown events. */
 		const onKeyDown = (event: KeyboardEvent): void => {
 			if (!event.repeat) {
@@ -104,22 +110,30 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
 		const onKeyUp = (event: KeyboardEvent): void => {
 			this.#record(event.code, false, event.timeStamp);
 		};
-		/** Releases held keys on blur even when the window misses their keyup events. */
-		const onBlur = (event: Event): void => {
+		/** Releases held keys when the surface stops receiving keyup events. */
+		const releaseKeys = (event: Event): void => {
 			const timestamp = event.timeStamp;
 			if (releaseButtons(this.#pending, (key) => this.#queueEvent(KeyboardEventKind.Released, key, timestamp))) {
 				this.#needsPublish = true;
+			}
+		};
+		const onFocusOut = (event: FocusEvent): void => {
+			const next = event.relatedTarget;
+			if (!(next instanceof Node) || !element?.contains(next)) {
+				releaseKeys(event);
 			}
 		};
 
         this.#detachListeners = () => {
             target.removeEventListener('keydown', onKeyDown);
             target.removeEventListener('keyup', onKeyUp);
-            target.removeEventListener('blur', onBlur);
+            view.removeEventListener('blur', releaseKeys);
+            element?.removeEventListener('focusout', onFocusOut);
         };
         target.addEventListener('keydown', onKeyDown);
         target.addEventListener('keyup', onKeyUp);
-        target.addEventListener('blur', onBlur);
+        view.addEventListener('blur', releaseKeys);
+        element?.addEventListener('focusout', onFocusOut);
     }
 
     /**
@@ -215,10 +229,12 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
  * Provides held, pressed, and released state for physical keyboard keys.
  *
  * @remarks
- * Register `BrowserKeyboard` or `BrowserInput`, then use `read(Keyboard)` in
+ * Install `BrowserKeyboard()` or `BrowserInput()`, then use `read(Keyboard)` in
  * systems on the main thread or ECS workers. Each reader sees the same snapshot
  * for that tick. Reading a press or release leaves the transition available to
  * other systems throughout the tick.
+ *
+ * @inlineType KeyboardState
  */
 export const Keyboard = resource(
 	[InputEventSequence],

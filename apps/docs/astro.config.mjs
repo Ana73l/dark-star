@@ -7,6 +7,7 @@ import { linkPackageDocs, packageDocs, prepareGuides, systemParameterPages, wrap
 
 const site = 'https://ana73l.github.io';
 const base = '/dark-star';
+const pluginPackages = ['transforms2', 'transforms3', 'kinematics2', 'kinematics3', 'input'];
 
 const guide = [
 	{ label: 'Overview', slug: 'guides' },
@@ -84,13 +85,7 @@ export default defineConfig({
 				{
 					label: 'Plugins',
 					collapsed: true,
-					items: [
-						{ slug: 'plugins/transforms2' },
-						{ slug: 'plugins/transforms3' },
-						{ slug: 'plugins/kinematics2' },
-						{ slug: 'plugins/kinematics3' },
-						{ slug: 'plugins/input' },
-					],
+					items: pluginPackages.map((name) => ({ slug: `plugins/${name}` })),
 				},
 				{ label: 'Supporting libraries', collapsed: true, items: libraries },
 				typeDocSidebarGroup,
@@ -98,7 +93,10 @@ export default defineConfig({
 			],
 			plugins: [
 				starlightTypeDoc({
-					entryPoints: packageDocs.map(({ name }) => `../../packages/${name}`),
+					entryPoints: [
+						...packageDocs.map(({ name }) => `../../packages/${name}`),
+						...pluginPackages.map((name) => `../../packages/plugins/${name}`),
+					],
 					tsconfig: '../../tsconfig.json',
 					sidebar: { label: 'API Reference', collapsed: true },
 					typeDoc: {

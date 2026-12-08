@@ -4,7 +4,7 @@ import { event, f64, u8, u16 } from '@dark-star/ecs';
 export const KeyboardEventKind = {
 	/** The key changed from up to down. */
 	Pressed: 0,
-	/** The key changed from down to up, including releases on window blur. */
+	/** The key changed from down to up, including releases when focus leaves the keyboard target or window. */
 	Released: 1
 } as const;
 

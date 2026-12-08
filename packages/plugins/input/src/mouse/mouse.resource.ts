@@ -136,18 +136,14 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
      * Reports whether the button went up at least once since the previous publication.
      *
      * @param button - Button identifier from `MouseButton`.
-     * @returns True when a mouseup event or window focus loss released the button.
+     * @returns True when a mouseup event, canceled drag, or focus loss released the button.
      */
     public released(button: MouseButton): boolean {
         return (this.#buttons[button] & ButtonFlag.Released) !== 0;
     }
 
     /**
-     * Allocates the published buffer and pending state, then attaches window listeners.
-     *
-     * @remarks
-     * In a host without a window, the published views start at zero and the resource
-     * receives no DOM input.
+     * Allocates the published buffer and the main world's pending state.
      *
      * @internal
      */
@@ -157,12 +153,23 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
         this.#initialBuffer = buffer;
         this.#pendingPointer = new Float64Array(pointerFieldCount);
         this.#pendingButtons = new Uint8Array(mouseButtonCount);
+    }
 
+    /**
+     * Starts collecting mouse events after the main world initializes the resource.
+     *
+     * @param element - Optional surface for mouse input. Defaults to the window.
+     * @internal
+     */
+    public attach(element?: HTMLElement): void {
         if (typeof window === 'undefined') {
             return;
         }
 
-        const target = window;
+        this.#detachListeners?.();
+        const view = window;
+        const target: GlobalEventHandlers = element ?? view;
+        let capturedPointer: number | undefined;
         const onMouseDown = (event: MouseEvent): void => {
             this.#recordButton(event, true);
         };
@@ -179,6 +186,9 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 		};
 		/** Converts line or page deltas to pixels before adding them to the pending totals. */
 		const onWheel = (event: WheelEvent): void => {
+			if (element) {
+				event.preventDefault();
+			}
 			this.#recordPosition(event);
 			const mode = event.deltaMode;
 			let scaleX = 1;
@@ -186,8 +196,8 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 			if (mode === WheelEvent.DOM_DELTA_LINE) {
 				scaleX = scaleY = wheelPixelsPerLine;
 			} else if (mode === WheelEvent.DOM_DELTA_PAGE) {
-				scaleX = target.innerWidth;
-				scaleY = target.innerHeight;
+				scaleX = view.innerWidth;
+				scaleY = view.innerHeight;
 			}
 			const deltaX = event.deltaX * scaleX;
 			const deltaY = event.deltaY * scaleY;
@@ -195,12 +205,36 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 			this.#pendingPointer[Pointer.WheelY] += deltaY;
 			this.#queueEvent(MouseEventKind.Scrolled, event.timeStamp, 0, deltaX, deltaY);
 		};
-		/** Releases held buttons when focus loss interrupts the normal mouseup sequence. */
-		const onBlur = (event: Event): void => {
+		/** Releases held buttons when the surface stops receiving mouseup events. */
+		const releaseButtonsOnInterrupt = (event: Event): void => {
 			const timestamp = event.timeStamp;
 			if (releaseButtons(this.#pendingButtons, (button) => this.#queueEvent(MouseEventKind.Released, timestamp, button))) {
 				this.#needsButtonPublish = true;
 			}
+		};
+		/** Capture a real mouse drag while retaining mouse events for every button edge. */
+		const onPointerDown = (event: PointerEvent): void => {
+			if (element && event.pointerType === 'mouse' && event.isTrusted) {
+				element.setPointerCapture(event.pointerId);
+				capturedPointer = event.pointerId;
+			}
+		};
+		const onLostPointerCapture = (event: PointerEvent): void => {
+			if (capturedPointer === event.pointerId) {
+				capturedPointer = undefined;
+				releaseButtonsOnInterrupt(event);
+			}
+		};
+		const releaseCapture = (): void => {
+			const pointer = capturedPointer;
+			capturedPointer = undefined;
+			if (pointer !== undefined && element?.hasPointerCapture(pointer)) {
+				element.releasePointerCapture(pointer);
+			}
+		};
+		const onBlur = (event: Event): void => {
+			releaseButtonsOnInterrupt(event);
+			releaseCapture();
 		};
 
         this.#detachListeners = () => {
@@ -208,13 +242,18 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
             target.removeEventListener('mouseup', onMouseUp);
             target.removeEventListener('mousemove', onMouseMove);
             target.removeEventListener('wheel', onWheel);
-            target.removeEventListener('blur', onBlur);
+            view.removeEventListener('blur', onBlur);
+            element?.removeEventListener('pointerdown', onPointerDown);
+            element?.removeEventListener('lostpointercapture', onLostPointerCapture);
+            releaseCapture();
         };
         target.addEventListener('mousedown', onMouseDown);
         target.addEventListener('mouseup', onMouseUp);
         target.addEventListener('mousemove', onMouseMove);
-        target.addEventListener('wheel', onWheel, { passive: true });
-        target.addEventListener('blur', onBlur);
+        target.addEventListener('wheel', onWheel, { passive: element === undefined });
+        view.addEventListener('blur', onBlur);
+        element?.addEventListener('pointerdown', onPointerDown);
+        element?.addEventListener('lostpointercapture', onLostPointerCapture);
     }
 
     /**
@@ -345,10 +384,12 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
  * Provides the tick snapshot of mouse buttons, position, movement, and wheel input.
  *
  * @remarks
- * Register `BrowserMouse` or `BrowserInput`, then use `read(Mouse)` in systems
+ * Install `BrowserMouse()` or `BrowserInput()`, then use `read(Mouse)` in systems
  * on the main thread or ECS workers. Position is the latest sample. Motion and
  * wheel deltas accumulate between publications, and every reader sees the same
  * accumulated values for the tick.
+ *
+ * @inlineType MouseState
  */
 export const Mouse = resource(
 	[InputEventSequence],

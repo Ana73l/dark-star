@@ -5,3 +5,4 @@
  * Each plugin installs a device resource, event stream, and publication system.
  */
 export { BrowserInput, BrowserKeyboard, BrowserMouse, publishKeyboard, publishMouse } from './index';
+export type { BrowserInputOptions } from './index';
