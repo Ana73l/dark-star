@@ -1,22 +1,36 @@
 import { event, f64, u8 } from '@dark-star/ecs';
 
-/** Mouse samples and button transitions recorded by the browser mouse plugin. */
+/** Mouse samples, button transitions, and pointer lifecycle events recorded by the browser mouse plugin. */
 export const MouseEventKind = {
 	/** A button changed from up to down. */
 	Pressed: 0,
-	/** A button changed from down to up, including releases when a drag loses capture or the window loses focus. */
+	/** A browser mouseup event changed a tracked button from down to up. */
 	Released: 1,
 	/** The browser reported pointer movement. */
 	Moved: 2,
 	/** The browser reported horizontal or vertical scrolling. */
-	Scrolled: 3
+	Scrolled: 3,
+	/**
+	 * The browser reported that the mouse pointer left the configured element and its descendants.
+	 *
+	 * @remarks The event carries the leave position and modifiers, with zero movement deltas.
+	 * Pointer capture can defer this event until capture ends.
+	 */
+	LeftTarget: 4,
+	/**
+	 * Mouse input was interrupted by pointer cancellation, early capture loss, or window blur.
+	 *
+	 * @remarks One record represents the interruption for the device. Previously
+	 * held buttons each report a release edge in the mouse snapshot.
+	 */
+	Canceled: 5
 } as const;
 
 /** The kind of sample or transition carried by a mouse event. */
 export type MouseEventKind = (typeof MouseEventKind)[keyof typeof MouseEventKind];
 
 /**
- * Mouse samples and button transitions captured since the previous mouse publication.
+ * Mouse samples, button transitions, and pointer lifecycle events captured since the previous publication.
  *
  * @remarks Use `read(MouseInputEvent)` after `publishMouse` to read rows in
  * capture order. Each movement or scroll event produces its own row. Compare
@@ -27,7 +41,7 @@ export const MouseInputEvent = event({
 	kind: u8,
 	/** `MouseButton` identifier for press and release events. */
 	button: u8,
-	/** Modifier keys held at capture time. Releases generated on blur or capture loss have a value of zero. */
+	/** Modifier keys held at capture time. Cancellation records have a value of zero. */
 	modifiers: u8,
 	/** Horizontal position in viewport CSS pixels. */
 	x: f64,
@@ -41,4 +55,4 @@ export const MouseInputEvent = event({
 	timestamp: f64,
 	/** Capture order within this world. */
 	sequence: f64
-});
+}, { pageCapacity: 128 });

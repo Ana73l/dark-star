@@ -174,13 +174,25 @@ const panAndZoom = system([read(Mouse), write(Viewport)], (mouse, viewport) => {
 
 ## Events
 
-Use `read(KeyboardInputEvent)` for individual key transitions and `read(MouseInputEvent)` for individual button presses, releases, movement, and scroll. Each stream has its own records in capture order. Compare `sequence` across both streams to find which event came first. The `timestamp` field holds the browser event time in milliseconds.
+Use `read(KeyboardInputEvent)` for individual key transitions and `read(MouseInputEvent)` for button transitions, movement, scroll, target leaves, and cancellations. Each stream has its own records in capture order. Compare `sequence` across both streams to find which event came first. The `timestamp` field holds the browser event time in milliseconds.
+
+### Leaving the mouse target
+
+`MouseEventKind.LeftTarget` is published when the browser reports a mouse `pointerleave` on an element configured with `BrowserMouse({ target })` or `BrowserInput({ target })`. Read it from `MouseInputEvent` to clear hover or stop edge scrolling when the pointer leaves the element and its descendants.
+
+The record carries the leave position in viewport CSS pixels, the modifiers held at capture time, and the usual `timestamp` and `sequence`. Its movement deltas are zero. During pointer capture, the browser can defer the leave event until capture ends.
+
+### Interrupting mouse input
+
+`MouseEventKind.Released` reports a tracked button going up on `mouseup`. `MouseEventKind.Canceled` reports a mouse `pointercancel`, capture loss before a normal `pointerup`, or window blur. Window blur can cancel mouse input while the pointer is hovering with every button up.
+
+A cancellation publishes one record for the device. It carries the last pointer coordinates and zero movement deltas and modifiers. Each previously held button reports a release edge through `mouse.released()` for that tick. Use the event kind when handling gestures. For example, a click detector can check its distance or time threshold on `Released` and discard the pending click on `Canceled`.
 
 ### Mouse modifiers
 
 If the player holds Shift while scrolling and releases it before the next tick, the scroll event still records that Shift was held. Each browser mouse event carries its own `modifiers` value, so this also works with `BrowserMouse()` alone.
 
-Pass the value to `hasModifier()` with `InputModifier.Shift`, `InputModifier.Control`, `InputModifier.Alt`, or `InputModifier.Meta`. Combine checks with `&&` to require both keys or `||` to accept either. Releases generated when the window loses focus or a drag loses pointer capture have a `modifiers` value of zero.
+Pass the value to `hasModifier()` with `InputModifier.Shift`, `InputModifier.Control`, `InputModifier.Alt`, or `InputModifier.Meta`. Combine checks with `&&` to require both keys or `||` to accept either.
 
 This system uses Shift to turn vertical scroll into horizontal panning. It also applies any horizontal scroll the device reports.
 
@@ -227,7 +239,7 @@ Registered by `BrowserMouse()`. Publishes pending button and pointer state. The 
 | Data | System parameter | Published data |
 | --- | --- | --- |
 | [`Mouse`](#mouse) | `write(Mouse)` | Button state, pointer position, movement and wheel deltas |
-| `MouseInputEvent` | `write(MouseInputEvent)` | Individual button, movement, and scroll records with [modifier keys](#mouse-modifiers) |
+| `MouseInputEvent` | `write(MouseInputEvent)` | Button transitions, movement, scroll, [target leaves](#leaving-the-mouse-target), and [cancellations](#interrupting-mouse-input) |
 
 ### Order input readers
 

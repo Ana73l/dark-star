@@ -83,7 +83,7 @@ describe('Browser input', () => {
 		]);
 	});
 
-	it('publishes individual mouse samples and releases held buttons on blur', async () => {
+	it('publishes individual mouse samples and cancels input on blur', async () => {
 		await using world = await createWorld().addPlugin(BrowserMouse()).build();
 		const stream = world.events.get(MouseInputEvent)!;
 
@@ -117,14 +117,91 @@ describe('Browser input', () => {
 		await world.tick();
 		expect(stream.count).toBe(1);
 		expect(stream.get(0)).toMatchObject({
-			kind: MouseEventKind.Released, button: MouseButton.Forward, x: 14, y: 25,
+			kind: MouseEventKind.Canceled, x: 14, y: 25,
 			deltaX: 0, deltaY: 0, timestamp: blur, sequence: 3, modifiers: 0
 		});
+		expect(world.resources.get(Mouse).held(MouseButton.Forward)).toBe(false);
 		expect(world.resources.get(Mouse).released(MouseButton.Forward)).toBe(true);
 
 		dispatch('mouseup', { clientX: 14, clientY: 25, button: MouseButton.Forward });
 		await world.tick();
 		expect(stream.count).toBe(0);
+
+		dispatch('blur');
+		await world.tick();
+		expect(stream.count).toBe(1);
+		expect(stream.get(0).kind).toBe(MouseEventKind.Canceled);
+		expect(world.resources.get(Mouse).released(MouseButton.Forward)).toBe(false);
+	});
+
+	it('queues one cancellation when a mouse pointercancel clears multiple held buttons', async () => {
+		await using world = await createWorld().addPlugin(BrowserMouse()).build();
+		const stream = world.events.get(MouseInputEvent)!;
+		const mouse = world.resources.get(Mouse);
+		const point = { clientX: 12, clientY: 24 };
+
+		dispatch('mousedown', { ...point, button: MouseButton.Primary });
+		dispatch('mousedown', { ...point, button: MouseButton.Secondary });
+		dispatch('pointercancel', { pointerType: 'pen' });
+		await world.tick();
+		expect(stream.count).toBe(2);
+		expect(mouse.held(MouseButton.Primary)).toBe(true);
+		expect(mouse.held(MouseButton.Secondary)).toBe(true);
+
+		const canceled = dispatch('pointercancel', { pointerType: 'mouse' });
+		dispatch('mouseup', { ...point, button: MouseButton.Primary });
+		dispatch('mouseup', { ...point, button: MouseButton.Secondary });
+		await world.tick();
+		expect(stream.count).toBe(1);
+		expect(stream.get(0)).toMatchObject({
+			kind: MouseEventKind.Canceled, x: 12, y: 24, timestamp: canceled, sequence: 2
+		});
+		expect(mouse.held(MouseButton.Primary)).toBe(false);
+		expect(mouse.held(MouseButton.Secondary)).toBe(false);
+		expect(mouse.released(MouseButton.Primary)).toBe(true);
+		expect(mouse.released(MouseButton.Secondary)).toBe(true);
+	});
+
+	it('distinguishes capture loss after pointerup from an interrupted drag', async () => {
+		const surface = Object.assign(new EventTarget(), {
+			setPointerCapture: vi.fn(),
+			hasPointerCapture: () => false
+		});
+		await using world = await createWorld()
+			.addPlugin(BrowserMouse({ target: surface as HTMLElement }))
+			.build();
+		const stream = world.events.get(MouseInputEvent)!;
+		const pointer = { pointerType: 'mouse', pointerId: 1 };
+		const button = { clientX: 12, clientY: 24, button: MouseButton.Primary };
+		const press = () => {
+			const down = Object.assign(new Event('pointerdown'), pointer);
+			Object.defineProperty(down, 'isTrusted', { value: true });
+			surface.dispatchEvent(down);
+			surface.dispatchEvent(Object.assign(new Event('mousedown'), button));
+		};
+
+		press();
+		surface.dispatchEvent(Object.assign(new Event('pointerup'), pointer));
+		surface.dispatchEvent(Object.assign(new Event('lostpointercapture'), pointer));
+		surface.dispatchEvent(Object.assign(new Event('mouseup'), button));
+		await world.tick();
+		expect(surface.setPointerCapture).toHaveBeenCalledWith(pointer.pointerId);
+		expect(stream.count).toBe(2);
+		expect(stream.get(1).kind).toBe(MouseEventKind.Released);
+
+		press();
+		surface.dispatchEvent(Object.assign(new Event('lostpointercapture'), pointer));
+		surface.dispatchEvent(Object.assign(new Event('mouseup'), button));
+		await world.tick();
+		expect(stream.count).toBe(2);
+		expect(stream.get(1).kind).toBe(MouseEventKind.Canceled);
+
+		press();
+		surface.dispatchEvent(Object.assign(new Event('pointercancel'), pointer));
+		surface.dispatchEvent(Object.assign(new Event('lostpointercapture'), pointer));
+		await world.tick();
+		expect(stream.count).toBe(2);
+		expect(stream.get(1).kind).toBe(MouseEventKind.Canceled);
 	});
 
 	it('reads the modifiers on a physical release from the event column', async () => {
@@ -241,7 +318,7 @@ describe('Browser input', () => {
 
 		expect(world.plugins).toEqual([BrowserInput(), BrowserKeyboard(), BrowserMouse()]);
 		expect(add.mock.calls.map(([type]) => type)).toEqual([
-			'keydown', 'keyup', 'blur', 'mousedown', 'mouseup', 'mousemove', 'wheel', 'blur'
+			'keydown', 'keyup', 'blur', 'mousedown', 'mouseup', 'mousemove', 'wheel', 'pointercancel', 'blur'
 		]);
 		for (const [type, handler] of add.mock.calls) {
 			expect(remove).toHaveBeenCalledWith(type, handler);
@@ -289,6 +366,47 @@ describe('Browser input', () => {
 		await world.tick();
 		expect(keyboard.released(KeyboardKey.W)).toBe(true);
 		expect(mouse.released(MouseButton.Primary)).toBe(true);
+	});
+
+	it('publishes mouse departures from a scoped target and detaches the listener', async () => {
+		const surface = new EventTarget();
+		const add = vi.spyOn(surface, 'addEventListener');
+		const remove = vi.spyOn(surface, 'removeEventListener');
+		await using world = await createWorld()
+			.addPlugin(BrowserMouse({ target: surface as HTMLElement }))
+			.build();
+		const events = world.events.get(MouseInputEvent)!;
+		const mouse = world.resources.get(Mouse);
+
+		surface.dispatchEvent(Object.assign(new Event('mousedown'), {
+			clientX: 10, clientY: 20, button: MouseButton.Primary
+		}));
+		surface.dispatchEvent(Object.assign(new Event('pointerleave'), {
+			pointerType: 'pen', clientX: 120, clientY: 22
+		}));
+		const leave = Object.assign(new Event('pointerleave'), {
+			pointerType: 'mouse', clientX: 200, clientY: 30, shiftKey: true
+		});
+		surface.dispatchEvent(leave);
+		expect(events.count).toBe(0);
+
+		await world.tick();
+		expect(events.count).toBe(2);
+		expect(events.get(0).kind).toBe(MouseEventKind.Pressed);
+		expect(events.get(1)).toMatchObject({
+			kind: MouseEventKind.LeftTarget, x: 200, y: 30, deltaX: 0, deltaY: 0,
+			modifiers: InputModifier.Shift, timestamp: leave.timeStamp, sequence: 1
+		});
+		expect([mouse.x, mouse.y]).toEqual([200, 30]);
+		expect(mouse.held(MouseButton.Primary)).toBe(true);
+		expect(mouse.released(MouseButton.Primary)).toBe(false);
+		await world.tick();
+		expect(events.count).toBe(0);
+
+		await world.dispose();
+		const listener = add.mock.calls.find(([type]) => type === 'pointerleave')?.[1];
+		expect(listener).toBeDefined();
+		expect(remove).toHaveBeenCalledWith('pointerleave', listener);
 	});
 
 	it('fails to build when a configured selector matches no element', async () => {

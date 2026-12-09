@@ -71,9 +71,13 @@ A quick tap can report both `pressed()` and `released()` in the same tick. Held 
 
 ## Events
 
-Use `read(KeyboardInputEvent)` for individual key transitions and `read(MouseInputEvent)` for individual button, movement, and scroll events. Each stream contains the records for the current tick in capture order. The `timestamp` field holds the browser event time in milliseconds, and `sequence` orders records across both devices within a world. Losing window focus emits a release for each held key and button.
+Use `read(KeyboardInputEvent)` for individual key transitions and `read(MouseInputEvent)` for button transitions, movement, scroll, target leaves, and cancellations. Each stream contains the records for the current tick in capture order. The `timestamp` field holds the browser event time in milliseconds, and `sequence` orders records across both devices within a world. Losing window focus emits a keyboard release for each held key.
 
-Mouse events include the modifier keys held when each event arrived. Import `hasModifier` and `InputModifier`, then use `hasModifier(modifiers[row], InputModifier.Shift)` when iterating the event columns. The other flags are `Control`, `Alt`, and `Meta`. This also works with `BrowserMouse()` alone. Releases generated on focus or pointer capture loss use a `modifiers` value of zero.
+Mouse events include the modifier keys held when each event arrived. Import `hasModifier` and `InputModifier`, then use `hasModifier(modifiers[row], InputModifier.Shift)` when iterating the event columns. The other flags are `Control`, `Alt`, and `Meta`. This also works with `BrowserMouse()` alone. Cancellation records carry zero modifiers.
+
+`MouseEventKind.LeftTarget` records a mouse `pointerleave` from the configured element. It carries viewport coordinates and modifiers, with zero movement deltas. Use it to clear hover or stop edge scrolling. During a captured drag, the browser can defer the leave event until capture ends.
+
+`MouseEventKind.Released` reports a button going up on `mouseup`. `MouseEventKind.Canceled` reports a mouse `pointercancel`, unexpected capture loss, or window blur. A cancellation produces one record for the device and clears every held button in the snapshot. Use `Canceled` to discard pending clicks and stop dragging or edge scrolling.
 
 ## Systems
 

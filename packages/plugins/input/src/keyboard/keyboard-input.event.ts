@@ -28,4 +28,4 @@ export const KeyboardInputEvent = event({
 	timestamp: f64,
 	/** Capture order within this world. */
 	sequence: f64
-});
+}, { pageCapacity: 64 });

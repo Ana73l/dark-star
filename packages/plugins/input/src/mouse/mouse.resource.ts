@@ -213,12 +213,20 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 			this.#pendingPointer[Pointer.WheelY] += deltaY;
 			this.#queueEvent(MouseEventKind.Scrolled, event.timeStamp, 0, readMouseModifiers(event), deltaX, deltaY);
 		};
-		/** Releases held buttons when the surface stops receiving mouseup events. */
-		const releaseButtonsOnInterrupt = (event: Event): void => {
-			const timestamp = event.timeStamp;
-			if (releaseButtons(this.#pendingButtons, (button) => this.#queueEvent(MouseEventKind.Released, timestamp, button, 0))) {
+		const releaseCapture = (): void => {
+			const pointer = capturedPointer;
+			capturedPointer = undefined;
+			if (pointer !== undefined && element?.hasPointerCapture(pointer)) {
+				element.releasePointerCapture(pointer);
+			}
+		};
+		/** Ends the interaction and clears held state before any later mouseup. */
+		const cancelInteraction = (event: Event): void => {
+			if (releaseButtons(this.#pendingButtons)) {
 				this.#needsButtonPublish = true;
 			}
+			this.#queueEvent(MouseEventKind.Canceled, event.timeStamp, 0, 0);
+			releaseCapture();
 		};
 		/** Capture a real mouse drag while retaining mouse events for every button edge. */
 		const onPointerDown = (event: PointerEvent): void => {
@@ -227,22 +235,28 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 				capturedPointer = event.pointerId;
 			}
 		};
-		const onLostPointerCapture = (event: PointerEvent): void => {
+		/** Marks normal completion before the browser implicitly releases capture. */
+		const onPointerUp = (event: PointerEvent): void => {
 			if (capturedPointer === event.pointerId) {
 				capturedPointer = undefined;
-				releaseButtonsOnInterrupt(event);
 			}
 		};
-		const releaseCapture = (): void => {
-			const pointer = capturedPointer;
-			capturedPointer = undefined;
-			if (pointer !== undefined && element?.hasPointerCapture(pointer)) {
-				element.releasePointerCapture(pointer);
+		const onPointerCancel = (event: PointerEvent): void => {
+			if (event.pointerType === 'mouse') {
+				cancelInteraction(event);
 			}
 		};
-		const onBlur = (event: Event): void => {
-			releaseButtonsOnInterrupt(event);
-			releaseCapture();
+		/** Queues the coordinates and modifiers reported when the mouse leaves the input element. */
+		const onPointerLeave = (event: PointerEvent): void => {
+			if (event.pointerType === 'mouse') {
+				this.#recordPosition(event);
+				this.#queueEvent(MouseEventKind.LeftTarget, event.timeStamp, 0, readMouseModifiers(event));
+			}
+		};
+		const onLostPointerCapture = (event: PointerEvent): void => {
+			if (capturedPointer === event.pointerId) {
+				cancelInteraction(event);
+			}
 		};
 
         this.#detachListeners = () => {
@@ -250,8 +264,11 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
             target.removeEventListener('mouseup', onMouseUp);
             target.removeEventListener('mousemove', onMouseMove);
             target.removeEventListener('wheel', onWheel);
-            view.removeEventListener('blur', onBlur);
+            target.removeEventListener('pointercancel', onPointerCancel);
+            view.removeEventListener('blur', cancelInteraction);
             element?.removeEventListener('pointerdown', onPointerDown);
+            element?.removeEventListener('pointerup', onPointerUp);
+            element?.removeEventListener('pointerleave', onPointerLeave);
             element?.removeEventListener('lostpointercapture', onLostPointerCapture);
             releaseCapture();
         };
@@ -259,8 +276,11 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
         target.addEventListener('mouseup', onMouseUp);
         target.addEventListener('mousemove', onMouseMove);
         target.addEventListener('wheel', onWheel, { passive: element === undefined });
-        view.addEventListener('blur', onBlur);
+        target.addEventListener('pointercancel', onPointerCancel);
+        view.addEventListener('blur', cancelInteraction);
         element?.addEventListener('pointerdown', onPointerDown);
+        element?.addEventListener('pointerup', onPointerUp);
+        element?.addEventListener('pointerleave', onPointerLeave);
         element?.addEventListener('lostpointercapture', onLostPointerCapture);
     }
 
