@@ -48,6 +48,9 @@
 	"peerDependencies": {
 		"@dark-star/ecs": "^0.0.1"
 	},
+	"declarationImports": {
+		"@dark-star/schema": "@dark-star/ecs"
+	},
 	"devDependencies": {
 		"@dark-star/ecs": "workspace:*"
 	},

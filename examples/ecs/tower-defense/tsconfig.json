@@ -6,6 +6,7 @@
         "noEmit": false,
         "module": "es2022",
         "moduleResolution": "bundler",
+		"paths": {},
         "target": "es2022",
         "lib": ["ESNext", "ES2020.BigInt", "DOM"]
     },

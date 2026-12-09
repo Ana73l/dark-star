@@ -1,4 +1,5 @@
 import { createWorld } from '@dark-star/ecs';
+import { BrowserMouse } from '@dark-star/input';
 import { Transforms3 } from '@dark-star/transforms3';
 import { Kinematics3 } from '@dark-star/kinematics3';
 
@@ -11,9 +12,10 @@ import { ProjectilesPlugin } from './projectiles/projectiles.plugin';
 import { RendererPlugin } from './renderer/renderer.plugin';
 
 import { BattlefieldPlugin } from './battlefield.plugin';
+import { applyBrowserInput, BrowserControls } from './browser/input';
 
-/** Creates the builder shared by the main thread and ECS workers. */
-export default () =>
+/** Configures the battlefield simulation and renderer. */
+export const createBattlefield = () =>
     createWorld()
         .useThreads(4, import.meta.url)
         .addPlugin(CorePlugin)
@@ -26,3 +28,9 @@ export default () =>
         .addPlugin(EconomyPlugin)
         .addPlugin(RendererPlugin)
         .addPlugin(BattlefieldPlugin);
+
+/** Creates the builder shared by the main thread and ECS workers. */
+export default () => createBattlefield()
+	.addPlugin(BrowserMouse({ target: 'canvas' }))
+	.registerResource(BrowserControls)
+	.registerSystem(applyBrowserInput);

@@ -74,6 +74,9 @@ importers:
       '@dark-star/ecs':
         specifier: workspace:*
         version: link:../../../packages/ecs
+      '@dark-star/input':
+        specifier: workspace:*
+        version: link:../../../packages/plugins/input
       '@dark-star/kinematics3':
         specifier: workspace:*
         version: link:../../../packages/plugins/kinematics3

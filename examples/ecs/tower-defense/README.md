@@ -15,7 +15,7 @@ Open [the battlefield](http://127.0.0.1:4174) and choose **Build cannon**. Click
 
 Turn off build mode and click an existing cannon to see its stats and upgrade it. Upgrades cost 120 and 190 gold and improve damage, range, and firing rate. Kills pay for reinforcements. Build and upgrade between waves or during an assault.
 
-Move the pointer to a screen edge to pan in that direction. Drag to orbit, Shift-drag to pan manually, and scroll to zoom. Choose a sector or click a spot in **Overview** to inspect it. **Pause** freezes combat, movement, and wave progression while the camera and presentation continue.
+Move the mouse to a screen edge to pan in that direction. Drag to orbit, Shift-drag to pan manually, and scroll to zoom. Choose a sector or click a spot in **Overview** to inspect it. **Pause** freezes combat, movement, and wave progression while the camera and presentation continue.
 
 ## Graphics and stress testing
 
@@ -32,5 +32,6 @@ The stress preset starts with formations on 288 lanes across the 4,096 × 3,072-
 - [Building](src/building/building.plugin.ts) validates placement, selects cannons by grid cell, and applies upgrades. Each tower has a base and turret connected by `ChildOf`.
 - [Combat](src/combat/combat.plugin.ts) positions, aims, and rotates turrets before firing from the barrel tip. Projectile hits publish contact data for damage and impact effects. Kills publish rewards for the economy system.
 - [Rendering](src/renderer/renderer.plugin.ts) owns mesh, material, and camera components. The controller consumes camera input, and the presentation callback batches the committed ECS scene once per display frame. The browser supplies the canvas, input, and frame timing.
+- [Browser controls](src/browser/input.ts) read the `@dark-star/input` mouse stream and translate it into camera and placement actions. HUD buttons and menus queue game commands for the next input update.
 
 The browser and workers share the same [bootstrap](src/bootstrap.ts), which configures four ECS workers per world. Vite emits the packaged ECS worker as a static asset. To deploy the example, run `pnpm --filter @dark-star/example-ecs run build` and serve `dist/` with the cross-origin isolation headers from [vite.config.mjs](vite.config.mjs).

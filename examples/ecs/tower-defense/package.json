@@ -10,6 +10,7 @@
 	},
 	"dependencies": {
 		"@dark-star/ecs": "workspace:*",
+		"@dark-star/input": "workspace:*",
 		"@dark-star/kinematics3": "workspace:*",
 		"@dark-star/transforms3": "workspace:*"
 	},

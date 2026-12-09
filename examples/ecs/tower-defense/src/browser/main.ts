@@ -17,7 +17,7 @@ import { createWebGl2 } from '../renderer/webgl2';
 import { createWebGpu } from '../renderer/webgpu';
 
 import { bindHud, getHudControls } from './hud';
-import { connectInput } from './input';
+import { connectHudInput } from './input';
 
 export {
     createWebGl2,
@@ -104,7 +104,7 @@ export const startShowcase = async (): Promise<void> => {
         }
         const output = world.resources.get(RenderSurface);
         const hud = bindHud(world, controls, stress);
-        const input = connectInput(controls, hud.selectedTower);
+		const disconnectHudInput = connectHudInput(world, controls, hud.selectedTower);
         const resize = new ResizeObserver(() => {
             const width = canvas.clientWidth;
             const height = canvas.clientHeight;
@@ -126,6 +126,7 @@ export const startShowcase = async (): Promise<void> => {
                 stopped = true;
                 cancelAnimationFrame(animation);
                 resize.disconnect();
+				disconnectHudInput();
                 void world.dispose();
             }
         };
@@ -137,9 +138,6 @@ export const startShowcase = async (): Promise<void> => {
 
         const frame = async (now: number): Promise<void> => {
             try {
-                if (input.pending) {
-                    await input.flush(world);
-                }
                 if (stopped) {
                     return;
                 }

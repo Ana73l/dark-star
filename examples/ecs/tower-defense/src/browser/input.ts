@@ -1,152 +1,211 @@
-import { NIL_ID, write } from '@dark-star/ecs';
-import type { DataFromSchema, EntityId, World } from '@dark-star/ecs';
+import { NIL_ID, read, resource, system, write, type EntityId, type EventStreamWriter, type World } from '@dark-star/ecs';
+import { hasModifier, InputEventSequence, InputModifier, MouseEventKind, MouseInputEvent, publishMouse } from '@dark-star/input';
 
 import { BuildModeRequested } from '../building/build-mode-requested.event';
+import { selectPlacement } from '../building/select-placement.system';
 import { UpgradeRequested } from '../building/upgrade-requested.event';
 import { PauseRequested } from '../core/pause-requested.event';
+import { updatePause } from '../core/update-pause.system';
 import { CameraAction, CameraInput } from '../renderer/camera-input.event';
+import { controlCamera } from '../renderer/camera.system';
 
-type ViewInput = Partial<DataFromSchema<typeof CameraInput.schema>>;
+import type { getHudControls } from './hud';
+
 const EDGE_SCROLL_MARGIN = 26;
+const CLICK_RADIUS = 5;
+type MouseColumns = Record<keyof typeof MouseInputEvent.schema, ArrayLike<number>>;
 
-const edgeStrength = (position: number, size: number): number => {
-	if (position < 0 || position > size) {
-		return 0;
-	}
+class BrowserControlState {
+	canvas?: HTMLCanvasElement;
+	readonly cameraActions: { action: number; x: number; sequence: number }[] = [];
+	pauseRequests = 0;
+	buildRequests = 0;
+	upgradeTarget: EntityId = NIL_ID;
+	heldButtons = 0;
+	downX = 0;
+	downY = 0;
+	edgeX = 0;
+	edgeY = 0;
+}
 
-	return Math.max(0, 1 - (size - position) / EDGE_SCROLL_MARGIN) - Math.max(0, 1 - position / EDGE_SCROLL_MARGIN);
-};
+export const BrowserControls = resource(() => new BrowserControlState(), { mainThreadOnly: true });
 
-type InputControls = {
-	canvas: HTMLCanvasElement;
-	pause: HTMLButtonElement;
-	build: HTMLButtonElement;
-	upgrade: HTMLButtonElement;
-	overview: HTMLButtonElement;
-	sector: HTMLSelectElement;
-};
-
-/** Translates DOM input into ECS events, coalescing hover samples to one per frame. */
-export const connectInput = (
-	{ canvas, pause, build, upgrade, overview, sector }: InputControls,
+export const connectHudInput = (
+	world: World,
+	{ canvas, pause, build, upgrade, overview, sector }: Pick<ReturnType<typeof getHudControls>,
+		'canvas' | 'pause' | 'build' | 'upgrade' | 'overview' | 'sector'>,
 	selectedTower: () => EntityId
 ) => {
-	const actions: ViewInput[] = [];
-	let hover: ViewInput | undefined;
-	let edgeUpdate: ViewInput | undefined;
-	let edgeX = 0;
-	let edgeY = 0;
-	let pauseRequests = 0;
-	let buildRequests = 0;
-	let upgradeTarget: EntityId = NIL_ID;
-	let pointerX = 0;
-	let pointerY = 0;
+	const input = world.resources.get(BrowserControls);
+	const nextSequence = world.resources.get(InputEventSequence);
+	const listeners = new AbortController();
+	const options = { signal: listeners.signal };
+	input.canvas = canvas;
 
-	const samplePointer = (event: PointerEvent, action: number): ViewInput => {
-		const rect = canvas.getBoundingClientRect();
+	pause.addEventListener('click', () => {
+		input.pauseRequests++;
+	}, options);
+	build.addEventListener('click', () => {
+		input.buildRequests++;
+	}, options);
+	upgrade.addEventListener('click', () => {
+		input.upgradeTarget = selectedTower();
+	}, options);
+	overview.addEventListener('click', () => {
+		input.cameraActions.push({ action: CameraAction.Overview, x: 0, sequence: nextSequence() });
+	}, options);
+	sector.addEventListener('change', () => {
+		input.cameraActions.push({ action: CameraAction.Sector, x: Number(sector.value), sequence: nextSequence() });
+	}, options);
 
-		return {
-			action,
-			x: (event.clientX - rect.left) / rect.width * 2 - 1,
-			y: 1 - (event.clientY - rect.top) / rect.height * 2,
-			aspect: rect.width / rect.height,
-			height: rect.height
-		};
-	};
+	return () => listeners.abort();
+};
 
-	const setEdge = (x: number, y: number): void => {
-		if (x !== edgeX || y !== edgeY) {
-			edgeX = x;
-			edgeY = y;
-			edgeUpdate = { action: CameraAction.EdgeScroll, x, y };
-		}
-	};
-	const stopPointer = (): void => {
-		setEdge(0, 0);
-		if (canvas.classList.contains('placing')) {
-			hover = { action: CameraAction.Leave };
-		}
-	};
+const edgeStrength = (position: number, size: number): number =>
+	Math.max(0, 1 - (size - position) / EDGE_SCROLL_MARGIN) - Math.max(0, 1 - position / EDGE_SCROLL_MARGIN);
 
-	pause.addEventListener('click', () => { pauseRequests++; });
-	build.addEventListener('click', () => { buildRequests++; });
-	upgrade.addEventListener('click', () => { upgradeTarget = selectedTower(); });
-	overview.addEventListener('click', () => { actions.push({ action: CameraAction.Overview }); });
-	sector.addEventListener('change', () => { actions.push({ action: CameraAction.Sector, x: Number(sector.value) }); });
-	canvas.addEventListener('pointerdown', (event) => {
-		pointerX = event.clientX;
-		pointerY = event.clientY;
-		canvas.setPointerCapture(event.pointerId);
+const emitPointer = (
+	events: EventStreamWriter<typeof CameraInput.schema>,
+	rect: DOMRect,
+	action: number,
+	x: number,
+	y: number
+): void => {
+	events.emit({
+		action,
+		x: (x - rect.left) / rect.width * 2 - 1,
+		y: 1 - (y - rect.top) / rect.height * 2,
+		aspect: rect.width / rect.height,
+		height: rect.height
 	});
-	canvas.addEventListener('pointermove', (event) => {
-		if (event.pointerType === 'mouse') {
-			const rect = canvas.getBoundingClientRect();
-			const x = event.clientX - rect.left;
-			const y = event.clientY - rect.top;
-			if (x >= 0 && x <= rect.width && y >= 0 && y <= rect.height) {
-				setEdge(edgeStrength(x, rect.width), edgeStrength(y, rect.height));
-			} else {
-				setEdge(0, 0);
+};
+
+/** Publishes HUD commands and translates the tick's mouse events into battlefield actions. */
+export const applyBrowserInput = system(
+	[read(MouseInputEvent), write(BrowserControls), write(CameraInput), write(PauseRequested),
+		write(BuildModeRequested), write(UpgradeRequested)],
+	(mouse, input, view, pauses, builds, upgrades) => {
+		const canvas = input.canvas;
+		if (canvas === undefined) {
+			return;
+		}
+		if (input.pauseRequests > 0) {
+			if (input.pauseRequests % 2 !== 0) {
+				pauses.emit({ toggle: 1 });
+			}
+			input.pauseRequests = 0;
+		}
+		if (input.buildRequests > 0) {
+			if (input.buildRequests % 2 !== 0) {
+				builds.emit({ toggle: 1 });
+			}
+			input.buildRequests = 0;
+		}
+		if (input.upgradeTarget !== NIL_ID) {
+			upgrades.emit({ tower: input.upgradeTarget });
+			input.upgradeTarget = NIL_ID;
+		}
+
+		const actions = input.cameraActions;
+		if (mouse.count === 0) {
+			for (const action of actions) {
+				view.emit(action);
+			}
+			actions.length = 0;
+			return;
+		}
+
+		const rect = canvas.getBoundingClientRect();
+		const placing = canvas.classList.contains('placing');
+		let hudAction = 0;
+		let edgeChanged = false;
+		let hover: number | undefined;
+		let hoverX = 0;
+		let hoverY = 0;
+		for (const [count, columns] of mouse) {
+			// The mouse event schema uses only numeric columns.
+			const { kind, button, x, y, deltaX, deltaY, modifiers, sequence } = columns as MouseColumns;
+			for (let row = 0; row < count; row++) {
+				// HUD camera commands and pointer actions share capture order.
+				while (hudAction < actions.length && actions[hudAction].sequence < sequence[row]) {
+					view.emit(actions[hudAction++]);
+				}
+				switch (kind[row]) {
+					case MouseEventKind.Pressed:
+						if (input.heldButtons === 0) {
+							input.downX = x[row];
+							input.downY = y[row];
+						}
+						input.heldButtons |= 1 << button[row];
+						break;
+					case MouseEventKind.Released: {
+						const wasHeld = input.heldButtons !== 0;
+						input.heldButtons &= ~(1 << button[row]);
+						if (wasHeld && input.heldButtons === 0 && Math.hypot(x[row] - input.downX, y[row] - input.downY) <= CLICK_RADIUS) {
+							hover = undefined;
+							emitPointer(view, rect, CameraAction.Click, x[row], y[row]);
+						}
+						break;
+					}
+					case MouseEventKind.Moved: {
+						const localX = x[row] - rect.left;
+						const localY = y[row] - rect.top;
+						const inside = localX >= 0 && localX <= rect.width && localY >= 0 && localY <= rect.height;
+						const edgeX = inside ? edgeStrength(localX, rect.width) : 0;
+						const edgeY = inside ? edgeStrength(localY, rect.height) : 0;
+						if (edgeX !== input.edgeX || edgeY !== input.edgeY) {
+							input.edgeX = edgeX;
+							input.edgeY = edgeY;
+							edgeChanged = true;
+						}
+						if (input.heldButtons !== 0) {
+							hover = undefined;
+							const action = hasModifier(modifiers[row], InputModifier.Shift) ? CameraAction.Pan : CameraAction.Orbit;
+							view.emit({ action, x: deltaX[row], y: deltaY[row] });
+						} else if (edgeX !== 0 || edgeY !== 0) {
+							hover = undefined;
+						} else if (placing) {
+							hover = CameraAction.Hover;
+							hoverX = x[row];
+							hoverY = y[row];
+						}
+						break;
+					}
+					case MouseEventKind.Scrolled:
+						hover = undefined;
+						view.emit({ action: CameraAction.Zoom, x: deltaY[row] });
+						break;
+					case MouseEventKind.LeftTarget:
+					case MouseEventKind.Canceled:
+						if (kind[row] === MouseEventKind.Canceled) {
+							input.heldButtons = 0;
+						}
+						if (input.edgeX !== 0 || input.edgeY !== 0) {
+							input.edgeX = input.edgeY = 0;
+							edgeChanged = true;
+						}
+						if (placing) {
+							hover = CameraAction.Leave;
+						}
+						break;
+				}
 			}
 		}
-		if (canvas.hasPointerCapture(event.pointerId)) {
-			hover = undefined;
-			actions.push({ action: event.shiftKey ? CameraAction.Pan : CameraAction.Orbit, x: event.movementX, y: event.movementY });
-		} else if (edgeX !== 0 || edgeY !== 0) {
-			hover = undefined;
-		} else if (canvas.classList.contains('placing')) {
-			hover = samplePointer(event, CameraAction.Hover);
-		}
-	});
-	canvas.addEventListener('pointerleave', stopPointer);
-	canvas.addEventListener('pointercancel', stopPointer);
-	window.addEventListener('blur', stopPointer);
-	canvas.addEventListener('pointerup', (event) => {
-		if (Math.hypot(event.clientX - pointerX, event.clientY - pointerY) <= 5) {
-			hover = undefined;
-			actions.push(samplePointer(event, CameraAction.Click));
-		}
-	});
-	canvas.addEventListener('wheel', (event) => {
-		event.preventDefault();
-		hover = undefined;
-		actions.push({ action: CameraAction.Zoom, x: event.deltaY });
-	}, { passive: false });
 
-	return {
-		get pending(): boolean {
-			return actions.length > 0 || hover !== undefined || edgeUpdate !== undefined
-				|| pauseRequests > 0 || buildRequests > 0 || upgradeTarget !== NIL_ID;
-		},
-
-		flush(world: World): Promise<void> {
-			return world.execute(
-				[write(CameraInput), write(PauseRequested), write(BuildModeRequested), write(UpgradeRequested)],
-				(view, pauses, builds, upgrades) => {
-					for (const action of actions) {
-						view.emit(action);
-					}
-					if (edgeUpdate) {
-						view.emit(edgeUpdate);
-					}
-					if (hover) {
-						view.emit(hover);
-					}
-					if (pauseRequests % 2) {
-						pauses.emit({ toggle: 1 });
-					}
-					if (buildRequests % 2) {
-						builds.emit({ toggle: 1 });
-					}
-					if (upgradeTarget !== NIL_ID) {
-						upgrades.emit({ tower: upgradeTarget });
-						upgradeTarget = NIL_ID;
-					}
-					actions.length = pauseRequests = buildRequests = 0;
-					hover = undefined;
-					edgeUpdate = undefined;
-				}
-			);
+		for (; hudAction < actions.length; hudAction++) {
+			view.emit(actions[hudAction]);
 		}
-	};
-};
+		actions.length = 0;
+		if (edgeChanged) {
+			view.emit({ action: CameraAction.EdgeScroll, x: input.edgeX, y: input.edgeY });
+		}
+		if (hover === CameraAction.Hover) {
+			emitPointer(view, rect, hover, hoverX, hoverY);
+		} else if (hover === CameraAction.Leave) {
+			view.emit({ action: hover });
+		}
+	}
+)
+	.forceOnMainThread()
+	.after(publishMouse)
+	.before(updatePause, selectPlacement, controlCamera);
