@@ -60,6 +60,8 @@ export const ScenePlugin = plugin((builder) => {
 
 Add `ScenePlugin` with `.addPlugin(ScenePlugin)` in the application's world setup. The startup callback runs when the builder creates the main world, so the first entity is ready before the first tick. See [World](world.md#seed-a-world-and-run-one-off-work) for the complete setup pattern.
 
+Plugins that load files can install `AssetsPlugin` and contribute format loaders through a resource factory. [Assets plugin](/dark-star/plugins/assets/)
+
 ## Share plugins with workers
 
 Workers need the same registration order to identify the components and systems in a job. Install the same plugins in the shared setup loaded by the main thread and workers, and defer browser-only work such as getting a canvas to `onStartup()` or a main-thread resource.

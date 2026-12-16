@@ -7,7 +7,7 @@ import { linkPackageDocs, packageDocs, prepareGuides, systemParameterPages, wrap
 
 const site = 'https://ana73l.github.io';
 const base = '/dark-star';
-const pluginPackages = ['transforms2', 'transforms3', 'kinematics2', 'kinematics3', 'input'];
+const pluginPackages = ['transforms2', 'transforms3', 'kinematics2', 'kinematics3', 'render-components', 'input'];
 
 const guide = [
 	{ label: 'Overview', slug: 'guides' },
@@ -85,7 +85,10 @@ export default defineConfig({
 				{
 					label: 'Plugins',
 					collapsed: true,
-					items: pluginPackages.map((name) => ({ slug: `plugins/${name}` })),
+					items: [
+						{ slug: 'plugins/assets' },
+						...pluginPackages.map((name) => ({ slug: `plugins/${name}` })),
+					],
 				},
 				{ label: 'Supporting libraries', collapsed: true, items: libraries },
 				typeDocSidebarGroup,

@@ -46,7 +46,7 @@ class MockThreadPool {
 	public dispose(): void {}
 }
 
-const createWorld = (registry: Registry, pool: MockThreadPool | null, resources = new ResourceStore()): World => {
+const createWorld = async (registry: Registry, pool: MockThreadPool | null, resources = new ResourceStore()): Promise<World> => {
 	const commands = new MainCommandBuffer(registry);
 	const events = new EventRegistry({ useSharedBuffer: pool !== null });
 
@@ -71,7 +71,7 @@ const createWorld = (registry: Registry, pool: MockThreadPool | null, resources 
 	} else {
 		world.sync = new LocalWorldSync(world as World, resources);
 	}
-	resources.initialize(world as World);
+	await resources.initialize(world as World);
 
 	return world as World;
 };
@@ -84,7 +84,7 @@ describe('PooledExecutor', () => {
 		using resources = new ResourceStore([Grid]);
 		using registry = new Registry({ useSharedBuffer: true });
 		const pool = new MockThreadPool(2);
-		const world = createWorld(registry, pool, resources);
+		const world = await createWorld(registry, pool, resources);
 		using sync = world.sync;
 		const apply = system([write(Region)], async (region) => {
 			await Promise.resolve();
@@ -129,7 +129,7 @@ describe('PooledExecutor', () => {
 			}
 		}).parallel();
 		const pool = new MockThreadPool(2);
-		const world = { ...createWorld(registry, pool), revisions: WorldRevisions.allocate(registry, 2, true) };
+		const world = { ...(await createWorld(registry, pool)), revisions: WorldRevisions.allocate(registry, 2, true) };
 		using executor = new PooledExecutor(world, [changed, stable]);
 
 		try {
@@ -168,7 +168,7 @@ describe('PooledExecutor', () => {
 		const main = system([], () => {
 			ran.push('main');
 		}).forceOnMainThread();
-		const executor = new PooledExecutor(createWorld(registry, pool), [first, second, main]);
+		const executor = new PooledExecutor(await createWorld(registry, pool), [first, second, main]);
 
 		try {
 			await executor.run();
@@ -202,7 +202,7 @@ describe('PooledExecutor', () => {
 		const writer = selector.system([write(Score)], () => undefined).parallel();
 		const independent = system([], () => undefined);
 		const pool = new MockThreadPool(2);
-		const executor = new PooledExecutor(createWorld(registry, pool), [writer, independent]);
+		const executor = new PooledExecutor(await createWorld(registry, pool), [writer, independent]);
 
 		try {
 			await executor.run();
@@ -236,7 +236,7 @@ describe('PooledExecutor', () => {
 			})
 			.parallel()
 			.rate(2);
-		const executor = new PooledExecutor(createWorld(registry, new MockThreadPool(2)), [system]);
+		const executor = new PooledExecutor(await createWorld(registry, new MockThreadPool(2)), [system]);
 
 		for (const expected of [0, 1, 1, 2]) {
 			await executor.run(0);
@@ -265,7 +265,7 @@ describe('PooledExecutor', () => {
 			.parallel();
 
 		const pool = new MockThreadPool(2);
-		const world = createWorld(registry, pool);
+		const world = await createWorld(registry, pool);
 		const executor = new PooledExecutor(world, [system]);
 
 		await executor.run(0);
@@ -297,7 +297,7 @@ describe('PooledExecutor', () => {
 			visited.push(Array.from(pages, ([count]) => count));
 		}).parallel();
 		const pool = new MockThreadPool(2);
-		using executor = new PooledExecutor(createWorld(registry, pool), [step]);
+		using executor = new PooledExecutor(await createWorld(registry, pool), [step]);
 		await executor.run(0);
 
 		expect(pool.calls.map(({ method }) => method)).toEqual(['runJobQueue', 'runJobQueue']);
@@ -329,7 +329,7 @@ describe('PooledExecutor', () => {
 		const sys = selector.system(() => undefined).parallel();
 
 		const pool = new MockThreadPool(2);
-		const world = createWorld(registry, pool);
+		const world = await createWorld(registry, pool);
 		const executor = new PooledExecutor(world, [sys]);
 
 		await executor.run(0);
@@ -384,7 +384,7 @@ describe('PooledExecutor', () => {
 			await world.sync.commit();
 		}).before(first, second).rate(2);
 		const pool = new MockThreadPool(2);
-		const world = createWorld(registry, pool);
+		const world = await createWorld(registry, pool);
 		const executor = new PooledExecutor(world, [createOverlap, first, second]);
 
 		try {
@@ -426,7 +426,7 @@ describe('PooledExecutor', () => {
 			rows.each(() => visits++);
 		}).parallel();
 		const velocities = query().with(Velocity).select(Velocity).system(() => {}).parallel();
-		const world = createWorld(registry, new MockThreadPool(2));
+		const world = await createWorld(registry, new MockThreadPool(2));
 		const executor = new PooledExecutor(world, [positions, velocities]);
 		const rebuild = vi.spyOn(ShardBuffer.prototype, 'clear');
 
@@ -501,7 +501,7 @@ describe('PooledExecutor', () => {
 			const sys = selector.system(() => undefined).parallel();
 
 			const pool = new MockThreadPool(2);
-			const world = createWorld(registry, pool);
+			const world = await createWorld(registry, pool);
 			const executor = new PooledExecutor(world, [sys]);
 
 			await executor.run(0);
@@ -526,7 +526,7 @@ describe('Executor command boundaries', () => {
 		registry.createEntity(4_000, [Position]);
 
 		const pool = new MockThreadPool(2);
-		const world = createWorld(registry, pool);
+		const world = await createWorld(registry, pool);
 		using sync = world.sync;
 		const release = Promise.withResolvers<void>();
 		let waiting = false;
@@ -565,7 +565,7 @@ describe('Executor command boundaries', () => {
 		registry.registerComponent(Tag);
 
 		const pool = threads > 1 ? new MockThreadPool(threads - 1) : null;
-		const world = createWorld(registry, pool);
+		const world = await createWorld(registry, pool);
 		using sync = world.sync;
 		const selector = query().with(Tag).select(Entity);
 		const countRows = (result: ReturnType<typeof selector.resolve>) => {
@@ -612,7 +612,7 @@ describe('Executor command boundaries', () => {
 		registry.registerComponent(Tag);
 		const pool = new MockThreadPool(2);
 		using resources = new ResourceStore([Counter]);
-		const world = createWorld(registry, pool, resources);
+		const world = await createWorld(registry, pool, resources);
 		using sync = world.sync;
 		world.events.register(Hit);
 		using workerEvents = new EventRegistry({ useSharedBuffer: true, producer: 1 });
@@ -659,7 +659,7 @@ describe('Executor command boundaries', () => {
 	it('waits for started stage work before rejecting a failed tick', async () => {
 		using registry = new Registry();
 		const pool = new MockThreadPool(2);
-		const world = createWorld(registry, pool);
+		const world = await createWorld(registry, pool);
 		using sync = world.sync;
 		let finishWorker!: () => void;
 		const pendingWork = new Promise<void>((resolve) => { finishWorker = resolve; });

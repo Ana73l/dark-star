@@ -34,6 +34,7 @@ export const packageDocs = [
 			...systemParameterPages.map((page) => `systems/parameters/${page}`),
 		],
 	},
+	{ name: 'assets', pages: ['renderers'] },
 	{ name: 'entities', pages: ['components', 'archetypes', 'registry', 'relationships', 'queries', 'entity-ids'] },
 	{ name: 'schema', pages: ['Fields', 'AoS', 'SoA', 'AlignmentAndSize'] },
 	{ name: 'threads', pages: ['ThreadHandle', 'ThreadPool', 'Transfers', 'Errors', 'Runtime'] },

@@ -122,16 +122,18 @@ describe('MainWorld', () => {
 		}
 	});
 
-	it('creates every resource before running main initialization in dependency order', async () => {
+	it('creates every resource before awaiting initialization in dependency order', async () => {
 		const Settings = singleton({ scale: f32 });
 		const calls: string[] = [];
 		const Base = resource([read(Settings)], (settings) => {
 			calls.push(`create base with ${settings.scale}`);
 			return {
 				value: 0,
-				init() {
+				async init() {
 					calls.push('init base');
+					await Promise.resolve();
 					this.value = settings.scale;
+					calls.push('base ready');
 				}
 			};
 		});
@@ -154,13 +156,20 @@ describe('MainWorld', () => {
 			.registerResource(Derived)
 			.registerResource(Base)
 			.registerResource(Peer)
+			.onStartup([read(Derived)], (derived) => {
+				calls.push(`startup with ${derived.value}`);
+			})
 			.build();
 
 		try {
-			expect(calls).toEqual(['create base with 7', 'create derived with 0', 'create peer', 'init base', 'init derived']);
+			const expected = [
+				'create base with 7', 'create derived with 0', 'create peer',
+				'init base', 'base ready', 'init derived', 'startup with 14'
+			];
+			expect(calls).toEqual(expected);
 			expect(world.resources.get(Derived).value).toBe(14);
 			await world.tick();
-			expect(calls.filter((call) => call.startsWith('init'))).toEqual(['init base', 'init derived']);
+			expect(calls).toEqual(expected);
 		} finally {
 			await world.dispose();
 		}
@@ -171,7 +180,8 @@ describe('MainWorld', () => {
 			#pending = false;
 			public initialized = false;
 			constructor(public value: number) {}
-			init(): void {
+			async init(): Promise<void> {
+				await Promise.resolve();
 				this.initialized = true;
 				this.set(5);
 			}
@@ -271,12 +281,15 @@ describe('MainWorld', () => {
 		expect(lastPool.all).toHaveBeenCalledWith('dispose');
 	});
 
-	it('disposes created resources when init fails', async () => {
+	it.each([
+		{ mode: 'throws', fail(error: Error): never { throw error; } },
+		{ mode: 'rejects', fail: (error: Error) => Promise.reject(error) }
+	])('disposes created resources when init $mode', async ({ fail }) => {
 		const calls: string[] = [];
 		const Base = resource(() => ({
 			init() {
 				calls.push('init base');
-				throw new Error('Resource init failed');
+				return fail(new Error('Resource init failed'));
 			},
 			dispose() {
 				calls.push('dispose base');
@@ -291,7 +304,14 @@ describe('MainWorld', () => {
 			}
 		}));
 
-		await expect(createWorld().registerResource(Derived).registerResource(Base).build()).rejects.toThrow('Resource init failed');
+		const build = createWorld()
+			.registerResource(Derived)
+			.registerResource(Base)
+			.onStartup([], () => {
+				calls.push('startup');
+			})
+			.build();
+		await expect(build).rejects.toThrow('Resource init failed');
 		expect(calls).toEqual(['init base', 'dispose derived', 'dispose base']);
 	});
 

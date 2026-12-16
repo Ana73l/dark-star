@@ -107,7 +107,33 @@ const buildGridPlugin = plugin((builder) => {
 
 Add `buildGridPlugin` to the world builder with `addPlugin()` to register the rules and grid together. The world initializes singletons before creating resources, and it passes the dependencies to each factory as positional arguments in declaration order. A factory can also depend on another resource, such as a pathfinder that needs a level map.
 
-Once all main-thread resources exist, the world calls their optional `init()` hooks in dependency order. If the map prepares its data in `init()`, the pathfinder can keep a reference to the map during creation and read the prepared data in its own `init()`.
+## Initialize a resource asynchronously
+
+Resource factories create instances synchronously. After all main-world instances exist, the world runs their optional `init()` hooks in dependency order. An `init()` hook can be synchronous or return a promise. A pathfinder factory can keep a reference to its map resource and read the prepared map data in the pathfinder's own `init()`.
+
+A resource can load level data during initialization. In this example, `build()` waits for the level's binary height grid to load.
+
+```js
+import { assert, createWorld, resource } from '@dark-star/ecs';
+
+class LevelHeights {
+	values = new Float32Array(0);
+
+	async init() {
+		const response = await fetch('/levels/heights.bin');
+		assert(response.ok, 'Could not load level heights');
+		this.values = new Float32Array(await response.arrayBuffer());
+	}
+}
+
+const Heights = resource(() => new LevelHeights());
+
+const world = await createWorld()
+	.registerResource(Heights)
+	.build();
+```
+
+The world waits for resource initialization before running `onStartup()` callbacks or initializing ECS worker worlds. If an `init()` hook throws or rejects, `build()` rejects and the world disposes the resources it created.
 
 ## Declare read and write access
 
@@ -194,7 +220,7 @@ Implement `drainChanges()` and `applyChanges(delta)` as a pair for resources tha
 
 | Hook | Purpose |
 | --- | --- |
-| `init()` | Prepare main-thread state after all resource factories have run. |
+| `init()` | Prepare main-world state after all resource factories have run. The world awaits the hook before publishing initial changes to workers. |
 | `drainChanges()` | Return pending changes or `undefined` when there are none. |
 | `applyChanges(delta)` | Apply the changes published by another thread. |
 

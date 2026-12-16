@@ -112,6 +112,15 @@ importers:
         specifier: ^1.8.22
         version: 1.9.10
 
+  packages/assets:
+    devDependencies:
+      '@dark-star/ecs':
+        specifier: workspace:*
+        version: link:../ecs
+      '@dark-star/misc':
+        specifier: workspace:*
+        version: link:../misc
+
   packages/ecs:
     dependencies:
       '@dark-star/entities':
@@ -166,6 +175,12 @@ importers:
       '@dark-star/transforms3':
         specifier: workspace:*
         version: link:../transforms3
+
+  packages/plugins/render-components:
+    devDependencies:
+      '@dark-star/ecs':
+        specifier: workspace:*
+        version: link:../../ecs
 
   packages/plugins/transforms2:
     devDependencies:

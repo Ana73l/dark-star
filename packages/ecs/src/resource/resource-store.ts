@@ -1,4 +1,4 @@
-import { assert } from '@dark-star/misc';
+import { assert, isPromiseLike } from '@dark-star/misc';
 import { SingletonComponent } from '@dark-star/entities';
 
 import { isAccess } from '../access';
@@ -167,13 +167,13 @@ export class ResourceStore implements Disposable {
 	}
 
 	/**
-	 * Creates main-world resources in dependency order, then invokes their initialization hooks in
-	 * the resulting order.
+	 * Creates all main-world resources, then runs their initialization hooks in dependency order.
 	 *
 	 * @param world - Main world supplying the dependencies.
+	 * @returns A promise that resolves after all initialization hooks finish.
 	 */
-	public initialize(world: World): void {
-		const initializers = new Map<ResourceLifecycle, () => void>();
+	public async initialize(world: World): Promise<void> {
+		const initializers = new Map<ResourceLifecycle, NonNullable<ResourceLifecycle['init']>>();
 		const collectInitializer = ({ value }: ResourceEntry): void => {
 			const instance = value as ResourceLifecycle | null | undefined;
 			if (typeof instance?.init === 'function') {
@@ -186,7 +186,10 @@ export class ResourceStore implements Disposable {
 		}
 
 		for (const [instance, init] of initializers) {
-			init.call(instance);
+			const result = init.call(instance);
+			if (isPromiseLike(result)) {
+				await result;
+			}
 		}
 	}
 

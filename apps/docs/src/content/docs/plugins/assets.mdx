@@ -1,0 +1,83 @@
+---
+title: '@dark-star/assets/ecs'
+description: Register a world-local asset manager and share numeric asset IDs with ECS systems.
+---
+
+import InstallTabs from '../../../components/InstallTabs.astro';
+
+`AssetsPlugin` registers the `Assets` resource for a world. Use it to load files in main-world resources and pass numeric asset IDs to systems or components.
+
+## Install
+
+Add the package to a project that already uses `@dark-star/ecs`.
+
+<InstallTabs packages="@dark-star/assets" />
+
+Install both packages in a new project.
+
+<InstallTabs packages="@dark-star/ecs @dark-star/assets" />
+
+## Usage
+
+Pass `AssetsPlugin` to `addPlugin()` before building the world. In this example, `Briefings` registers a text loader, and `GameAssetIds` holds the IDs for a level. The startup callbacks load the briefing and read it from the store.
+
+```js
+import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
+import { createWorld, read, resource, write } from '@dark-star/ecs';
+
+const Briefings = resource(
+	[Assets],
+	(assets) => assets.addLoaders({
+		txt: {
+			async load(url) {
+				const response = await fetch(url);
+				if (!response.ok) {
+					throw new Error(`Failed to load ${url} (${response.status})`);
+				}
+
+				return response.text();
+			}
+		}
+	}),
+	{ conflictsWith: (other, access) => Assets.conflictsWith(other, access) }
+);
+
+const GameAssetIds = resource([Assets], (assets) =>
+	assets.register({ levels: { arena: '/assets/arena.txt' } })
+);
+
+const world = await createWorld()
+	.addPlugin(AssetsPlugin)
+	.registerResource(Briefings)
+	.registerResource(GameAssetIds)
+	.onStartup([write(Assets), read(GameAssetIds)], (assets, ids) =>
+		assets.preload(ids.levels)
+	)
+	.onStartup([read(Briefings), read(GameAssetIds)], (briefings, ids) => {
+		console.log(briefings.get(ids.levels.arena));
+	})
+	.build();
+```
+
+Serve the text file at `/assets/arena.txt` when running the example in a browser. Use the same resource descriptors in later systems to read the IDs and loaded values.
+
+## Resources
+
+### `Assets`
+
+The main world owns the manager, loader registry, and decoded values. ECS workers can read numeric IDs from shared components such as `Mesh.asset`. The world disposes its asset manager when it shuts down.
+
+| Access | Methods |
+| --- | --- |
+| `read(Assets)` | Inspect an ID with `status()`. |
+| `write(Assets)` | Register loaders and paths, start loads with `load()` or `preload()`, or release a value with `unload()`. |
+
+### Loader resources
+
+Plugins can contribute loaders from resource factories that depend on `Assets`. The world runs all resource factories before their `init()` hooks. Use `onStartup()` to preload assets that depend on a renderer or another resource initialized by those hooks. [Resource initialization](/dark-star/guides/ecs/resources/#initialize-a-resource-asynchronously)
+
+Return the typed store from the factory when systems need to read decoded values. In the example, `Briefings` exposes the store and declares a conflict with writes to `Assets`, which can change its values. [Renderer integrations](/dark-star/guides/assets/renderers/)
+
+## API reference
+
+[`@dark-star/assets/ecs` API Reference](/dark-star/api/dark-star/assets/ecs/)

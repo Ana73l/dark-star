@@ -16,9 +16,10 @@ import type { ResourcePartitions } from './resource-partition';
 export interface ResourceLifecycle {
 	/**
 	 * Initializes the instance on main during `build()` after all main-world instances exist.
-	 * This synchronous hook runs after the hooks of any declared dependencies.
+	 * The world awaits this hook before running hooks on dependent resources, running startup
+	 * callbacks, or initializing worker worlds.
 	 */
-	init?(): void;
+	init?(): void | Promise<void>;
 
 	/**
 	 * Synchronously releases the instance in its owning world after its dependents.

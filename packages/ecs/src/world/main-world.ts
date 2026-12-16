@@ -143,7 +143,7 @@ export class MainWorld implements World {
 
 			MainWorld.#registerEvents(world, events);
 			MainWorld.#registerThreads(world, threads);
-			world.#resources.initialize(world);
+			await world.#resources.initialize(world);
 
 			if (startup.length > 0) {
 				world.#commands.apply();
