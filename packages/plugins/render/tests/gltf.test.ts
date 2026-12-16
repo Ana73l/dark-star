@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createBatch } from '../src/graphics/frame';
+import { meshShader, vertexLayout } from '../src/graphics/webgpu-mesh';
 import { GltfLoader } from '../src/loaders/gltf/gltf-loader';
 import { IndexFormat, modelBytes, VERTEX_FLOATS } from '../src/model';
 
-const exampleGlb = (): ArrayBuffer => {
+const exampleGlb = (unlit = false): ArrayBuffer => {
 	const binary = new ArrayBuffer(68);
 	const floats = new Float32Array(binary, 0, 15);
 	floats.set([-1, -1, 0, 0, 0, 1, -1, 0, 1, 0, 0, 1, 0, 0.5, 1]);
@@ -27,10 +28,16 @@ const exampleGlb = (): ArrayBuffer => {
 				{ bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' }
 			],
 			meshes: [
-				{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, indices: 2 }] },
+				{
+					primitives: [{
+						attributes: { POSITION: 0, TEXCOORD_0: 1 },
+						indices: 2,
+						material: unlit ? 1 : undefined
+					}]
+				},
 				{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }
 			],
-			materials: [{ alphaMode: 'BLEND' }]
+			materials: [{ alphaMode: 'BLEND' }, { extensions: { KHR_materials_unlit: {} } }]
 		})
 	);
 	const jsonSize = (json.length + 3) & ~3;
@@ -62,6 +69,7 @@ describe('native model loading', () => {
 			const vertices = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
 
 			expect(geometry.vertexCount).toBe(3);
+			expect(geometry.hasVertexColors).toBe(false);
 			expect(Array.from(vertices.subarray(0, VERTEX_FLOATS))).toEqual([
 				-1, -1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1
 			]);
@@ -72,6 +80,26 @@ describe('native model loading', () => {
 			expect(batch.primitives).toHaveLength(2);
 			expect(batch.primitives[0].uniforms[12]).toBe(3);
 			expect(batch.primitives.map((entry) => entry.blend)).toEqual([false, true]);
+			const lit = meshShader(batch.primitives[0], false, false);
+			expect(vertexLayout(lit.attributes).buffer.arrayStride).toBe(24);
+			expect(meshShader(batch.primitives[0], true, false).key).not.toBe(lit.key);
+			expect(meshShader(batch.primitives[0], false, true).varyingWinding).toBe(true);
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
+	it('keeps indices on an unlit mesh without normals', async () => {
+		const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+			new Response(exampleGlb(true))
+		);
+
+		try {
+			const model = await new GltfLoader().load(new URL('https://example.com/rover.glb'));
+			const primitive = createBatch(model).primitives[0];
+			expect(primitive.geometry.indices?.count).toBe(3);
+			expect(vertexLayout(meshShader(primitive, false, false).attributes).buffer.arrayStride)
+				.toBe(12);
 		} finally {
 			fetch.mockRestore();
 		}

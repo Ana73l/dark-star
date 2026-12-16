@@ -79,6 +79,8 @@ export interface MaterialAsset {
 export interface ModelPrimitive {
 	readonly vertices: BufferSpan;
 	readonly vertexCount: number;
+	/** Whether the source supplies colors. Manually assembled primitives default to true. */
+	readonly hasVertexColors?: boolean;
 	readonly indices?: {
 		readonly data: BufferSpan;
 		readonly format: IndexFormat;

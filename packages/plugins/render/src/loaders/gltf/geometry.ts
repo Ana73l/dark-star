@@ -74,7 +74,8 @@ export const readPrimitive = (
 	source: Primitive,
 	reader: Accessors,
 	buffers: Uint8Array<ArrayBuffer>[],
-	defaultSlot: number
+	materialSlot: number,
+	unlit: boolean
 ): ModelPrimitive => {
 	const p = source.attributes;
 	assert(p.POSITION !== undefined, 'glTF primitive is missing POSITION');
@@ -110,7 +111,8 @@ export const readPrimitive = (
 						: reader.indices(source.indices),
 					mode
 				);
-	const expand = normals === undefined && indexOrder !== undefined;
+	const generateNormals = normals === undefined && !unlit;
+	const expand = generateNormals && indexOrder !== undefined;
 	const vertexCount = expand ? indexOrder.length : count;
 	assert(
 		vertexCount > 0 && (indexOrder !== undefined || vertexCount % 3 === 0),
@@ -149,7 +151,7 @@ export const readPrimitive = (
 		}
 	}
 
-	if (normals === undefined) {
+	if (generateNormals) {
 		for (let a = 0; a < vertices.length; a += 3 * VERTEX_FLOATS) {
 			writeNormals(vertices, a, a + VERTEX_FLOATS, a + 2 * VERTEX_FLOATS);
 		}
@@ -184,6 +186,7 @@ export const readPrimitive = (
 	return {
 		vertices: append(buffers, vertices),
 		vertexCount,
+		hasVertexColors: color !== undefined,
 		indices:
 			indexData === undefined
 				? undefined
@@ -195,7 +198,7 @@ export const readPrimitive = (
 								: IndexFormat.Uint32,
 						count: indexData.length
 					},
-		materialSlot: source.material ?? defaultSlot,
+		materialSlot,
 		bounds: { min, max },
 		joints: joints === undefined ? undefined : Uint16Array.from(joints),
 		weights: retain(attribute(reader, p.WEIGHTS_0)),

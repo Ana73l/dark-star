@@ -221,8 +221,14 @@ const animation = (
  * independently of an asset manager.
  */
 export class GltfLoader implements AssetLoader<ModelAsset> {
-	/** @param release - Releases the renderer's GPU state for a decoded model. */
-	public constructor(public readonly release?: (model: ModelAsset) => void) {}
+	/**
+	 * @param release - Releases the renderer's GPU state for a decoded model.
+	 * @param prepare - Warms renderer resources before the decoded model becomes available.
+	 */
+	public constructor(
+		public readonly release?: (model: ModelAsset) => void,
+		public readonly prepare?: (model: ModelAsset) => Promise<void> | undefined
+	) {}
 
 	/**
 	 * Fetches a model and its referenced files, then decodes the scene.
@@ -263,9 +269,12 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 		materials.push(material());
 
 		const meshes = (document.meshes ?? []).map((mesh) => ({
-			primitives: mesh.primitives.map((source) =>
-				readPrimitive(source, reader, buffers, defaultSlot)
-			),
+			primitives: mesh.primitives.map((source) => {
+				const slot = source.material ?? defaultSlot;
+				const surface = materials[slot];
+				assert(surface, 'Missing model material slot');
+				return readPrimitive(source, reader, buffers, slot, surface.unlit);
+			}),
 			morphWeights: mesh.weights ? Float32Array.from(mesh.weights) : undefined
 		}));
 
@@ -337,7 +346,7 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 				}
 			}
 
-			return {
+			const model = {
 				...envelope,
 				buffers,
 				bounds,
@@ -347,6 +356,9 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 				clips,
 				materialSlots: Uint32Array.from(materials.keys())
 			};
+
+			await this.prepare?.(model);
+			return model;
 		} catch (error) {
 			for (const image of images) {
 				image.close();

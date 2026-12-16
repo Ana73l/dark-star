@@ -643,6 +643,8 @@ export class SceneBatches {
 
 	#insert(batch: SceneBatch, page: ScenePage, row: number): number {
 		const slot = batch.count++;
+		batch.tintedCount += Number(page.tint !== undefined);
+		batch.scaledCount += Number(page.scale !== undefined);
 
 		if (slot === 0) {
 			batch.activeIndex = this.active.length;
@@ -676,6 +678,8 @@ export class SceneBatches {
 	#remove(batch: SceneBatch, page: ScenePage, row: number): void {
 		const slot = page.slots[row];
 		const last = --batch.count;
+		batch.tintedCount -= Number(page.tint !== undefined);
+		batch.scaledCount -= Number(page.scale !== undefined);
 		page.slots[row] = NO_SLOT;
 
 		if (slot !== last) {

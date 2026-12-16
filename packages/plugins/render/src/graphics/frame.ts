@@ -1,7 +1,13 @@
 import { assert } from '@dark-star/ecs';
 
 import { identity, normalTransform, type Matrix } from '../matrix';
-import { AlphaMode, type ModelAsset, type ModelPrimitive, type TextureAsset } from '../model';
+import {
+	AlphaMode,
+	type MaterialAsset,
+	type ModelAsset,
+	type ModelPrimitive,
+	type TextureAsset
+} from '../model';
 import { visitPrimitives } from '../model-traversal';
 
 /** @internal Byte width of a vertex or uniform float. */
@@ -50,6 +56,10 @@ export interface PreparedPrimitive {
 	readonly geometry: ModelPrimitive;
 	readonly uniforms: Float32Array<ArrayBuffer>;
 	readonly textures: readonly (TextureAsset | undefined)[];
+	readonly textureMask: number;
+	readonly secondaryUvMask: number;
+	readonly material: MaterialAsset;
+	readonly winding: number;
 	readonly blend: boolean;
 }
 
@@ -60,6 +70,9 @@ export interface ModelBatch {
 	readonly positions: InstanceStream;
 	readonly attributes: InstanceStream;
 	count: number;
+	/** Visible instances with an explicit tint or scale. */
+	tintedCount: number;
+	scaledCount: number;
 }
 
 /** A packed GPU stream and the coalesced range changed since its last upload. */
@@ -86,6 +99,7 @@ export interface Frame {
 }
 
 export interface GraphicsBackend extends Disposable {
+	prepare?(model: ModelAsset): Promise<void>;
 	draw(frame: Frame): void;
 	release(batch: ModelBatch): void;
 }
@@ -118,6 +132,7 @@ const preparePrimitive = (
 		material.occlusionTexture,
 		material.emissiveTexture
 	];
+	let secondaryUvMask = 0;
 	const textures = bindings.map((binding, slot) => {
 		if (binding === undefined) {
 			return undefined;
@@ -127,6 +142,7 @@ const preparePrimitive = (
 		assert(texture, 'Missing model material texture');
 		uniforms[DrawUniformOffset.TexCoords + slot] = binding.texCoord;
 		uniforms[DrawUniformOffset.TextureMask] += 1 << slot;
+		secondaryUvMask |= Number(binding.texCoord === 1) << slot;
 
 		return texture;
 	});
@@ -136,11 +152,29 @@ const preparePrimitive = (
 	uniforms[DrawUniformOffset.DoubleSided] = material.doubleSided ? 1 : 0;
 	uniforms[DrawUniformOffset.Unlit] = material.unlit ? 1 : 0;
 
-	return { geometry, uniforms, textures, blend: material.alphaMode === AlphaMode.Blend };
+	return {
+		geometry,
+		uniforms,
+		textures,
+		textureMask: uniforms[DrawUniformOffset.TextureMask],
+		secondaryUvMask,
+		material,
+		winding,
+		blend: material.alphaMode === AlphaMode.Blend
+	};
 };
 
-/** @internal Prepares static draw data once for a loaded model. */
-export const createBatch = (model: ModelAsset): ModelBatch => {
+type PreparedModel = Pick<ModelBatch, 'primitives' | 'radius'>;
+const preparedModels = new WeakMap<ModelAsset, PreparedModel>();
+
+/** @internal Shares immutable draw data between pipeline preparation and instance batches. */
+export const prepareModel = (model: ModelAsset): PreparedModel => {
+	const cached = preparedModels.get(model);
+
+	if (cached) {
+		return cached;
+	}
+
 	const primitives: PreparedPrimitive[] = [];
 	visitPrimitives(model, (primitive, transform) => {
 		primitives.push(preparePrimitive(model, primitive, transform));
@@ -153,13 +187,21 @@ export const createBatch = (model: ModelAsset): ModelBatch => {
 		Math.max(Math.abs(min[2]), Math.abs(max[2]))
 	);
 
+	const prepared = { primitives, radius };
+	preparedModels.set(model, prepared);
+	return prepared;
+};
+
+/** @internal Creates the instance streams for a loaded model. */
+export const createBatch = (model: ModelAsset): ModelBatch => {
 	return {
 		model,
-		primitives,
-		radius,
+		...prepareModel(model),
 		positions: { data: new Float32Array(INSTANCE_POSITION_FLOATS), start: Infinity, end: 0 },
 		attributes: { data: new Float32Array(INSTANCE_ATTRIBUTE_FLOATS), start: Infinity, end: 0 },
-		count: 0
+		count: 0,
+		tintedCount: 0,
+		scaledCount: 0
 	};
 };
 

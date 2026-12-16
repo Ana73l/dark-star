@@ -1,11 +1,11 @@
 import { assert } from '@dark-star/ecs';
 
 import {
+	AlphaMode,
 	IndexFormat,
 	modelBytes,
 	TextureFilter,
 	TextureWrap,
-	VERTEX_FLOATS,
 	type ModelAsset,
 	type ModelPrimitive,
 	type TextureAsset
@@ -17,14 +17,17 @@ import {
 	FRAME_CLEAR_COLOR,
 	INSTANCE_ATTRIBUTE_FLOATS,
 	INSTANCE_POSITION_FLOATS,
+	prepareModel,
 	VIEW_FLOATS,
 	type Frame,
 	type GraphicsBackend,
 	type ModelBatch,
 	type PreparedPrimitive
 } from './frame';
-import { wgsl } from './shaders';
+import { GeometryArena, type GeometrySpan } from './webgpu-geometry-arena';
 import { InstanceArena, type InstanceAllocation } from './webgpu-instance-arena';
+import { meshShader, packVertices, vertexLayout, type MeshShader } from './webgpu-mesh';
+import { webGpuShader } from './webgpu-shaders';
 
 // Browser TypeScript libraries can omit WebGPU. These interfaces describe the
 // portion the backend uses without imposing an ambient type on consumers.
@@ -46,8 +49,8 @@ type GpuDrawEncoder = {
 	setBindGroup(index: number, group: object): void;
 	setVertexBuffer(index: number, buffer: GpuBuffer, offset?: number): void;
 	setIndexBuffer(buffer: GpuBuffer, format: string): void;
-	draw(vertices: number, instances: number): void;
-	drawIndexed(indices: number, instances: number): void;
+	draw(vertices: number, instances: number, firstVertex: number): void;
+	drawIndexed(indices: number, instances: number, firstIndex: number, baseVertex: number): void;
 };
 
 type GpuPass = GpuDrawEncoder & { executeBundles(bundles: readonly object[]): void; end(): void };
@@ -60,15 +63,9 @@ type GpuDevice = {
 		writeBuffer(
 			buffer: GpuBuffer,
 			offset: number,
-			data: Float32Array<ArrayBuffer>,
+			data: Float32Array<ArrayBuffer> | Uint8Array<ArrayBuffer>,
 			start?: number,
 			count?: number
-		): void;
-		writeTexture(
-			destination: object,
-			data: Uint8Array<ArrayBuffer>,
-			layout: object,
-			size: object
 		): void;
 		copyExternalImageToTexture(source: object, destination: object, size: object): void;
 		submit(commands: readonly object[]): void;
@@ -76,11 +73,10 @@ type GpuDevice = {
 	createBuffer(descriptor: object): GpuBuffer;
 	createTexture(descriptor: object): GpuTexture;
 	createSampler(descriptor: object): object;
-	createShaderModule(descriptor: object): {
-		getCompilationInfo(): Promise<{ messages: readonly { type: string; message: string }[] }>;
-	};
+	createShaderModule(descriptor: object): object;
 	createBindGroupLayout(descriptor: object): object;
 	createPipelineLayout(descriptor: object): object;
+	createRenderPipeline(descriptor: object): GpuPipeline;
 	createRenderPipelineAsync(descriptor: object): Promise<GpuPipeline>;
 	createBindGroup(descriptor: object): object;
 	createRenderBundleEncoder(descriptor: object): GpuBundleEncoder;
@@ -114,19 +110,47 @@ interface GpuImage {
 }
 
 interface GpuGeometry {
-	readonly vertex: GpuBuffer;
-	readonly index?: GpuBuffer;
+	readonly vertex: GeometrySpan<GpuBuffer>;
+	readonly firstVertex: number;
+	readonly index?: GeometrySpan<GpuBuffer>;
+	readonly firstIndex: number;
+	readonly indexFormat?: string;
 }
 
 interface GpuPrimitive {
 	readonly prepared: PreparedPrimitive;
 	readonly geometry: GpuGeometry;
+	readonly material: GpuMaterial;
+	readonly pipelines: readonly MeshPipeline[];
+}
+
+interface GpuMaterial {
 	readonly uniform: GpuBuffer;
 	readonly bindings: object;
+	readonly key?: string;
+	references: number;
+}
+
+interface MeshPipeline {
+	readonly descriptor: object;
+	readonly drawLayout: object;
+	readonly vertices: ReturnType<typeof vertexLayout>;
+	readonly textures: number;
+	pipeline?: GpuPipeline;
+	pending?: Promise<GpuPipeline>;
+}
+
+interface DrawState {
+	pipeline?: GpuPipeline;
+	bindings?: object;
+	vertex?: GpuBuffer;
+	index?: GpuBuffer;
+	indexFormat?: string;
 }
 
 interface GpuModel {
 	allocation?: InstanceAllocation<GpuBuffer>;
+	variant: number;
 	readonly hasOpaque: boolean;
 	readonly primitives: GpuPrimitive[];
 	readonly geometries: Map<ModelPrimitive, GpuGeometry>;
@@ -137,6 +161,7 @@ interface BundleDraw {
 	readonly model: GpuModel;
 	readonly allocation: InstanceAllocation<GpuBuffer>;
 	readonly count: number;
+	readonly variant: number;
 }
 
 interface BundleChunk {
@@ -164,12 +189,16 @@ const aligned = (bytes: number): number =>
 class WebGpuBackend implements GraphicsBackend {
 	readonly #models = new Map<ModelBatch, GpuModel>();
 	readonly #instances: InstanceArena<GpuBuffer>;
+	readonly #vertices: GeometryArena<GpuBuffer>;
+	readonly #indices: GeometryArena<GpuBuffer>;
 	readonly #drawModels: GpuModel[] = [];
 	readonly #chunks: (BundleChunk | undefined)[] = [];
 	readonly #bundles: object[] = [];
+	readonly #pipelines = new Map<number, MeshPipeline>();
+	readonly #layouts = new Map<number, { draw: object; pipeline: object }>();
+	readonly #untexturedMaterials = new Map<string, GpuMaterial>();
 	readonly #view: GpuBuffer;
 	readonly #viewBindings: object;
-	readonly #fallback: GpuImage;
 	#depth?: GpuTexture;
 	#depthView?: object;
 	#width = 0;
@@ -181,12 +210,11 @@ class WebGpuBackend implements GraphicsBackend {
 		public readonly device: GpuDevice,
 		public readonly context: GpuContext,
 		public readonly viewFormat: string,
-		public readonly drawLayout: object,
-		viewLayout: object,
-		public readonly opaque: GpuPipeline,
-		public readonly blend: GpuPipeline
+		public readonly viewLayout: object
 	) {
 		this.#instances = new InstanceArena(device);
+		this.#vertices = new GeometryArena(device, BufferUsage.Vertex);
+		this.#indices = new GeometryArena(device, BufferUsage.Index);
 		this.#view = device.createBuffer({
 			size: VIEW_FLOATS * FLOAT32_BYTES,
 			usage: BufferUsage.Uniform | BufferUsage.CopyDestination
@@ -195,10 +223,35 @@ class WebGpuBackend implements GraphicsBackend {
 			layout: viewLayout,
 			entries: [{ binding: 0, resource: { buffer: this.#view } }]
 		});
-		this.#fallback = this.#image();
 		void device.lost.then(() => {
 			this.#lost = true;
 		});
+	}
+
+	public async prepare(model: ModelAsset): Promise<void> {
+		const pending = new Set<Promise<GpuPipeline>>();
+
+		for (const primitive of prepareModel(model).primitives) {
+			for (const entry of this.#meshPipelines(primitive)) {
+				if (entry.pipeline) {
+					continue;
+				}
+
+				entry.pending ??= this.device.createRenderPipelineAsync(entry.descriptor).then(
+					(pipeline) => {
+						entry.pending = undefined;
+						return (entry.pipeline ??= pipeline);
+					},
+					(error: unknown) => {
+						entry.pending = undefined;
+						throw error;
+					}
+				);
+				pending.add(entry.pending);
+			}
+		}
+
+		await Promise.all(pending);
 	}
 
 	public draw(frame: Frame): void {
@@ -230,6 +283,7 @@ class WebGpuBackend implements GraphicsBackend {
 
 		for (const batch of frame.batches) {
 			const model = this.#model(batch);
+			model.variant = Number(batch.tintedCount > 0) | (Number(batch.scaledCount > 0) << 1);
 			model.allocation = this.#instances.stage(batch, model.allocation);
 			this.#drawModels.push(model);
 		}
@@ -259,13 +313,19 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		if (frame.transparent.length > 0) {
-			pass.setPipeline(this.blend);
+			const state: DrawState = {};
 			pass.setBindGroup(0, this.#viewBindings);
 
 			for (const draw of frame.transparent) {
 				const model = this.#models.get(draw.batch)!;
 				this.#bindInstances(pass, model.allocation!, draw.row);
-				this.#drawPrimitive(pass, model.primitives[draw.primitive], 1);
+				this.#drawPrimitive(
+					pass,
+					state,
+					model.primitives[draw.primitive],
+					model.variant,
+					1
+				);
 			}
 		}
 
@@ -295,12 +355,14 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		for (const primitive of model.primitives) {
-			primitive.uniform.destroy();
+			this.#releaseMaterial(primitive.material);
 		}
 
 		for (const geometry of model.geometries.values()) {
-			geometry.vertex.destroy();
-			geometry.index?.destroy();
+			this.#vertices.release(geometry.vertex);
+			if (geometry.index) {
+				this.#indices.release(geometry.index);
+			}
 		}
 
 		for (const variants of model.textures.values()) {
@@ -320,9 +382,12 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		this.#instances[Symbol.dispose]();
+		this.#vertices[Symbol.dispose]();
+		this.#indices[Symbol.dispose]();
+		this.#pipelines.clear();
+		this.#layouts.clear();
 		this.#depth?.destroy();
 		this.#view.destroy();
-		this.#fallback.texture.destroy();
 		this.context.unconfigure();
 		this.device.destroy();
 	}
@@ -379,6 +444,7 @@ class WebGpuBackend implements GraphicsBackend {
 			if (
 				draw.model !== model ||
 				draw.allocation !== model.allocation ||
+				draw.variant !== model.variant ||
 				draw.count !== batches[index].count
 			) {
 				return false;
@@ -390,13 +456,14 @@ class WebGpuBackend implements GraphicsBackend {
 
 	#recordBundle(batches: readonly ModelBatch[], start: number, end: number): BundleChunk {
 		const draws: BundleDraw[] = [];
+		const state: DrawState = {};
 		let encoder: GpuBundleEncoder | undefined;
 
 		for (let index = start; index < end; index++) {
 			const model = this.#drawModels[index];
 			const allocation = model.allocation!;
 			const count = batches[index].count;
-			draws.push({ model, allocation, count });
+			draws.push({ model, allocation, count, variant: model.variant });
 
 			if (!model.hasOpaque) {
 				continue;
@@ -407,7 +474,6 @@ class WebGpuBackend implements GraphicsBackend {
 					colorFormats: [this.viewFormat],
 					depthStencilFormat: DEPTH_FORMAT
 				});
-				encoder.setPipeline(this.opaque);
 				encoder.setBindGroup(0, this.#viewBindings);
 			}
 
@@ -415,7 +481,7 @@ class WebGpuBackend implements GraphicsBackend {
 
 			for (const primitive of model.primitives) {
 				if (!primitive.prepared.blend) {
-					this.#drawPrimitive(encoder, primitive, count);
+					this.#drawPrimitive(encoder, state, primitive, model.variant, count);
 				}
 			}
 		}
@@ -442,10 +508,113 @@ class WebGpuBackend implements GraphicsBackend {
 		);
 	}
 
-	#image(source?: TextureAsset, srgb = false): GpuImage {
+	#meshPipelines(primitive: PreparedPrimitive): MeshPipeline[] {
+		return [
+			this.#pipeline(meshShader(primitive, false, false)),
+			this.#pipeline(meshShader(primitive, true, false)),
+			this.#pipeline(meshShader(primitive, false, true)),
+			this.#pipeline(meshShader(primitive, true, true))
+		];
+	}
+
+	#pipeline(shader: MeshShader): MeshPipeline {
+		const cached = this.#pipelines.get(shader.key);
+
+		if (cached) {
+			return cached;
+		}
+
 		const device = this.device;
-		const width = source?.image.width ?? 1;
-		const height = source?.image.height ?? 1;
+		let layout = this.#layouts.get(shader.textures);
+
+		if (!layout) {
+			const entries: object[] = [
+				{
+					binding: 0,
+					visibility: ShaderStage.Vertex | ShaderStage.Fragment,
+					buffer: { type: 'uniform' }
+				}
+			];
+
+			for (let slot = 0; slot < DRAW_TEXTURE_COUNT; slot++) {
+				if ((shader.textures & (1 << slot)) !== 0) {
+					entries.push(
+						{ binding: slot * 2 + 1, visibility: ShaderStage.Fragment, texture: {} },
+						{ binding: slot * 2 + 2, visibility: ShaderStage.Fragment, sampler: {} }
+					);
+				}
+			}
+
+			const draw = device.createBindGroupLayout({ entries });
+			layout = {
+				draw,
+				pipeline: device.createPipelineLayout({ bindGroupLayouts: [this.viewLayout, draw] })
+			};
+			this.#layouts.set(shader.textures, layout);
+		}
+
+		const label = 'Dark Star mesh ' + shader.key;
+		const module = device.createShaderModule({ label, code: webGpuShader(shader) });
+		const vertices = vertexLayout(shader.attributes);
+		const transparent = shader.alpha === AlphaMode.Blend;
+		const descriptor = {
+			label,
+			layout: layout.pipeline,
+			vertex: {
+				module,
+				entryPoint: 'vertex',
+				buffers: [
+					vertices.buffer,
+					{
+						arrayStride: INSTANCE_POSITION_FLOATS * FLOAT32_BYTES,
+						stepMode: 'instance',
+						attributes: attributes([3], 5)
+					},
+					{
+						arrayStride: INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES,
+						stepMode: 'instance',
+						attributes: attributes(shader.tinted ? [4, 3, 4] : [4, 3], 6)
+					}
+				]
+			},
+			fragment: {
+				module,
+				entryPoint: 'fragment',
+				targets: [
+					{
+						format: this.viewFormat,
+						blend: transparent
+							? {
+									color: {
+										srcFactor: 'src-alpha',
+										dstFactor: 'one-minus-src-alpha'
+									},
+									alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
+								}
+							: undefined
+					}
+				]
+			},
+			primitive: {
+				topology: 'triangle-list',
+				frontFace: shader.flipFrontFace ? 'cw' : 'ccw',
+				cullMode: shader.doubleSided || shader.varyingWinding ? 'none' : 'back'
+			},
+			depthStencil: {
+				format: DEPTH_FORMAT,
+				depthWriteEnabled: !transparent,
+				depthCompare: 'less'
+			}
+		};
+		const entry = { descriptor, drawLayout: layout.draw, vertices, textures: shader.textures };
+		this.#pipelines.set(shader.key, entry);
+		return entry;
+	}
+
+	#image(source: TextureAsset, srgb: boolean): GpuImage {
+		const device = this.device;
+		const width = source.image.width;
+		const height = source.image.height;
 		const texture = device.createTexture({
 			size: [width, height],
 			format: srgb ? 'rgba8unorm-srgb' : 'rgba8unorm',
@@ -453,25 +622,16 @@ class WebGpuBackend implements GraphicsBackend {
 		});
 
 		try {
-			if (source) {
-				device.queue.copyExternalImageToTexture({ source: source.image }, { texture }, [
-					width,
-					height
-				]);
-			} else {
-				device.queue.writeTexture(
-					{ texture },
-					new Uint8Array([255, 255, 255, 255]),
-					{},
-					[1, 1]
-				);
-			}
+			device.queue.copyExternalImageToTexture({ source: source.image }, { texture }, [
+				width,
+				height
+			]);
 
 			const sampler = device.createSampler({
-				addressModeU: addressMode(source?.wrapS ?? TextureWrap.ClampToEdge),
-				addressModeV: addressMode(source?.wrapT ?? TextureWrap.ClampToEdge),
-				minFilter: minFilter(source?.minFilter ?? TextureFilter.Linear),
-				magFilter: source?.magFilter === TextureFilter.Nearest ? 'nearest' : 'linear'
+				addressModeU: addressMode(source.wrapS),
+				addressModeV: addressMode(source.wrapT),
+				minFilter: minFilter(source.minFilter),
+				magFilter: source.magFilter === TextureFilter.Nearest ? 'nearest' : 'linear'
 			});
 
 			return { texture, view: texture.createView(), sampler };
@@ -482,11 +642,7 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 	}
 
-	#texture(model: GpuModel, source: TextureAsset | undefined, srgb: boolean): GpuImage {
-		if (!source) {
-			return this.#fallback;
-		}
-
+	#texture(model: GpuModel, source: TextureAsset, srgb: boolean): GpuImage {
 		let variants = model.textures.get(source);
 
 		if (variants === undefined) {
@@ -499,28 +655,107 @@ class WebGpuBackend implements GraphicsBackend {
 		return (variants[index] ??= this.#image(source, srgb));
 	}
 
-	#geometry(model: GpuModel, asset: ModelAsset, source: ModelPrimitive): GpuGeometry {
+	#geometry(
+		model: GpuModel,
+		asset: ModelAsset,
+		source: ModelPrimitive,
+		pipeline: MeshPipeline
+	): GpuGeometry {
 		const existing = model.geometries.get(source);
 
 		if (existing) {
 			return existing;
 		}
 
-		const vertex = this.#upload(modelBytes(asset, source.vertices), BufferUsage.Vertex);
+		const stride = pipeline.vertices.buffer.arrayStride;
+		const vertex = this.#vertices.upload(
+			packVertices(asset, source, pipeline.vertices),
+			stride
+		);
 
 		try {
 			const index =
 				source.indices === undefined
 					? undefined
-					: this.#upload(modelBytes(asset, source.indices.data), BufferUsage.Index);
-			const geometry = { vertex, index };
+					: this.#indices.upload(
+							modelBytes(asset, source.indices.data),
+							GPU_BUFFER_ALIGNMENT
+						);
+			const narrow = source.indices?.format === IndexFormat.Uint16;
+			const geometry = {
+				vertex,
+				firstVertex: vertex.offset / stride,
+				index,
+				firstIndex: (index?.offset ?? 0) / (narrow ? 2 : 4),
+				indexFormat: index ? (narrow ? 'uint16' : 'uint32') : undefined
+			};
 			model.geometries.set(source, geometry);
 
 			return geometry;
 		} catch (error) {
-			vertex.destroy();
+			this.#vertices.release(vertex);
 
 			throw error;
+		}
+	}
+
+	#material(model: GpuModel, primitive: PreparedPrimitive, pipeline: MeshPipeline): GpuMaterial {
+		const { uniforms } = primitive;
+		const key =
+			pipeline.textures === 0
+				? new Uint32Array(uniforms.buffer, uniforms.byteOffset, uniforms.length).join(',')
+				: undefined;
+		const cached = key === undefined ? undefined : this.#untexturedMaterials.get(key);
+
+		if (cached) {
+			cached.references++;
+			return cached;
+		}
+
+		const bytes = new Uint8Array(uniforms.buffer, uniforms.byteOffset, uniforms.byteLength);
+		assert(bytes.length === DRAW_FLOATS * FLOAT32_BYTES, 'Invalid draw uniform size');
+		const uniform = this.#upload(bytes, BufferUsage.Uniform);
+
+		try {
+			const entries: { binding: number; resource: object }[] = [
+				{ binding: 0, resource: { buffer: uniform } }
+			];
+
+			for (let slot = 0; slot < primitive.textures.length; slot++) {
+				if ((pipeline.textures & (1 << slot)) !== 0) {
+					const image = this.#texture(
+						model,
+						primitive.textures[slot]!,
+						slot === ColorTextureSlot.BaseColor || slot === ColorTextureSlot.Emissive
+					);
+					entries.push(
+						{ binding: slot * 2 + 1, resource: image.view },
+						{ binding: slot * 2 + 2, resource: image.sampler }
+					);
+				}
+			}
+
+			const bindings = this.device.createBindGroup({ layout: pipeline.drawLayout, entries });
+			const material = { uniform, bindings, key, references: 1 };
+
+			if (key !== undefined) {
+				this.#untexturedMaterials.set(key, material);
+			}
+
+			return material;
+		} catch (error) {
+			uniform.destroy();
+			throw error;
+		}
+	}
+
+	#releaseMaterial(material: GpuMaterial): void {
+		if (--material.references === 0) {
+			material.uniform.destroy();
+
+			if (material.key !== undefined) {
+				this.#untexturedMaterials.delete(material.key);
+			}
 		}
 	}
 
@@ -531,8 +766,8 @@ class WebGpuBackend implements GraphicsBackend {
 			return existing;
 		}
 
-		const device = this.device;
 		const model: GpuModel = {
+			variant: 0,
 			hasOpaque: batch.primitives.some((primitive) => !primitive.blend),
 			primitives: [],
 			geometries: new Map(),
@@ -542,37 +777,15 @@ class WebGpuBackend implements GraphicsBackend {
 
 		try {
 			for (const prepared of batch.primitives) {
-				const geometry = this.#geometry(model, batch.model, prepared.geometry);
-				const uniformBytes = new Uint8Array(prepared.uniforms.buffer);
-				assert(
-					uniformBytes.length === DRAW_FLOATS * FLOAT32_BYTES,
-					'Invalid draw uniform size'
+				const pipelines = this.#meshPipelines(prepared);
+				const geometry = this.#geometry(
+					model,
+					batch.model,
+					prepared.geometry,
+					pipelines[0]
 				);
-				const entries: { binding: number; resource: object }[] = [];
-
-				for (let slot = 0; slot < prepared.textures.length; slot++) {
-					const image = this.#texture(
-						model,
-						prepared.textures[slot],
-						slot === ColorTextureSlot.BaseColor || slot === ColorTextureSlot.Emissive
-					);
-					entries.push(
-						{ binding: slot * 2 + 1, resource: image.view },
-						{ binding: slot * 2 + 2, resource: image.sampler }
-					);
-				}
-
-				const uniform = this.#upload(uniformBytes, BufferUsage.Uniform);
-
-				try {
-					entries.push({ binding: 0, resource: { buffer: uniform } });
-					const bindings = device.createBindGroup({ layout: this.drawLayout, entries });
-					model.primitives.push({ prepared, geometry, uniform, bindings });
-				} catch (error) {
-					uniform.destroy();
-
-					throw error;
-				}
+				const material = this.#material(model, prepared, pipelines[0]);
+				model.primitives.push({ prepared, geometry, material, pipelines });
 			}
 		} catch (error) {
 			this.release(batch);
@@ -583,20 +796,44 @@ class WebGpuBackend implements GraphicsBackend {
 		return model;
 	}
 
-	#drawPrimitive(pass: GpuDrawEncoder, primitive: GpuPrimitive, count: number): void {
-		const { vertex, index } = primitive.geometry;
-		pass.setBindGroup(1, primitive.bindings);
-		pass.setVertexBuffer(0, vertex);
+	#drawPrimitive(
+		pass: GpuDrawEncoder,
+		state: DrawState,
+		primitive: GpuPrimitive,
+		variant: number,
+		count: number
+	): void {
+		const entry = primitive.pipelines[variant];
+		const pipeline = (entry.pipeline ??= this.device.createRenderPipeline(entry.descriptor));
+
+		if (state.pipeline !== pipeline) {
+			pass.setPipeline(pipeline);
+			state.pipeline = pipeline;
+		}
+
+		if (state.bindings !== primitive.material.bindings) {
+			pass.setBindGroup(1, primitive.material.bindings);
+			state.bindings = primitive.material.bindings;
+		}
+
+		const { vertex, firstVertex, index, firstIndex, indexFormat } = primitive.geometry;
+		const vertexBuffer = vertex.slab.buffer;
+		if (state.vertex !== vertexBuffer) {
+			pass.setVertexBuffer(0, vertexBuffer);
+			state.vertex = vertexBuffer;
+		}
 		const geometry = primitive.prepared.geometry;
 
 		if (index && geometry.indices) {
-			pass.setIndexBuffer(
-				index,
-				geometry.indices.format === IndexFormat.Uint16 ? 'uint16' : 'uint32'
-			);
-			pass.drawIndexed(geometry.indices.count, count);
+			const indexBuffer = index.slab.buffer;
+			if (state.index !== indexBuffer || state.indexFormat !== indexFormat) {
+				pass.setIndexBuffer(indexBuffer, indexFormat!);
+				state.index = indexBuffer;
+				state.indexFormat = indexFormat;
+			}
+			pass.drawIndexed(geometry.indices.count, count, firstIndex, firstVertex);
 		} else {
-			pass.draw(geometry.vertexCount, count);
+			pass.draw(geometry.vertexCount, count, firstVertex);
 		}
 	}
 }
@@ -650,89 +887,11 @@ export const createWebGpu = async (
 		const format = gpu.getPreferredCanvasFormat();
 		const viewFormat = format + '-srgb';
 		context.configure({ device, format, viewFormats: [viewFormat], alphaMode: 'opaque' });
-		const module = device.createShaderModule({ code: wgsl });
-		const info = await module.getCompilationInfo();
-		const errors = info.messages.filter((entry) => entry.type === 'error');
-		assert(errors.length === 0, errors.map((entry) => entry.message).join('\n'));
 		const uniformVisibility = ShaderStage.Vertex | ShaderStage.Fragment;
 		const viewLayout = device.createBindGroupLayout({
 			entries: [{ binding: 0, visibility: uniformVisibility, buffer: { type: 'uniform' } }]
 		});
-		const drawLayout = device.createBindGroupLayout({
-			entries: [
-				{ binding: 0, visibility: uniformVisibility, buffer: { type: 'uniform' } },
-				...Array.from({ length: DRAW_TEXTURE_COUNT }, (_, slot) => [
-					{ binding: slot * 2 + 1, visibility: ShaderStage.Fragment, texture: {} },
-					{ binding: slot * 2 + 2, visibility: ShaderStage.Fragment, sampler: {} }
-				]).flat()
-			]
-		});
-		const layout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout, drawLayout] });
-		const vertex = {
-			module,
-			entryPoint: 'vertex',
-			buffers: [
-				{
-					arrayStride: VERTEX_FLOATS * FLOAT32_BYTES,
-					attributes: attributes([3, 3, 2, 2, 4], 0)
-				},
-				{
-					arrayStride: INSTANCE_POSITION_FLOATS * FLOAT32_BYTES,
-					stepMode: 'instance',
-					attributes: attributes([3], 5)
-				},
-				{
-					arrayStride: INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES,
-					stepMode: 'instance',
-					attributes: attributes([4, 3, 4], 6)
-				}
-			]
-		};
-		const [opaque, blend] = await Promise.all(
-			[false, true].map((transparent) =>
-				device.createRenderPipelineAsync({
-					layout,
-					vertex,
-					fragment: {
-						module,
-						entryPoint: 'fragment',
-						targets: [
-							{
-								format: viewFormat,
-								blend: transparent
-									? {
-											color: {
-												srcFactor: 'src-alpha',
-												dstFactor: 'one-minus-src-alpha'
-											},
-											alpha: {
-												srcFactor: 'one',
-												dstFactor: 'one-minus-src-alpha'
-											}
-										}
-									: undefined
-							}
-						]
-					},
-					primitive: { topology: 'triangle-list' },
-					depthStencil: {
-						format: DEPTH_FORMAT,
-						depthWriteEnabled: !transparent,
-						depthCompare: 'less'
-					}
-				})
-			)
-		);
-
-		return new WebGpuBackend(
-			device,
-			context,
-			viewFormat,
-			drawLayout,
-			viewLayout,
-			opaque,
-			blend
-		);
+		return new WebGpuBackend(device, context, viewFormat, viewLayout);
 	} catch (error) {
 		context.unconfigure();
 		device.destroy();

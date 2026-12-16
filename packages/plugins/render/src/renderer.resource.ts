@@ -106,7 +106,10 @@ export class Renderer implements Disposable {
 		this.#canvas = options.canvas;
 		this.#backendChoice = options.backend ?? RenderBackend.Auto;
 
-		const gltf = new GltfLoader((model) => this.#release(model));
+		const gltf = new GltfLoader(
+			(model) => this.#release(model),
+			(model) => this.#backend?.prepare?.(model)
+		);
 		this.#scene = new SceneBatches(
 			assets.addLoaders({ glb: gltf, gltf }),
 			world.registry,

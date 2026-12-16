@@ -1,7 +1,7 @@
 import { AssetManager } from '@dark-star/assets';
 import { createWorld, Entity, EntityCommands, query, write } from '@dark-star/ecs';
 import { Mesh, RenderComponents, RenderLayers, Tint } from '@dark-star/render-components';
-import { Position3, Transforms3 } from '@dark-star/transforms3';
+import { Position3, Scale3, Transforms3 } from '@dark-star/transforms3';
 import { describe, expect, it } from 'vitest';
 
 import { frustumPlanes, FRUSTUM_PLANE_FLOATS, identity } from '../src/matrix';
@@ -72,16 +72,20 @@ describe('persistent scene batches', () => {
 			commands.spawn([Mesh, Position3], (mesh) => {
 				mesh.asset = ids.shape;
 			});
-			commands.spawn([Mesh, Position3, Tint], (mesh, position, tint) => {
+			commands.spawn([Mesh, Position3, Tint, Scale3], (mesh, position, tint, scale) => {
 				mesh.asset = ids.shape;
 				position.x = 0.25;
 				tint.r = 0.5;
+				scale.x = -1;
+				scale.y = scale.z = 1;
 			});
 		});
 
 		expect(scene.update(rows, planes, 1, true)).toBe(true);
 		const batch = scene.active[0];
 		expect(batch.count).toBe(2);
+		expect(batch.tintedCount).toBe(1);
+		expect(batch.scaledCount).toBe(1);
 
 		for (const stream of [batch.positions, batch.attributes]) {
 			stream.start = Infinity;
@@ -99,6 +103,8 @@ describe('persistent scene batches', () => {
 		scene.update(rows, planes, 1, false);
 		expect(scene.active).toEqual([batch]);
 		expect(batch.count).toBe(1);
+		expect(batch.tintedCount).toBe(1);
+		expect(batch.scaledCount).toBe(1);
 		expect(batch.positions.data[0]).toBe(0.25);
 		expect(batch.attributes.data[7]).toBe(0.5);
 		batch.attributes.start = Infinity;
@@ -115,6 +121,20 @@ describe('persistent scene batches', () => {
 		scene.update(rows, planes, 1, false);
 		expect(batch.positions.data[0]).toBe(0.5);
 		expect(batch.attributes.end).toBe(0);
+
+		await world.execute(
+			[query().with(Tint).select(Entity), EntityCommands],
+			(colored, commands) => {
+				colored.each((entity) => {
+					commands.detach(entity.id, Tint);
+					commands.detach(entity.id, Scale3);
+				});
+			}
+		);
+		scene.update(rows, planes, 1, false);
+		expect(batch.count).toBe(1);
+		expect(batch.tintedCount).toBe(0);
+		expect(batch.scaledCount).toBe(0);
 	});
 
 	it('refreshes visibility after layer and camera changes, mesh swaps, and asset reloads', async () => {
