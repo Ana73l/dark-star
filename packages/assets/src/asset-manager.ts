@@ -65,7 +65,7 @@ export class AssetManager implements Disposable {
 	public addLoaders<T>(loaders: Readonly<Record<string, AssetLoader<T>>>): AssetStore<T> {
 		assert(!this.#disposed, 'Asset manager is disposed');
 
-		const values = new Map<AssetId, T>();
+		const store = new AssetStoreView<T>();
 		const additions = new Map<string, RegisteredLoader>();
 
 		for (const [extension, loader] of Object.entries(loaders)) {
@@ -75,14 +75,14 @@ export class AssetManager implements Disposable {
 				`A loader is already registered for .${key}`
 			);
 
-			additions.set(key, new StoreLoader(loader, values));
+			additions.set(key, new StoreLoader(loader, store));
 		}
 
 		for (const [key, load] of additions) {
 			this.#loaders.set(key, load);
 		}
 
-		return new AssetStoreView(values);
+		return store;
 	}
 
 	/**

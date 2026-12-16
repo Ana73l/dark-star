@@ -1,0 +1,283 @@
+import { AssetManager } from '@dark-star/assets';
+import { createWorld, Entity, EntityCommands, query, write } from '@dark-star/ecs';
+import { Mesh, RenderComponents, RenderLayers, Tint } from '@dark-star/render-components';
+import { Position3, Transforms3 } from '@dark-star/transforms3';
+import { describe, expect, it } from 'vitest';
+
+import { frustumPlanes, FRUSTUM_PLANE_FLOATS, identity } from '../src/matrix';
+import { AlphaMode, type ModelAsset } from '../src/model';
+import { registerModelLods } from '../src/model-lods';
+import { meshes } from '../src/renderer.resource';
+import { SceneBatches } from '../src/scene-batches';
+
+const model = (): ModelAsset => {
+	const bounds = { min: [-0.05, -0.05, 0], max: [0.05, 0.05, 0] } as const;
+
+	return {
+		buffers: [],
+		roots: [0],
+		nodes: [{ mesh: 0, children: [], localTransform: identity() }],
+		meshes: [
+			{
+				primitives: [
+					{
+						vertices: { buffer: 0, byteOffset: 0, byteLength: 0 },
+						vertexCount: 3,
+						bounds,
+						materialSlot: 0,
+						morphTargets: []
+					}
+				]
+			}
+		],
+		materials: [
+			{
+				baseColor: [1, 1, 1, 1],
+				emissive: [0, 0, 0],
+				metallic: 0,
+				roughness: 1,
+				alphaMode: AlphaMode.Opaque,
+				alphaCutoff: 0.5,
+				doubleSided: false,
+				unlit: true,
+				normalScale: 1,
+				occlusionStrength: 1
+			}
+		],
+		materialSlots: Uint32Array.of(0),
+		textures: [],
+		skins: [],
+		clips: [],
+		bounds
+	};
+};
+
+describe('persistent scene batches', () => {
+	it('retains clean buffers and updates a moved slot after removing an instance on another page', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const ids = assets.register({ shape: 'shape.mesh' });
+		await assets.load(ids.shape);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.build();
+		world.revisions.enable();
+		const scene = new SceneBatches(store, world.registry);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		const rows = meshes.resolve(world);
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([Mesh, Position3], (mesh) => {
+				mesh.asset = ids.shape;
+			});
+			commands.spawn([Mesh, Position3, Tint], (mesh, position, tint) => {
+				mesh.asset = ids.shape;
+				position.x = 0.25;
+				tint.r = 0.5;
+			});
+		});
+
+		expect(scene.update(rows, planes, 1, true)).toBe(true);
+		const batch = scene.active[0];
+		expect(batch.count).toBe(2);
+
+		for (const stream of [batch.positions, batch.attributes]) {
+			stream.start = Infinity;
+			stream.end = 0;
+		}
+
+		expect(scene.update(rows, planes, 1, false)).toBe(false);
+		expect(batch.positions.end).toBe(0);
+		expect(batch.attributes.end).toBe(0);
+
+		const uncolored = query().with(Mesh).without(Tint).select(Entity);
+		await world.execute([uncolored, EntityCommands], (models, commands) => {
+			models.each((entity) => commands.destroy(entity.id));
+		});
+		scene.update(rows, planes, 1, false);
+		expect(scene.active).toEqual([batch]);
+		expect(batch.count).toBe(1);
+		expect(batch.positions.data[0]).toBe(0.25);
+		expect(batch.attributes.data[7]).toBe(0.5);
+		batch.attributes.start = Infinity;
+		batch.attributes.end = 0;
+
+		await world.execute(
+			[query().with(Tint, Position3).select(write(Position3))],
+			(positions) => {
+				positions.each((position) => {
+					position.x = 0.5;
+				});
+			}
+		);
+		scene.update(rows, planes, 1, false);
+		expect(batch.positions.data[0]).toBe(0.5);
+		expect(batch.attributes.end).toBe(0);
+	});
+
+	it('refreshes visibility after layer and camera changes, mesh swaps, and asset reloads', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const ids = assets.register({ first: 'first.mesh', second: 'second.mesh' });
+		await assets.load(ids.first);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.build();
+		world.revisions.enable();
+		const scene = new SceneBatches(store, world.registry);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		const rows = meshes.resolve(world);
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([Position3, Mesh, RenderLayers], (_position, mesh, layers) => {
+				mesh.asset = ids.first;
+				layers.mask = 1;
+			});
+		});
+		scene.update(rows, planes, 1, true);
+		expect(scene.active).toHaveLength(1);
+		scene.update(rows, planes, 2, false);
+		expect(scene.active).toHaveLength(0);
+		scene.update(rows, planes, 1, false);
+		expect(scene.active).toHaveLength(1);
+
+		const shifted = identity();
+		shifted[12] = 3;
+		frustumPlanes(planes, shifted);
+		scene.update(rows, planes, 1, true);
+		expect(scene.active).toHaveLength(0);
+		frustumPlanes(planes, identity());
+		scene.update(rows, planes, 1, true);
+		expect(scene.active).toHaveLength(1);
+
+		await world.execute([query().with(Mesh).select(write(Mesh))], (meshes) => {
+			meshes.each((mesh) => {
+				mesh.asset = ids.second;
+			});
+		});
+		scene.update(rows, planes, 1, false);
+		expect(scene.active).toHaveLength(0);
+		await assets.load(ids.second);
+		scene.update(rows, planes, 1, false);
+		expect(scene.active[0]?.model).toBe(store.get(ids.second));
+		const old = scene.active[0].model;
+		assets.unload(ids.second);
+		scene.release(old);
+		scene.update(rows, planes, 1, false);
+		expect(scene.active).toHaveLength(0);
+		await assets.load(ids.second);
+		scene.update(rows, planes, 1, false);
+		expect(scene.active[0]?.model).toBe(store.get(ids.second));
+		expect(scene.active[0]?.model).not.toBe(old);
+	});
+
+	it('culls spatially separated groups on the same page and refits them after movement', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.build();
+		world.revisions.enable();
+		const scene = new SceneBatches(store, world.registry);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		const rows = meshes.resolve(world);
+		const origin = identity();
+		frustumPlanes(planes, origin);
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(256, [Mesh, Position3], (mesh, position, row) => {
+				mesh.asset = shape;
+				position.x = row % 2 === 0 ? 0 : 6;
+			});
+		});
+		scene.update(rows, planes, 1, true);
+		expect(scene.active[0].count).toBe(128);
+		expect(scene.active[0].positions.data[0]).toBe(0);
+
+		const shifted = identity();
+		shifted[12] = -6;
+		frustumPlanes(planes, shifted);
+		scene.update(rows, planes, 1, true);
+		expect(scene.active[0].count).toBe(128);
+		expect(scene.active[0].positions.data[0]).toBe(6);
+
+		await world.execute(
+			[query().with(Mesh, Position3).select(write(Position3))],
+			(positions) => {
+				positions.each((position) => {
+					position.x = 6;
+				});
+			}
+		);
+		scene.update(rows, planes, 1, false);
+		expect(scene.active[0].count).toBe(256);
+	});
+
+	it('switches LODs for a moving camera and falls back when a preferred model is unavailable', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const lods = registerModelLods(assets, [
+			{
+				model: 'base.mesh',
+				levels: [
+					{ model: 'low.mesh', distance: 5 },
+					{ model: 'lowest.mesh', distance: 10 }
+				]
+			}
+		]);
+		const ids = assets.register({ base: 'base.mesh', low: 'low.mesh', lowest: 'lowest.mesh' });
+		await assets.load(ids.base);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.build();
+		world.revisions.enable();
+		const scene = new SceneBatches(store, world.registry, lods);
+		const rows = meshes.resolve(world);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		const eye = new Float32Array([0, 0, 12]);
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([Mesh, Position3], (mesh) => {
+				mesh.asset = ids.base;
+			});
+		});
+		scene.update(rows, planes, 1, true, eye);
+		expect(scene.active[0]?.model).toBe(store.get(ids.base));
+		await assets.load(ids.low);
+		scene.update(rows, planes, 1, false, eye);
+		expect(scene.active[0]?.model).toBe(store.get(ids.low));
+		await assets.load(ids.lowest);
+		scene.update(rows, planes, 1, false, eye);
+		expect(scene.active[0]?.model).toBe(store.get(ids.lowest));
+		expect(scene.active).toHaveLength(1);
+		const batch = scene.active[0];
+
+		for (const stream of [batch.positions, batch.attributes]) {
+			stream.start = Infinity;
+			stream.end = 0;
+		}
+
+		const { unrelated } = assets.register({ unrelated: 'unrelated.mesh' });
+		await assets.load(unrelated);
+		scene.update(rows, planes, 1, false, eye);
+		expect(scene.active).toEqual([batch]);
+		expect(batch.positions.end).toBe(0);
+		expect(batch.attributes.end).toBe(0);
+
+		eye[2] = 8;
+		scene.update(rows, planes, 1, true, eye);
+		expect(scene.active[0]?.model).toBe(store.get(ids.low));
+		eye[2] = 0;
+		scene.update(rows, planes, 1, true, eye);
+		expect(scene.active[0]?.model).toBe(store.get(ids.base));
+	});
+});

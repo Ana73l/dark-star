@@ -10,6 +10,9 @@ import type { AssetId } from './asset-paths';
  * @typeParam T - Decoded value shared by the loaders in this group.
  */
 export interface AssetStore<T> {
+	/** Increases when a ready value is published or removed from this store. */
+	readonly revision: number;
+
 	/**
 	 * Looks up a ready value from this store.
 	 *
@@ -21,26 +24,35 @@ export interface AssetStore<T> {
 }
 
 /**
- * Exposes a group's value map through the store interface.
+ * Stores a loader group's ready values and tracks publication changes.
  *
- * @typeParam T - Decoded value stored in the shared map.
  * @internal
  */
 export class AssetStoreView<T> implements AssetStore<T> {
-	/** Live view of the map updated by the group's loaders. */
-	readonly #values: ReadonlyMap<AssetId, T>;
+	readonly #values = new Map<AssetId, T>();
+	#revision = 0;
 
-	/**
-	 * Creates a view that shares its backing map with the loaders.
-	 *
-	 * @param values - Values indexed by asset ID.
-	 */
-	public constructor(values: ReadonlyMap<AssetId, T>) {
-		this.#values = values;
+	public get revision(): number {
+		return this.#revision;
 	}
 
-	/** {@inheritDoc AssetStore.get} */
 	public get(id: AssetId): T | undefined {
 		return this.#values.get(id);
+	}
+
+	/** Publishes a ready value. */
+	public set(id: AssetId, value: T): void {
+		this.#values.set(id, value);
+		this.#revision++;
+	}
+
+	/** Removes a ready value and advances the revision when the value existed. */
+	public delete(id: AssetId): boolean {
+		if (!this.#values.delete(id)) {
+			return false;
+		}
+
+		this.#revision++;
+		return true;
 	}
 }

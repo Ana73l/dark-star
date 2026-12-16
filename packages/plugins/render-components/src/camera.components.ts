@@ -1,4 +1,15 @@
-import { component, f32 } from '@dark-star/ecs';
+import { component, f32, tag } from '@dark-star/ecs';
+
+/**
+ * Selects a camera entity for presentation.
+ *
+ * Combine with a camera projection and the corresponding transform.
+ */
+export const ActiveCamera = tag().meta({
+	displayName: 'Active Camera',
+	name: '@dark-star/render-components/ActiveCamera',
+	description: 'Marks an entity as a camera selected for presentation.'
+});
 
 /**
  * Defines an orthographic projection for a 2D camera.

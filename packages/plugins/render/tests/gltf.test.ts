@@ -1,0 +1,121 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { createBatch } from '../src/graphics/frame';
+import { GltfLoader } from '../src/loaders/gltf/gltf-loader';
+import { IndexFormat, modelBytes, VERTEX_FLOATS } from '../src/model';
+
+const exampleGlb = (): ArrayBuffer => {
+	const binary = new ArrayBuffer(68);
+	const floats = new Float32Array(binary, 0, 15);
+	floats.set([-1, -1, 0, 0, 0, 1, -1, 0, 1, 0, 0, 1, 0, 0.5, 1]);
+	new Uint16Array(binary, 60, 3).set([0, 1, 2]);
+
+	const json = new TextEncoder().encode(
+		JSON.stringify({
+			asset: { version: '2.0' },
+			scene: 0,
+			scenes: [{ nodes: [0] }],
+			nodes: [{ translation: [3, 0, 0], children: [1, 2] }, { mesh: 0 }, { mesh: 1 }],
+			buffers: [{ byteLength: 66 }],
+			bufferViews: [
+				{ buffer: 0, byteLength: 60, byteStride: 20 },
+				{ buffer: 0, byteOffset: 60, byteLength: 6 }
+			],
+			accessors: [
+				{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+				{ bufferView: 0, byteOffset: 12, componentType: 5126, count: 3, type: 'VEC2' },
+				{ bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' }
+			],
+			meshes: [
+				{ primitives: [{ attributes: { POSITION: 0, TEXCOORD_0: 1 }, indices: 2 }] },
+				{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }
+			],
+			materials: [{ alphaMode: 'BLEND' }]
+		})
+	);
+	const jsonSize = (json.length + 3) & ~3;
+	const contents = new ArrayBuffer(28 + jsonSize + binary.byteLength);
+	const header = new DataView(contents);
+	header.setUint32(0, 0x4654_6c67, true);
+	header.setUint32(4, 2, true);
+	header.setUint32(8, contents.byteLength, true);
+	header.setUint32(12, jsonSize, true);
+	header.setUint32(16, 0x4e4f_534a, true);
+	const bytes = new Uint8Array(contents);
+	bytes.fill(0x20, 20, 20 + jsonSize);
+	bytes.set(json, 20);
+	header.setUint32(20 + jsonSize, binary.byteLength, true);
+	header.setUint32(24 + jsonSize, 0x004e_4942, true);
+	bytes.set(new Uint8Array(binary), 28 + jsonSize);
+
+	return contents;
+};
+
+describe('native model loading', () => {
+	it('decodes an interleaved GLB and prepares all primitives under the model root', async () => {
+		const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(exampleGlb()));
+
+		try {
+			const model = await new GltfLoader().load(new URL('https://example.com/rover.glb'));
+			const geometry = model.meshes[0].primitives[0];
+			const bytes = modelBytes(model, geometry.vertices);
+			const vertices = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+
+			expect(geometry.vertexCount).toBe(3);
+			expect(Array.from(vertices.subarray(0, VERTEX_FLOATS))).toEqual([
+				-1, -1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1
+			]);
+			expect(vertices[VERTEX_FLOATS + 6]).toBe(1);
+			expect(model.bounds).toEqual({ min: [2, -1, 0], max: [4, 1, 0] });
+
+			const batch = createBatch(model);
+			expect(batch.primitives).toHaveLength(2);
+			expect(batch.primitives[0].uniforms[12]).toBe(3);
+			expect(batch.primitives.map((entry) => entry.blend)).toEqual([false, true]);
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
+	it('preserves indexed geometry when the model supplies normals', async () => {
+		const encoded = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1]);
+		const data = new Uint8Array(encoded.byteLength + 6);
+		data.set(new Uint8Array(encoded.buffer));
+		new Uint16Array(data.buffer, encoded.byteLength).set([0, 1, 2]);
+		const document = {
+			asset: { version: '2.0' },
+			nodes: [{ mesh: 0 }],
+			buffers: [{ uri: 'mesh.bin', byteLength: data.byteLength }],
+			bufferViews: [
+				{ buffer: 0, byteLength: 36 },
+				{ buffer: 0, byteOffset: 36, byteLength: 36 },
+				{ buffer: 0, byteOffset: 72, byteLength: 6 }
+			],
+			accessors: [
+				{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+				{ bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
+				{ bufferView: 2, componentType: 5123, count: 3, type: 'SCALAR' }
+			],
+			meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2 }] }]
+		};
+		const fetch = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce(Response.json(document))
+			.mockResolvedValueOnce(new Response(data));
+
+		try {
+			const model = await new GltfLoader().load(
+				new URL('https://example.com/models/robot.gltf')
+			);
+			const indices = model.meshes[0].primitives[0].indices!;
+			const bytes = modelBytes(model, indices.data);
+			expect(indices.format).toBe(IndexFormat.Uint16);
+			expect(
+				Array.from(new Uint16Array(bytes.buffer, bytes.byteOffset, indices.count))
+			).toEqual([0, 1, 2]);
+			expect(fetch.mock.calls[1][0]).toEqual(new URL('https://example.com/models/mesh.bin'));
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+});

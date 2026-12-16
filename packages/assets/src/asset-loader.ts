@@ -2,6 +2,7 @@ import { assert } from '@dark-star/misc';
 
 import type { AssetId } from './asset-paths';
 import { AssetStatus, type AssetEntry } from './asset-state';
+import type { AssetStoreView } from './asset-store';
 
 /**
  * Loads values for one or more asset formats.
@@ -71,18 +72,18 @@ export interface RegisteredLoader {
 export class StoreLoader<T> implements RegisteredLoader {
 	/** Decoder and optional disposal hook supplied for this format. */
 	readonly #loader: AssetLoader<T>;
-	/** Values shared with other loaders in this group and its store view. */
-	readonly #values: Map<AssetId, T>;
+	/** Ready values shared with other loaders in this group. */
+	readonly #store: AssetStoreView<T>;
 
 	/**
 	 * Creates a loader that publishes into the group's existing map.
 	 *
 	 * @param loader - Implementation that decodes and disposes format values.
-	 * @param values - Map that backs the group's typed store.
+	 * @param store - Typed store shared by the loader group.
 	 */
-	public constructor(loader: AssetLoader<T>, values: Map<AssetId, T>) {
+	public constructor(loader: AssetLoader<T>, store: AssetStoreView<T>) {
 		this.#loader = loader;
-		this.#values = values;
+		this.#store = store;
 	}
 
 	/** {@inheritDoc RegisteredLoader.load} */
@@ -94,14 +95,14 @@ export class StoreLoader<T> implements RegisteredLoader {
 			assert(false, `Load invalidated for ${entry.url}`);
 		}
 
-		this.#values.set(id, value);
+		this.#store.set(id, value);
 		entry.status = AssetStatus.Ready;
 	}
 
 	/** {@inheritDoc RegisteredLoader.release} */
 	public release(id: AssetId): void {
-		const value = this.#values.get(id);
-		if (this.#values.delete(id)) {
+		const value = this.#store.get(id);
+		if (this.#store.delete(id)) {
 			// A successful deletion confirms that the map held a value for this ID.
 			this.#loader.dispose?.(value as T);
 		}
