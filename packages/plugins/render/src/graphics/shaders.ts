@@ -1,3 +1,6 @@
+import { AlphaMode } from '../model';
+import { MeshAttribute, type MeshShader } from './mesh-layout';
+
 const glUniforms = `
 	layout(std140) uniform View {
 		mat4 viewProjection;
@@ -18,23 +21,44 @@ const glUniforms = `
 	};
 `;
 
-export const glVertex = `#version 300 es
-	precision highp float;
-	${glUniforms}
+export const GL_TEXTURE_NAMES = [
+	'baseMap',
+	'metalMap',
+	'normalMap',
+	'occlusionMap',
+	'emissiveMap'
+] as const;
+
+const glVertex = `
 	layout(location=0) in vec3 position;
+#if !UNLIT
 	layout(location=1) in vec3 normal;
+	out vec3 vWorld;
+	out vec3 vNormal;
+#endif
+#if UV0
 	layout(location=2) in vec2 uv0;
+	out vec2 vUv0;
+#endif
+#if UV1
 	layout(location=3) in vec2 uv1;
+	out vec2 vUv1;
+#endif
+#if VERTEX_COLOR
 	layout(location=4) in vec4 color;
+#endif
 	layout(location=5) in vec3 translation;
 	layout(location=6) in vec4 rotation;
 	layout(location=7) in vec3 scale;
+#if TINTED
 	layout(location=8) in vec4 tint;
-	out vec3 vWorld;
-	out vec3 vNormal;
-	out vec4 vUv;
+#endif
+#if VERTEX_COLOR || TINTED
 	out vec4 vColor;
+#endif
+#if VARYING_WINDING
 	flat out float vWinding;
+#endif
 
 	vec3 rotate(vec4 q, vec3 p) {
 		vec3 t = 2.0 * cross(q.xyz, p);
@@ -43,78 +67,117 @@ export const glVertex = `#version 300 es
 
 	void main() {
 		vec3 local = (node * vec4(position, 1.0)).xyz;
-		vWorld = translation + rotate(rotation, local * scale);
+		vec3 world = translation + rotate(rotation, local * scale);
+		gl_Position = viewProjection * vec4(world, 1.0);
+#if !UNLIT
+		vWorld = world;
 		vNormal = rotate(rotation, (nodeNormal * vec4(normal, 0.0)).xyz / scale);
-		vUv = vec4(uv0, uv1);
+#endif
+#if UV0
+		vUv0 = uv0;
+#endif
+#if UV1
+		vUv1 = uv1;
+#endif
+#if VERTEX_COLOR && TINTED
 		vColor = color * tint;
+#elif VERTEX_COLOR
+		vColor = color;
+#elif TINTED
+		vColor = tint;
+#endif
+#if VARYING_WINDING
 		vWinding = emission.w * scale.x * scale.y * scale.z;
-		gl_Position = viewProjection * vec4(vWorld, 1.0);
+#endif
 	}
 `;
 
-export const glFragment = `#version 300 es
-	precision highp float;
-	${glUniforms}
-	uniform sampler2D baseMap;
-	uniform sampler2D metalMap;
-	uniform sampler2D normalMap;
-	uniform sampler2D occlusionMap;
-	uniform sampler2D emissiveMap;
+const glFragment = `
+#if !UNLIT
 	in vec3 vWorld;
 	in vec3 vNormal;
-	in vec4 vUv;
+#endif
+#if UV0
+	in vec2 vUv0;
+#endif
+#if UV1
+	in vec2 vUv1;
+#endif
+#if VERTEX_COLOR || TINTED
 	in vec4 vColor;
+#endif
+#if VARYING_WINDING
 	flat in float vWinding;
+#endif
 	out vec4 outColor;
 
-	vec2 uv(float set) {
-		return set < 0.5 ? vUv.xy : vUv.zw;
-	}
-
 	void main() {
-		int mask = int(flags.y);
-		vec4 color = baseColor * vColor;
-
-		if ((mask & 1) != 0) {
-			color *= texture(baseMap, uv(uvSets.x));
-		}
-
+		vec4 color = baseColor;
+#if VERTEX_COLOR || TINTED
+		color *= vColor;
+#endif
+#if BASE_TEXTURE
+		color *= texture(baseMap, BASE_UV);
+#endif
+#if VARYING_WINDING
 		bool front = gl_FrontFacing == (vWinding >= 0.0);
-		vec3 n = normalize(vNormal) * (front ? 1.0 : -1.0);
+#else
+		bool front = gl_FrontFacing;
+#endif
 
-		if ((mask & 4) != 0) {
-			vec2 coords = uv(uvSets.z);
-			vec3 dx = dFdx(vWorld);
-			vec3 dy = dFdy(vWorld);
-			vec2 tx = dFdx(coords);
-			vec2 ty = dFdy(coords);
-			vec3 m = texture(normalMap, coords).xyz * 2.0 - 1.0;
-			float det = tx.x * ty.y - tx.y * ty.x;
+#if !UNLIT
+		vec3 n = normalize(vNormal);
+#if DOUBLE_SIDED
+		n *= front ? 1.0 : -1.0;
+#endif
+#if NORMAL_TEXTURE
+		vec2 coords = NORMAL_UV;
+		vec3 dx = dFdx(vWorld);
+		vec3 dy = dFdy(vWorld);
+		vec2 tx = dFdx(coords);
+		vec2 ty = dFdy(coords);
+		vec3 m = texture(normalMap, coords).xyz * 2.0 - 1.0;
+		float det = tx.x * ty.y - tx.y * ty.x;
 
-			if (abs(det) > 0.000001) {
-				vec3 t = normalize(dx * ty.y - dy * tx.y) * sign(det);
-				vec3 b = normalize(dy * tx.x - dx * ty.x) * sign(det);
-				n = normalize(mat3(t, b, n) * vec3(m.xy * surface.z, m.z));
-			}
+		if (abs(det) > 0.000001) {
+			vec3 t = normalize(dx * ty.y - dy * tx.y) * sign(det);
+			vec3 b = normalize(dy * tx.x - dx * ty.x) * sign(det);
+			n = normalize(mat3(t, b, n) * vec3(m.xy * surface.z, m.z));
 		}
+#endif
+		vec2 factors = surface.xy;
+#if METAL_TEXTURE
+		factors *= texture(metalMap, METAL_UV).bg;
+#endif
+		float occlusion = 1.0;
+#if OCCLUSION_TEXTURE
+		occlusion = mix(1.0, texture(occlusionMap, OCCLUSION_UV).r, surface.w);
+#endif
+		vec3 emitted = emission.rgb;
+#if EMISSIVE_TEXTURE
+		emitted *= texture(emissiveMap, EMISSIVE_UV).rgb;
+#endif
+#endif
 
-		if ((!front && options.w < 0.5) || (options.y == 1.0 && color.a < options.z)) {
+#if VARYING_WINDING && !DOUBLE_SIDED
+		if (!front) {
 			discard;
 		}
-
-		float alpha = options.y == 2.0 ? color.a : 1.0;
-
-		if (flags.x > 0.5) {
-			outColor = vec4(color.rgb, alpha);
-			return;
+#endif
+#if ALPHA_MASK
+		if (color.a < options.z) {
+			discard;
 		}
+#endif
 
-		vec2 factors = surface.xy;
-
-		if ((mask & 2) != 0) {
-			factors *= texture(metalMap, uv(uvSets.y)).bg;
-		}
-
+#if ALPHA_BLEND
+		float alpha = color.a;
+#else
+		float alpha = 1.0;
+#endif
+#if UNLIT
+		outColor = vec4(color.rgb, alpha);
+#else
 		float metallic = clamp(factors.x, 0.0, 1.0);
 		float roughness = clamp(factors.y, 0.045, 1.0);
 		vec3 v = normalize(eye.xyz - vWorld);
@@ -125,29 +188,55 @@ export const glFragment = `#version 300 es
 		float vh = max(dot(v, h), 0.0);
 		float a2 = roughness * roughness * roughness * roughness;
 		float d = nh * nh * (a2 - 1.0) + 1.0;
-		float D = a2 / (3.141593 * d * d);
+		float distribution = a2 / (3.141593 * d * d);
 		float k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
-		float g = (nl / max(nl * (1.0 - k) + k, 0.001)) * (nv / (nv * (1.0 - k) + k));
+		float g = (nl / max(nl * (1.0 - k) + k, 0.001)) * (nv / max(nv * (1.0 - k) + k, 0.001));
 		vec3 f0 = mix(vec3(0.04), color.rgb, metallic);
 		vec3 f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
 		vec3 diffuse = (1.0 - f) * (1.0 - metallic) * color.rgb / 3.141593;
-		vec3 direct = (diffuse + D * g * f / max(4.0 * nv * nl, 0.001)) * radiance.rgb * nl;
-
-		float occlusion = 1.0;
-
-		if ((mask & 8) != 0) {
-			occlusion = mix(1.0, texture(occlusionMap, uv(uvSets.w)).r, surface.w);
-		}
-
-		vec3 emitted = emission.rgb;
-
-		if ((mask & 16) != 0) {
-			emitted *= texture(emissiveMap, uv(options.x)).rgb;
-		}
-
+		vec3 direct = (diffuse + distribution * g * f / max(4.0 * nv * nl, 0.001)) * radiance.rgb * nl;
 		outColor = vec4(direct + color.rgb * 0.08 * occlusion + emitted, alpha);
+#endif
 	}
 `;
+
+const textureDefines = ['BASE', 'METAL', 'NORMAL', 'OCCLUSION', 'EMISSIVE'] as const;
+
+/** Builds GLSL from the same material and attribute choices used by WebGPU. */
+export const webGlShaders = (shader: MeshShader): { vertex: string; fragment: string } => {
+	const hasAttribute = (slot: number) => Number((shader.attributes & (1 << slot)) !== 0);
+	const prefix = `#version 300 es
+	precision highp float;
+	#define UNLIT ${Number(shader.unlit)}
+	#define DOUBLE_SIDED ${Number(shader.doubleSided)}
+	#define VARYING_WINDING ${Number(shader.varyingWinding)}
+	#define ALPHA_MASK ${Number(shader.alpha === AlphaMode.Mask)}
+	#define ALPHA_BLEND ${Number(shader.alpha === AlphaMode.Blend)}
+	#define UV0 ${hasAttribute(MeshAttribute.Uv0)}
+	#define UV1 ${hasAttribute(MeshAttribute.Uv1)}
+	#define VERTEX_COLOR ${hasAttribute(MeshAttribute.Color)}
+	#define TINTED ${Number(shader.tinted)}
+	${glUniforms}
+	`;
+
+	let textures = '';
+
+	for (const [slot, name] of textureDefines.entries()) {
+		const mask = 1 << slot;
+		const present = (shader.textures & mask) !== 0;
+		textures += `\n#define ${name}_TEXTURE ${Number(present)}`;
+
+		if (present) {
+			const uv = (shader.secondaryUvs & mask) !== 0 ? 'vUv1' : 'vUv0';
+			textures += `
+	#define ${name}_UV ${uv}
+	uniform sampler2D ${GL_TEXTURE_NAMES[slot]};
+			`;
+		}
+	}
+
+	return { vertex: prefix + glVertex, fragment: prefix + textures + glFragment };
+};
 
 export const glScreenVertex = `#version 300 es
 	out vec2 uv;

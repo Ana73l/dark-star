@@ -83,11 +83,23 @@ In a multithreaded world, use the same bootstrap on every thread. Pass the canva
 
 `Render` tries WebGPU and falls back to WebGL2 if it cannot acquire a WebGPU device or context. Pass `backend: RenderBackend.WebGL2` or `backend: RenderBackend.WebGPU` to select explicitly.
 
+WebGPU uses the maximum 2D texture dimensions reported by the selected adapter. A model whose texture exceeds the active device's limit stays hidden and the renderer reports the upload error. Other models continue to draw.
+
 The renderer loads glTF 2.0 and GLB triangle models, resolves their selected scene's node hierarchy, and batches entities that share a model. The drawing path supports perspective and orthographic cameras, instance transforms and tint, textured metallic-roughness and unlit materials, alpha masks and blending, and a directional light. Tint alpha participates in alpha masking and blending according to the material's alpha mode.
 
-The renderer keeps instance buffers across ticks and uses ECS page revisions to find changes. Position-only updates upload the affected positions. On WebGPU, batches share upload buffers and reuse recorded opaque draws while their geometry, instance ranges, and counts stay stable. The renderer tests ECS page bounds against the camera frustum, subdivides intersecting pages into spatial groups, and tests individual instances along the remaining boundaries.
+Both graphics backends honor glTF sampler mip filters. For `MSFT_texture_dds` textures, the renderer can upload 2D BC1, BC2, and BC3 DDS mip levels directly on devices with BC compression support. Provide a standard glTF image source alongside the DDS source for devices that need a fallback.
 
-Assign a different loaded asset ID to `Mesh.asset` to replace an entity's model. Calling `assets.unload(id)` on the asset manager releases the model's graphics resources. Loading the same ID again restores its instances on the next draw.
+Models that reference the same external image URL share the decoded image and compatible GPU texture storage. Each material keeps its sampler settings, and the renderer releases shared storage after the last model using it unloads. Color and data sampling use separate texture allocations. Use a new URL when serving new content while models still reference the original image.
+
+The renderer keeps shared instance buffers across ticks and uses ECS page revisions to find changes. Position-only updates upload the affected positions, and adjacent changed ranges upload together. Models with identical geometry and compatible vertex layouts share vertex and index storage in both backends. While batches stay stable, WebGPU reuses recorded opaque draws and WebGL2 reuses a sorted draw list. The renderer tests ECS page bounds against the camera frustum, subdivides intersecting pages into spatial groups, and tests individual instances along the remaining boundaries.
+
+Assign a different asset ID to `Mesh.asset` to replace an entity's model. Calling `assets.unload(id)` on the asset manager releases the model's graphics resources. Loading the same ID again restores its instances once the renderer prepares it.
+
+## Streaming models
+
+You can assign `Mesh.asset` as soon as the asset has an ID. Start `assets.load(id)` outside the awaited tick path and handle its rejection. The asset manager publishes the decoded model when the load completes. The renderer prepares referenced models over subsequent ticks and draws each one once a compatible pipeline, its geometry, and its textures are ready. WebGPU compiles specialized variants as batches use them. The entity can participate in simulation while its model is still loading.
+
+Await `assets.load(id)` or `assets.preload(ids)` before starting the loop when you want to finish loading and decoding first. GPU preparation still runs during ticks. The upload budget applies between mesh and texture uploads, so a single large upload can exceed it. Unloading cancels queued preparation and releases any GPU resources already created.
 
 The importer retains skins, morph targets, and animation clips. This version draws the model's undeformed geometry and authored node transforms. Procedural shapes, animation playback, shadows, reflections, and 2D drawing are future additions.
 

@@ -44,7 +44,11 @@ export interface GltfDocument {
 		}[];
 	}[];
 	images?: { uri?: string; bufferView?: number; mimeType?: string }[];
-	textures?: { source?: number; sampler?: number }[];
+	textures?: {
+		source?: number;
+		sampler?: number;
+		extensions?: { MSFT_texture_dds?: { source: number } };
+	}[];
 	samplers?: { wrapS?: number; wrapT?: number; minFilter?: number; magFilter?: number }[];
 	materials?: {
 		pbrMetallicRoughness?: {

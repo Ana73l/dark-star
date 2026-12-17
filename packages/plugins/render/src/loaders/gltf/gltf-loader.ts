@@ -11,10 +11,13 @@ import {
 	type AnimationClip,
 	type MaterialAsset,
 	type ModelAsset,
-	type TextureBinding
+	type TextureAsset,
+	type TextureBinding,
+	type TextureImage
 } from '../../model';
 import { modelBounds } from '../../model-traversal';
 import { Accessors } from './accessors';
+import { readDds } from './dds';
 import type { GltfDocument, GltfTextureInfo } from './document';
 import { readPrimitive } from './geometry';
 
@@ -81,50 +84,174 @@ const readDocument = (
 	return { document, binary };
 };
 
-const readImages = async (
+const closeImage = (image: TextureImage | undefined): void => {
+	if (image && 'close' in image) {
+		image.close();
+	}
+};
+
+interface DecodedImage {
+	readonly key?: string;
+	readonly value: Promise<TextureImage>;
+	image?: TextureImage;
+	references: number;
+}
+
+/** Deduplicates requests and decoded images while any model uses their URL. */
+class ImageCache {
+	readonly #entries = new Map<string, DecodedImage>();
+
+	public acquire(
+		url: URL | undefined,
+		compressed: boolean,
+		read: () => Promise<TextureImage>
+	): DecodedImage {
+		const key = url && (compressed ? 'dds:' : 'bitmap:') + url.href;
+		const cached = key === undefined ? undefined : this.#entries.get(key);
+
+		if (cached) {
+			cached.references++;
+			return cached;
+		}
+
+		const entry: DecodedImage = { key, value: read(), references: 1 };
+
+		if (key !== undefined) {
+			this.#entries.set(key, entry);
+		}
+
+		void entry.value.then(
+			(image) => {
+				entry.image = image;
+
+				if (entry.references === 0) {
+					closeImage(image);
+				}
+			},
+			() => this.#forget(entry)
+		);
+		return entry;
+	}
+
+	public release(entry: DecodedImage): void {
+		if (--entry.references === 0) {
+			this.#forget(entry);
+			closeImage(entry.image);
+		}
+	}
+
+	#forget(entry: DecodedImage): void {
+		if (entry.key !== undefined && this.#entries.get(entry.key) === entry) {
+			this.#entries.delete(entry.key);
+		}
+	}
+}
+
+const readTextures = async (
 	document: GltfDocument,
 	reader: Accessors,
-	url: URL
-): Promise<ImageBitmap[]> => {
-	const results = await Promise.allSettled(
-		(document.images ?? []).map(async (image) => {
-			const response =
-				image.uri === undefined ? undefined : await fetchFile(new URL(image.uri, url));
-			assert(
-				response !== undefined || image.bufferView !== undefined,
-				'Missing glTF image source'
-			);
-			const blob =
-				response === undefined
-					? new Blob([reader.bytes(image.bufferView!)], { type: image.mimeType })
-					: await response.blob();
+	url: URL,
+	blockTextures: boolean,
+	cache: ImageCache
+): Promise<{ textures: TextureAsset[]; images: DecodedImage[] }> => {
+	const bitmaps = new Map<number, DecodedImage>();
+	const blocks = new Map<number, DecodedImage>();
 
-			return createImageBitmap(blob, {
-				colorSpaceConversion: 'none',
-				premultiplyAlpha: 'none'
+	const acquire = (id: number, compressed: boolean): Promise<TextureImage> => {
+		const leases = compressed ? blocks : bitmaps;
+		let entry = leases.get(id);
+
+		if (!entry) {
+			const image = document.images?.[id];
+			assert(image, 'Missing glTF texture image');
+			const location = image.uri === undefined ? undefined : new URL(image.uri, url);
+			assert(location || image.bufferView !== undefined, 'Missing glTF image source');
+			entry = cache.acquire(location, compressed, async () => {
+				const response = location && (await fetchFile(location));
+
+				if (compressed) {
+					return readDds(
+						response
+							? new Uint8Array(await response.arrayBuffer())
+							: reader.bytes(image.bufferView!)
+					);
+				}
+
+				const blob = response
+					? await response.blob()
+					: new Blob([reader.bytes(image.bufferView!)], { type: image.mimeType });
+				return createImageBitmap(blob, {
+					colorSpaceConversion: 'none',
+					premultiplyAlpha: 'none'
+				});
 			});
+			leases.set(id, entry);
+		}
+
+		return entry.value;
+	};
+
+	const readImage = async (
+		source: number | undefined,
+		dds: number | undefined
+	): Promise<TextureImage> => {
+		if (dds !== undefined && blockTextures) {
+			try {
+				return await acquire(dds, true);
+			} catch (error) {
+				if (source === undefined) {
+					throw error;
+				}
+			}
+		}
+
+		assert(
+			source !== undefined,
+			dds === undefined
+				? 'Missing glTF texture image'
+				: 'A GPU with BC texture support is required for this DDS texture'
+		);
+		return acquire(source, false);
+	};
+
+	const results = await Promise.allSettled(
+		(document.textures ?? []).map(async (texture) => {
+			const image = await readImage(
+				texture.source,
+				texture.extensions?.MSFT_texture_dds?.source
+			);
+			const sampler = document.samplers?.[texture.sampler ?? -1];
+
+			return {
+				image,
+				wrapS: sampler?.wrapS ?? TextureWrap.Repeat,
+				wrapT: sampler?.wrapT ?? TextureWrap.Repeat,
+				minFilter: sampler?.minFilter ?? TextureFilter.Linear,
+				magFilter: sampler?.magFilter ?? TextureFilter.Linear
+			};
 		})
 	);
-	const images: ImageBitmap[] = [];
+	const textures: TextureAsset[] = [];
 	const errors: unknown[] = [];
 
 	for (const result of results) {
 		if (result.status === 'fulfilled') {
-			images.push(result.value);
+			textures.push(result.value);
 		} else {
 			errors.push(result.reason);
 		}
 	}
 
-	if (errors.length > 0) {
-		for (const image of images) {
-			image.close();
-		}
+	const images = [...bitmaps.values(), ...blocks.values()];
 
-		throw new AggregateError(errors, 'Could not decode glTF images');
+	if (errors.length !== 0) {
+		for (const image of images) {
+			cache.release(image);
+		}
+		throw new AggregateError(errors, 'Could not decode glTF textures');
 	}
 
-	return images;
+	return { textures, images };
 };
 
 const binding = (source?: GltfTextureInfo): TextureBinding | undefined => {
@@ -216,18 +343,23 @@ const animation = (
  *
  * @remarks
  * Resolves external buffers and images relative to the model URL, packs the
- * vertex data, and decodes each image once for the resulting asset. Use
- * {@link GltfLoader.dispose} to close the images if you use the loader
+ * vertex data, and shares external images across models loaded by this instance.
+ * Use {@link GltfLoader.dispose} to release the images if you use the loader
  * independently of an asset manager.
  */
 export class GltfLoader implements AssetLoader<ModelAsset> {
+	readonly #images = new ImageCache();
+	readonly #modelImages = new WeakMap<ModelAsset, readonly DecodedImage[]>();
+
 	/**
 	 * @param release - Releases the renderer's GPU state for a decoded model.
 	 * @param prepare - Warms renderer resources before the decoded model becomes available.
+	 * @param blockTextures - Reports whether the destination supports BC textures.
 	 */
 	public constructor(
 		public readonly release?: (model: ModelAsset) => void,
-		public readonly prepare?: (model: ModelAsset) => Promise<void> | undefined
+		public readonly prepare?: (model: ModelAsset) => Promise<void> | undefined,
+		public readonly blockTextures?: () => boolean
 	) {}
 
 	/**
@@ -243,7 +375,9 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 
 		for (const extension of document.extensionsRequired ?? []) {
 			assert(
-				extension === 'KHR_materials_unlit' || extension === 'KHR_mesh_quantization',
+				extension === 'KHR_materials_unlit' ||
+					extension === 'KHR_mesh_quantization' ||
+					extension === 'MSFT_texture_dds',
 				'Unsupported required glTF extension: ' + extension
 			);
 		}
@@ -322,30 +456,15 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 					: reader.floats(skin.inverseBindMatrices)
 		}));
 		const clips = (document.animations ?? []).map((source) => animation(source, reader));
-		const images = await readImages(document, reader, url);
+		const { textures, images } = await readTextures(
+			document,
+			reader,
+			url,
+			this.blockTextures?.() ?? true,
+			this.#images
+		);
 
 		try {
-			const textures = (document.textures ?? []).map((texture) => {
-				const image = images[texture.source ?? -1];
-				assert(image, 'Missing glTF texture image');
-				const sampler = document.samplers?.[texture.sampler ?? -1];
-
-				return {
-					image,
-					wrapS: sampler?.wrapS ?? TextureWrap.Repeat,
-					wrapT: sampler?.wrapT ?? TextureWrap.Repeat,
-					minFilter: sampler?.minFilter ?? TextureFilter.Linear,
-					magFilter: sampler?.magFilter ?? TextureFilter.Linear
-				};
-			});
-			const used = new Set(textures.map(({ image }) => image));
-
-			for (const image of images) {
-				if (!used.has(image)) {
-					image.close();
-				}
-			}
-
 			const model = {
 				...envelope,
 				buffers,
@@ -358,10 +477,11 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 			};
 
 			await this.prepare?.(model);
+			this.#modelImages.set(model, images);
 			return model;
 		} catch (error) {
 			for (const image of images) {
-				image.close();
+				this.#images.release(image);
 			}
 
 			throw error;
@@ -369,11 +489,16 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 	}
 
 	public dispose(model: ModelAsset): void {
+		const images = this.#modelImages.get(model);
+		this.#modelImages.delete(model);
+
 		try {
 			this.release?.(model);
 		} finally {
-			for (const image of new Set(model.textures.map((texture) => texture.image))) {
-				image.close();
+			if (images) {
+				for (const image of images) {
+					this.#images.release(image);
+				}
 			}
 		}
 	}

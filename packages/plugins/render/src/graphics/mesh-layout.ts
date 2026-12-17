@@ -5,7 +5,7 @@ import {
 	type ModelAsset,
 	type ModelPrimitive
 } from '../model';
-import { FLOAT32_BYTES, type PreparedPrimitive } from './frame';
+import { FLOAT32_BYTES, InstanceWinding, type PreparedPrimitive } from './frame';
 
 export const MeshAttribute = {
 	Position: 0,
@@ -40,7 +40,7 @@ export interface MeshShader {
 export const meshShader = (
 	primitive: PreparedPrimitive,
 	tinted: boolean,
-	scaled: boolean
+	winding: InstanceWinding
 ): MeshShader => {
 	const { unlit, doubleSided, alphaMode: alpha } = primitive.material;
 	const textures = unlit
@@ -49,8 +49,11 @@ export const meshShader = (
 	const secondaryUvs = primitive.secondaryUvMask & textures;
 	const color = primitive.geometry.hasVertexColors !== false;
 	const needsFrontFace = !unlit || !doubleSided;
-	const varyingWinding = needsFrontFace && scaled;
-	const flipFrontFace = needsFrontFace && !varyingWinding && primitive.winding < 0;
+	const varyingWinding = needsFrontFace && winding === InstanceWinding.Mixed;
+	const flipFrontFace =
+		needsFrontFace &&
+		!varyingWinding &&
+		primitive.winding < 0 !== (winding === InstanceWinding.Mirrored);
 	const attributes =
 		(1 << MeshAttribute.Position) |
 		(Number(!unlit) << MeshAttribute.Normal) |
@@ -91,8 +94,30 @@ const sourceFields = [
 	{ width: 4, offset: 10 }
 ] as const;
 
-export const vertexLayout = (mask: number) => {
-	const attributes: { shaderLocation: number; offset: number; format: string }[] = [];
+export interface VertexLayout {
+	readonly buffer: {
+		readonly arrayStride: number;
+		readonly attributes: readonly {
+			shaderLocation: number;
+			offset: number;
+			format: string;
+			width: number;
+		}[];
+	};
+	readonly lanes: readonly number[];
+}
+
+const vertexLayouts = new Map<number, VertexLayout>();
+
+export const vertexLayout = (mask: number): VertexLayout => {
+	const cached = vertexLayouts.get(mask);
+
+	if (cached) {
+		return cached;
+	}
+
+	const attributes: { shaderLocation: number; offset: number; format: string; width: number }[] =
+		[];
 	const lanes: number[] = [];
 
 	for (const [location, field] of sourceFields.entries()) {
@@ -103,7 +128,8 @@ export const vertexLayout = (mask: number) => {
 		attributes.push({
 			shaderLocation: location,
 			offset: lanes.length * FLOAT32_BYTES,
-			format: 'float32x' + field.width
+			format: 'float32x' + field.width,
+			width: field.width
 		});
 
 		for (let lane = 0; lane < field.width; lane++) {
@@ -111,9 +137,34 @@ export const vertexLayout = (mask: number) => {
 		}
 	}
 
-	return {
+	const layout = {
 		buffer: { arrayStride: lanes.length * FLOAT32_BYTES, attributes },
 		lanes
+	};
+	vertexLayouts.set(mask, layout);
+	return layout;
+};
+
+/** Supplies both backends with the same variants, packed layout, and geometry upload cost. */
+export const meshPreparation = (primitive: PreparedPrimitive) => {
+	const base = meshShader(primitive, false, InstanceWinding.Normal);
+	const shaders = [
+		base,
+		meshShader(primitive, true, InstanceWinding.Normal),
+		meshShader(primitive, false, InstanceWinding.Mixed),
+		meshShader(primitive, true, InstanceWinding.Mixed),
+		meshShader(primitive, false, InstanceWinding.Mirrored),
+		meshShader(primitive, true, InstanceWinding.Mirrored)
+	];
+	const vertices = vertexLayout(base.attributes);
+	const { geometry } = primitive;
+	const alignment = Uint32Array.BYTES_PER_ELEMENT;
+	const indexBytes = Math.ceil((geometry.indices?.data.byteLength ?? 0) / alignment) * alignment;
+
+	return {
+		shaders,
+		vertices,
+		bytes: geometry.vertexCount * vertices.buffer.arrayStride + indexBytes
 	};
 };
 
@@ -121,7 +172,7 @@ export const vertexLayout = (mask: number) => {
 export const packVertices = (
 	model: ModelAsset,
 	primitive: ModelPrimitive,
-	layout: ReturnType<typeof vertexLayout>
+	layout: VertexLayout
 ): Uint8Array<ArrayBuffer> => {
 	const bytes = modelBytes(model, primitive.vertices);
 	const { lanes } = layout;

@@ -11,8 +11,9 @@ import { cameras, lights, meshes, Renderer } from './renderer.resource';
  *
  * @remarks
  * Installs the asset manager, 3D transforms, shared render components, and a
- * main-thread draw system. Use `ActiveCamera` to select a camera and
- * assign a loaded model ID to `Mesh.asset` to render an entity.
+ * main-thread draw system. Use `ActiveCamera` to select a camera and assign
+ * a registered model ID to `Mesh.asset`. The entity begins drawing once the
+ * model is decoded and its graphics resources are ready.
  *
  * The main-world bootstrap supplies the canvas. A worker can install the
  * same plugin configuration with the canvas omitted.

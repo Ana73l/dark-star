@@ -1,14 +1,6 @@
 import { assert } from '@dark-star/ecs';
 
-type BufferHandle = { destroy(): void };
-
-type GeometryDevice<TBuffer extends BufferHandle> = {
-	readonly limits: { readonly maxBufferSize: number };
-	readonly queue: {
-		writeBuffer(buffer: TBuffer, offset: number, data: Uint8Array<ArrayBuffer>): void;
-	};
-	createBuffer(descriptor: object): TBuffer;
-};
+import type { BufferStorage } from './buffer-storage';
 
 interface Range {
 	start: number;
@@ -27,46 +19,37 @@ export interface GeometrySpan<TBuffer> {
 	readonly size: number;
 }
 
-const COPY_DESTINATION = 8;
 const SLAB_BYTES = 256 * 1024;
 const roundUp = (bytes: number, alignment: number): number =>
 	Math.ceil(bytes / alignment) * alignment;
 
 /** Packs static mesh streams into GPU buffers while keeping each draw's offsets stable. */
-export class GeometryArena<TBuffer extends BufferHandle> implements Disposable {
-	readonly #slabs: Slab<TBuffer>[] = [];
+export class GeometryArena<TBuffer> implements Disposable {
+	readonly #slabs = new Set<Slab<TBuffer>>();
+	readonly #available = new Set<Slab<TBuffer>>();
+	readonly #sharedCapacity: number;
 
-	public constructor(
-		private readonly device: GeometryDevice<TBuffer>,
-		private readonly usage: number
-	) {}
+	public constructor(public readonly storage: BufferStorage<TBuffer, Uint8Array<ArrayBuffer>>) {
+		this.#sharedCapacity = Math.min(SLAB_BYTES, storage.maxBufferSize);
+	}
 
 	public upload(data: Uint8Array<ArrayBuffer>, alignment: number): GeometrySpan<TBuffer> {
 		const size = roundUp(data.byteLength, Uint32Array.BYTES_PER_ELEMENT);
-		assert(
-			size <= this.device.limits.maxBufferSize,
-			'Mesh stream exceeds the GPU buffer limit'
-		);
+		assert(size <= this.storage.maxBufferSize, 'Mesh stream exceeds the GPU buffer limit');
 
 		let span: GeometrySpan<TBuffer> | undefined;
 
-		for (const slab of this.#slabs) {
-			span = this.#allocate(slab, size, alignment);
-			if (span) {
-				break;
+		if (size < this.#sharedCapacity) {
+			for (const slab of this.#available) {
+				span = this.#allocate(slab, size, alignment);
+
+				if (span) {
+					break;
+				}
 			}
 		}
 
-		if (!span) {
-			const capacity = Math.min(Math.max(SLAB_BYTES, size), this.device.limits.maxBufferSize);
-			const buffer = this.device.createBuffer({
-				size: capacity,
-				usage: this.usage | COPY_DESTINATION
-			});
-			const slab = { buffer, free: [{ start: 0, end: capacity }], used: 0 };
-			this.#slabs.push(slab);
-			span = this.#allocate(slab, size, alignment)!;
-		}
+		span ??= this.#allocateBuffer(size);
 
 		try {
 			let bytes = data;
@@ -76,7 +59,7 @@ export class GeometryArena<TBuffer extends BufferHandle> implements Disposable {
 				bytes.set(data);
 			}
 
-			this.device.queue.writeBuffer(span.slab.buffer, span.offset, bytes);
+			this.storage.write(span.slab.buffer, span.offset, bytes);
 			return span;
 		} catch (error) {
 			this.release(span);
@@ -88,8 +71,9 @@ export class GeometryArena<TBuffer extends BufferHandle> implements Disposable {
 		const { slab, offset, size } = span;
 
 		if (--slab.used === 0) {
-			this.#slabs.splice(this.#slabs.indexOf(slab), 1);
-			slab.buffer.destroy();
+			this.#available.delete(slab);
+			this.#slabs.delete(slab);
+			this.storage.destroy(slab.buffer);
 			return;
 		}
 
@@ -110,14 +94,31 @@ export class GeometryArena<TBuffer extends BufferHandle> implements Disposable {
 		}
 
 		free.splice(first, next - first, { start, end });
+		this.#available.add(slab);
 	}
 
 	public [Symbol.dispose](): void {
 		for (const slab of this.#slabs) {
-			slab.buffer.destroy();
+			this.storage.destroy(slab.buffer);
 		}
 
-		this.#slabs.length = 0;
+		this.#slabs.clear();
+		this.#available.clear();
+	}
+
+	/** Allocates the first span at offset zero. Large streams take the entire buffer. */
+	#allocateBuffer(size: number): GeometrySpan<TBuffer> {
+		const capacity = Math.max(this.#sharedCapacity, size);
+		const buffer = this.storage.create(capacity);
+		const slab: Slab<TBuffer> = { buffer, free: [], used: 1 };
+		this.#slabs.add(slab);
+
+		if (size < capacity) {
+			slab.free.push({ start: size, end: capacity });
+			this.#available.add(slab);
+		}
+
+		return { slab, offset: 0, size };
 	}
 
 	#allocate(
@@ -134,15 +135,22 @@ export class GeometryArena<TBuffer extends BufferHandle> implements Disposable {
 				continue;
 			}
 
-			const remainders: Range[] = [];
 			if (range.start < offset) {
-				remainders.push({ start: range.start, end: offset });
-			}
-			if (end < range.end) {
-				remainders.push({ start: end, end: range.end });
+				if (end < range.end) {
+					slab.free.splice(index + 1, 0, { start: end, end: range.end });
+				}
+
+				range.end = offset;
+			} else if (end < range.end) {
+				range.start = end;
+			} else {
+				slab.free.splice(index, 1);
+
+				if (slab.free.length === 0) {
+					this.#available.delete(slab);
+				}
 			}
 
-			slab.free.splice(index, 1, ...remainders);
 			slab.used++;
 			return { slab, offset, size };
 		}

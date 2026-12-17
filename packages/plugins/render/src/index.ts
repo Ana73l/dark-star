@@ -17,10 +17,11 @@ export {
 export { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
 export { GltfLoader } from './loaders/gltf/gltf-loader';
-export { AlphaMode, AnimationChannel, IndexFormat, Interpolation } from './model';
+export { AlphaMode, AnimationChannel, BlockFormat, IndexFormat, Interpolation } from './model';
 export type {
 	AnimationClip,
 	AnimationTrack,
+	BlockImage,
 	Bounds3,
 	BufferSpan,
 	MaterialAsset,
@@ -31,7 +32,8 @@ export type {
 	MorphTarget,
 	SkinAsset,
 	TextureAsset,
-	TextureBinding
+	TextureBinding,
+	TextureImage
 } from './model';
 export { RenderBackend } from './render-options';
 export type { ModelLod, ModelLodLevel, RenderOptions } from './render-options';

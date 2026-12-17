@@ -5,7 +5,7 @@ import {
 	INSTANCE_POSITION_FLOATS,
 	markInstanceRange
 } from '../src/graphics/frame';
-import { InstanceArena } from '../src/graphics/webgpu-instance-arena';
+import { InstanceArena } from '../src/graphics/instance-arena';
 
 class TestBuffer implements Disposable {
 	public readonly values: Float32Array;
@@ -36,32 +36,24 @@ const batch = (value: number, count = 4) => ({
 	}
 });
 
-describe('shared WebGPU instance buffers', () => {
+describe('shared instance buffers', () => {
 	it('coalesces uploads across batches and keeps stable offsets for changed positions', () => {
 		const writes: { buffer: TestBuffer; offset: number; count: number }[] = [];
-		using arena = new InstanceArena({
-			limits: { maxBufferSize: 1 << 20 },
-			createBuffer: (descriptor: object) =>
-				new TestBuffer((descriptor as { size: number }).size),
-			queue: {
-				writeBuffer(
-					buffer: TestBuffer,
-					offset: number,
-					data: Float32Array,
-					start: number,
-					count: number
-				) {
-					writes.push({ buffer, offset, count });
-					buffer.values.set(
-						data.subarray(start, start + count),
-						offset / Float32Array.BYTES_PER_ELEMENT
-					);
-				}
-			}
+		using arena = new InstanceArena<TestBuffer>({
+			maxBufferSize: 1 << 20,
+			create: (size) => new TestBuffer(size),
+			write(buffer, offset, data, start = 0, count = data.length - start) {
+				writes.push({ buffer, offset, count });
+				buffer.values.set(
+					data.subarray(start, start + count),
+					offset / Float32Array.BYTES_PER_ELEMENT
+				);
+			},
+			destroy: (buffer) => buffer.destroy()
 		});
 		const first = batch(1);
 		const second = batch(2);
-		arena.reserve([first, second]);
+		arena.reserve([first, second], 4096);
 		const a = arena.stage(first);
 		const b = arena.stage(second);
 		arena.flush();
@@ -86,5 +78,9 @@ describe('shared WebGPU instance buffers', () => {
 		arena.flush();
 		expect(reused.slab.positions.buffer.values[0]).toBe(7);
 		expect(reused.slab.positions.buffer.values[15]).toBe(9);
+
+		// A later batch can use the space reserved while its model was still loading.
+		const streamed = arena.stage(batch(3, 4096));
+		expect(streamed.slab).toBe(b.slab);
 	});
 });

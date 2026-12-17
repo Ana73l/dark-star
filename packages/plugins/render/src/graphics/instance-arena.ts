@@ -1,5 +1,6 @@
 import { assert } from '@dark-star/ecs';
 
+import type { BufferStorage } from './buffer-storage';
 import {
 	FLOAT32_BYTES,
 	INSTANCE_ATTRIBUTE_FLOATS,
@@ -10,38 +11,19 @@ import {
 
 const MIN_SLAB_INSTANCES = 1024;
 const PREFERRED_SLAB_INSTANCES = 1 << 19;
+const BATCH_CAPACITY_HEADROOM = 2;
 const MAX_UPLOAD_GAP_FLOATS = 64;
 const DENSE_UPLOAD_RATIO = 0.6;
-const VERTEX_BUFFER_USAGE = 32;
-const COPY_DESTINATION_USAGE = 8;
-const INSTANCE_USAGE = VERTEX_BUFFER_USAGE | COPY_DESTINATION_USAGE;
-
 type InstanceBatch = Pick<ModelBatch, 'positions' | 'attributes' | 'count'>;
-
-interface BufferHandle {
-	destroy(): void;
-}
-
-interface InstanceDevice<TBuffer extends BufferHandle> {
-	readonly limits: { readonly maxBufferSize: number };
-	readonly queue: {
-		writeBuffer(
-			buffer: TBuffer,
-			offset: number,
-			data: Float32Array<ArrayBuffer>,
-			start: number,
-			count: number
-		): void;
-	};
-	createBuffer(descriptor: object): TBuffer;
-}
+type InstanceStorage<TBuffer> = BufferStorage<TBuffer, Float32Array<ArrayBuffer>>;
+type InstanceOwner<TBuffer> = { allocation?: InstanceAllocation<TBuffer> };
 
 interface Range {
 	start: number;
 	end: number;
 }
 
-class SlabStream<TBuffer extends BufferHandle> {
+class SlabStream<TBuffer> {
 	readonly #data: Float32Array<ArrayBuffer>;
 	readonly #ranges: Range[] = [];
 	#rangeCount = 0;
@@ -85,13 +67,13 @@ class SlabStream<TBuffer extends BufferHandle> {
 		source.end = 0;
 	}
 
-	public flush(queue: InstanceDevice<TBuffer>['queue']): void {
+	public flush(storage: InstanceStorage<TBuffer>): void {
 		if (this.#rangeCount === 0) {
 			return;
 		}
 
 		if (this.#dirtyCount >= (this.#last - this.#first) * DENSE_UPLOAD_RATIO) {
-			queue.writeBuffer(
+			storage.write(
 				this.buffer,
 				this.#first * FLOAT32_BYTES,
 				this.#data,
@@ -110,7 +92,7 @@ class SlabStream<TBuffer extends BufferHandle> {
 				if (range.start <= end + MAX_UPLOAD_GAP_FLOATS) {
 					end = Math.max(end, range.end);
 				} else {
-					queue.writeBuffer(
+					storage.write(
 						this.buffer,
 						start * FLOAT32_BYTES,
 						this.#data,
@@ -122,7 +104,7 @@ class SlabStream<TBuffer extends BufferHandle> {
 				}
 			}
 
-			queue.writeBuffer(this.buffer, start * FLOAT32_BYTES, this.#data, start, end - start);
+			storage.write(this.buffer, start * FLOAT32_BYTES, this.#data, start, end - start);
 		}
 
 		this.#rangeCount = 0;
@@ -133,29 +115,29 @@ class SlabStream<TBuffer extends BufferHandle> {
 	}
 }
 
-class InstanceSlab<TBuffer extends BufferHandle> {
+class InstanceSlab<TBuffer> {
 	public readonly positions: SlabStream<TBuffer>;
 	public readonly attributes: SlabStream<TBuffer>;
 	public allocations = 0;
 	readonly #free: Range[];
 
-	public constructor(device: InstanceDevice<TBuffer>, capacity: number) {
-		const positions = device.createBuffer({
-			size: capacity * INSTANCE_POSITION_FLOATS * FLOAT32_BYTES,
-			usage: INSTANCE_USAGE
-		});
+	public constructor(
+		public readonly storage: InstanceStorage<TBuffer>,
+		capacity: number
+	) {
+		const positions = storage.create(capacity * INSTANCE_POSITION_FLOATS * FLOAT32_BYTES);
 		let attributes: TBuffer | undefined;
 
 		try {
-			attributes = device.createBuffer({
-				size: capacity * INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES,
-				usage: INSTANCE_USAGE
-			});
+			attributes = storage.create(capacity * INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES);
 			this.positions = new SlabStream(positions, INSTANCE_POSITION_FLOATS, capacity);
 			this.attributes = new SlabStream(attributes, INSTANCE_ATTRIBUTE_FLOATS, capacity);
 		} catch (error) {
-			positions.destroy();
-			attributes?.destroy();
+			storage.destroy(positions);
+
+			if (attributes !== undefined) {
+				storage.destroy(attributes);
+			}
 
 			throw error;
 		}
@@ -208,40 +190,48 @@ class InstanceSlab<TBuffer extends BufferHandle> {
 	}
 
 	public destroy(): void {
-		this.positions.buffer.destroy();
-		this.attributes.buffer.destroy();
+		this.storage.destroy(this.positions.buffer);
+		this.storage.destroy(this.attributes.buffer);
 	}
 }
 
 /** Stable instance offsets used by recorded draws until a batch outgrows its range. */
-export interface InstanceAllocation<TBuffer extends BufferHandle> {
+export interface InstanceAllocation<TBuffer> {
 	readonly slab: InstanceSlab<TBuffer>;
 	readonly start: number;
 	readonly count: number;
 }
 
 /** Shares GPU storage and upload calls between model batches. */
-export class InstanceArena<TBuffer extends BufferHandle> implements Disposable {
+export class InstanceArena<TBuffer> implements Disposable {
 	readonly #slabs: InstanceSlab<TBuffer>[] = [];
 	readonly #maxInstances: number;
 	#nextSlabSize = MIN_SLAB_INSTANCES;
 	#reserve = 0;
 
-	public constructor(public readonly device: InstanceDevice<TBuffer>) {
+	public constructor(public readonly storage: InstanceStorage<TBuffer>) {
 		this.#maxInstances = Math.floor(
-			device.limits.maxBufferSize / (INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES)
+			storage.maxBufferSize / (INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES)
 		);
 	}
 
-	/** Sizes an empty arena up front to fit the currently visible instance batches. */
-	public reserve(batches: readonly InstanceBatch[]): void {
+	public get empty(): boolean {
+		return this.#slabs.length === 0;
+	}
+
+	/** Reserves room for visible batches and for instances waiting on model preparation. */
+	public reserve(batches: readonly InstanceBatch[], instanceCount = 0): void {
 		if (this.#slabs.length === 0) {
 			let total = 0;
+			let visible = 0;
 
 			for (const batch of batches) {
 				total += batch.positions.data.length / INSTANCE_POSITION_FLOATS;
+				visible += batch.count;
 			}
 
+			// Each new batch's instance stream can grow to twice its live count.
+			total += Math.max(0, instanceCount - visible) * BATCH_CAPACITY_HEADROOM;
 			this.#reserve = Math.min(PREFERRED_SLAB_INSTANCES, 2 ** Math.ceil(Math.log2(total)));
 		}
 	}
@@ -271,9 +261,28 @@ export class InstanceArena<TBuffer extends BufferHandle> implements Disposable {
 
 	public flush(): void {
 		for (const slab of this.#slabs) {
-			slab.positions.flush(this.device.queue);
-			slab.attributes.flush(this.device.queue);
+			slab.positions.flush(this.storage);
+			slab.attributes.flush(this.storage);
 		}
+	}
+
+	/** Stages changed active batches using the backend's existing draw-model order. */
+	public uploadDirty(
+		batches: readonly ModelBatch[],
+		models: readonly InstanceOwner<TBuffer>[]
+	): void {
+		if (batches.length === 0) {
+			return;
+		}
+
+		for (const batch of batches) {
+			if (batch.count !== 0) {
+				const model = models[batch.activeIndex];
+				model.allocation = this.stage(batch, model.allocation);
+			}
+		}
+
+		this.flush();
 	}
 
 	public release(allocation: InstanceAllocation<TBuffer>): void {
@@ -307,12 +316,12 @@ export class InstanceArena<TBuffer extends BufferHandle> implements Disposable {
 			}
 		}
 
-		assert(count <= this.#maxInstances, 'Model instances exceed the WebGPU buffer size limit');
+		assert(count <= this.#maxInstances, 'Model instances exceed the GPU buffer size limit');
 		const capacity = Math.min(
 			this.#maxInstances,
 			Math.max(count, this.#nextSlabSize, this.#reserve)
 		);
-		const slab = new InstanceSlab(this.device, capacity);
+		const slab = new InstanceSlab(this.storage, capacity);
 		this.#slabs.push(slab);
 		this.#reserve = 0;
 		this.#nextSlabSize = Math.min(PREFERRED_SLAB_INSTANCES, capacity * 2);

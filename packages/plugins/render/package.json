@@ -45,7 +45,8 @@
 	"scripts": {
 		"build": "pnpm run build:cjs && pnpm run build:esm",
 		"build:cjs": "node ../../../scripts/build-package.cjs cjs",
-		"build:esm": "node ../../../scripts/build-package.cjs esm"
+		"build:esm": "node ../../../scripts/build-package.cjs esm",
+		"test:browser": "node tests/transparency.browser.mjs"
 	},
 	"dependencies": {
 		"@dark-star/assets": "workspace:*",

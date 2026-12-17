@@ -3,10 +3,12 @@ import { assert } from '@dark-star/ecs';
 import { identity, normalTransform, type Matrix } from '../matrix';
 import {
 	AlphaMode,
+	TextureFilter,
 	type MaterialAsset,
 	type ModelAsset,
 	type ModelPrimitive,
-	type TextureAsset
+	type TextureAsset,
+	type TextureImage
 } from '../model';
 import { visitPrimitives } from '../model-traversal';
 
@@ -46,6 +48,10 @@ const DrawUniformOffset = {
 export const INSTANCE_POSITION_FLOATS = 3;
 export const INSTANCE_ATTRIBUTE_FLOATS = 11;
 
+/** Winding of the visible instance transforms, independent of the model node transform. */
+export const InstanceWinding = { Normal: 0, Mixed: 1, Mirrored: 2 } as const;
+export type InstanceWinding = (typeof InstanceWinding)[keyof typeof InstanceWinding];
+
 /** @internal View-projection matrix, eye, and directional light. */
 export const VIEW_FLOATS = 28;
 
@@ -63,17 +69,41 @@ export interface PreparedPrimitive {
 	readonly blend: boolean;
 }
 
+interface TransparentPrimitive {
+	readonly primitive: number;
+	readonly x: number;
+	readonly y: number;
+	readonly z: number;
+}
+
 export interface ModelBatch {
 	readonly model: ModelAsset;
 	readonly primitives: readonly PreparedPrimitive[];
+	/** Model-space centers of the primitives that need back-to-front ordering. */
+	readonly transparentPrimitives?: readonly TransparentPrimitive[];
 	readonly radius: number;
 	readonly positions: InstanceStream;
 	readonly attributes: InstanceStream;
+	/** Index into the active scene batches while this model has visible instances. */
+	activeIndex: number;
 	count: number;
-	/** Visible instances with an explicit tint or scale. */
+	/** Visible instances with an explicit tint. */
 	tintedCount: number;
-	scaledCount: number;
+	/** Visible instances whose scale reverses triangle winding. */
+	mirroredCount: number;
 }
+
+/** Selects a precompiled shader for the current batch contents. */
+export const instanceVariant = (batch: ModelBatch): number => {
+	const winding =
+		batch.mirroredCount === 0
+			? InstanceWinding.Normal
+			: batch.mirroredCount === batch.count
+				? InstanceWinding.Mirrored
+				: InstanceWinding.Mixed;
+
+	return (winding << 1) | Number(batch.tintedCount > 0);
+};
 
 /** A packed GPU stream and the coalesced range changed since its last upload. */
 export interface InstanceStream {
@@ -86,12 +116,18 @@ export interface TransparentDraw {
 	batch: ModelBatch;
 	primitive: number;
 	row: number;
+	count: number;
 	distance: number;
 }
 
 export interface Frame {
 	readonly view: Float32Array<ArrayBuffer>;
 	readonly viewRevision: number;
+	readonly dirtyBatches: readonly ModelBatch[];
+	/** Changes when batch membership, counts, or instance formats can change. */
+	readonly batchRevision: number;
+	/** Estimated instance count in the camera's pages, including pending models. */
+	readonly instanceCapacityHint: number;
 	readonly batches: readonly ModelBatch[];
 	readonly transparent: readonly TransparentDraw[];
 	readonly width: number;
@@ -99,10 +135,67 @@ export interface Frame {
 }
 
 export interface GraphicsBackend extends Disposable {
-	prepare?(model: ModelAsset): Promise<void>;
-	draw(frame: Frame): void;
-	release(batch: ModelBatch): void;
+	readonly needsInstanceCapacityHint?: boolean;
+	readonly supportsBlockTextures?: boolean;
+	prepare(model: ModelAsset): ModelUpload;
+	/** Opens validation for a synchronous slice of GPU upload work. */
+	beginUploadScope?(): () => Promise<void>;
+	/** Submits GPU work collected within the current streaming budget. */
+	flushUploads?(): void;
+	/** Publishes resources that are safe to share with other models. */
+	publishUpload?(model: ModelAsset): void;
+	/** Returns whether the backend consumed the frame's instance uploads. */
+	draw(frame: Frame): boolean;
+	release(model: ModelAsset): void;
 }
+
+/** Yields the byte cost before an upload or a promise while GPU work is pending. */
+export type ModelUpload = Generator<number | Promise<unknown>, void>;
+
+/** Checks image dimensions before a backend allocates GPU storage. */
+export const validateTextureSize = (texture: TextureAsset, limit: number): void => {
+	const { width, height } = texture.image;
+	assert(
+		width <= limit && height <= limit,
+		`Texture ${width} × ${height} exceeds the device limit of ${limit} pixels per side`
+	);
+};
+
+/** Uses the authored filter to decide whether to prepare a mip chain. */
+export const mipCount = ({ image, minFilter }: TextureAsset): number => {
+	if (
+		minFilter < TextureFilter.NearestMipmapNearest ||
+		minFilter > TextureFilter.LinearMipmapLinear
+	) {
+		return 1;
+	}
+
+	return imageMipCount(image);
+};
+
+/** Number of levels available when an image is sampled with mipmaps. */
+export const imageMipCount = (image: TextureImage): number =>
+	'levels' in image
+		? image.levels.length
+		: 1 + Math.floor(Math.log2(Math.max(image.width, image.height)));
+
+/** Amount of texture data prepared within the streaming budget. */
+export const textureBytes = (source: TextureAsset): number => {
+	const { image } = source;
+	const levels = mipCount(source);
+	let bytes = 0;
+
+	for (let level = 0; level < levels; level++) {
+		bytes +=
+			'levels' in image
+				? image.levels[level].byteLength
+				: Math.max(1, Math.floor(image.width / 2 ** level)) *
+					Math.max(1, Math.floor(image.height / 2 ** level)) *
+					4;
+	}
+
+	return bytes;
+};
 
 const preparePrimitive = (
 	model: ModelAsset,
@@ -164,7 +257,7 @@ const preparePrimitive = (
 	};
 };
 
-type PreparedModel = Pick<ModelBatch, 'primitives' | 'radius'>;
+type PreparedModel = Pick<ModelBatch, 'primitives' | 'transparentPrimitives' | 'radius'>;
 const preparedModels = new WeakMap<ModelAsset, PreparedModel>();
 
 /** @internal Shares immutable draw data between pipeline preparation and instance batches. */
@@ -176,8 +269,24 @@ export const prepareModel = (model: ModelAsset): PreparedModel => {
 	}
 
 	const primitives: PreparedPrimitive[] = [];
+	let transparentPrimitives: TransparentPrimitive[] | undefined;
 	visitPrimitives(model, (primitive, transform) => {
-		primitives.push(preparePrimitive(model, primitive, transform));
+		const prepared = preparePrimitive(model, primitive, transform);
+
+		if (prepared.blend) {
+			const { min, max } = primitive.bounds;
+			const x = (min[0] + max[0]) * 0.5;
+			const y = (min[1] + max[1]) * 0.5;
+			const z = (min[2] + max[2]) * 0.5;
+			(transparentPrimitives ??= []).push({
+				primitive: primitives.length,
+				x: transform[0] * x + transform[4] * y + transform[8] * z + transform[12],
+				y: transform[1] * x + transform[5] * y + transform[9] * z + transform[13],
+				z: transform[2] * x + transform[6] * y + transform[10] * z + transform[14]
+			});
+		}
+
+		primitives.push(prepared);
 	});
 
 	const { min, max } = model.bounds;
@@ -187,7 +296,7 @@ export const prepareModel = (model: ModelAsset): PreparedModel => {
 		Math.max(Math.abs(min[2]), Math.abs(max[2]))
 	);
 
-	const prepared = { primitives, radius };
+	const prepared = { primitives, transparentPrimitives, radius };
 	preparedModels.set(model, prepared);
 	return prepared;
 };
@@ -199,9 +308,10 @@ export const createBatch = (model: ModelAsset): ModelBatch => {
 		...prepareModel(model),
 		positions: { data: new Float32Array(INSTANCE_POSITION_FLOATS), start: Infinity, end: 0 },
 		attributes: { data: new Float32Array(INSTANCE_ATTRIBUTE_FLOATS), start: Infinity, end: 0 },
+		activeIndex: -1,
 		count: 0,
 		tintedCount: 0,
-		scaledCount: 0
+		mirroredCount: 0
 	};
 };
 

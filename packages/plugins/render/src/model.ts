@@ -38,12 +38,28 @@ export const TextureFilter = {
 	Nearest: 9728,
 	Linear: 9729,
 	NearestMipmapNearest: 9984,
-	NearestMipmapLinear: 9986
+	LinearMipmapNearest: 9985,
+	NearestMipmapLinear: 9986,
+	LinearMipmapLinear: 9987
 } as const;
 
-/** Browser image and sampler parameters shared by both graphics backends. */
+/** Block formats used by the DDS glTF extension. */
+export const BlockFormat = { BC1: 0, BC2: 1, BC3: 2 } as const;
+export type BlockFormat = (typeof BlockFormat)[keyof typeof BlockFormat];
+
+/** Native GPU blocks arranged in descending mip levels. */
+export interface BlockImage {
+	readonly format: BlockFormat;
+	readonly width: number;
+	readonly height: number;
+	readonly levels: readonly Uint8Array<ArrayBuffer>[];
+}
+
+export type TextureImage = ImageBitmap | BlockImage;
+
+/** Decoded image or native GPU blocks and sampler parameters. */
 export interface TextureAsset {
-	readonly image: ImageBitmap;
+	readonly image: TextureImage;
 	readonly wrapS: number;
 	readonly wrapT: number;
 	readonly minFilter: number;
