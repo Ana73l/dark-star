@@ -1,5 +1,5 @@
-import { AlphaMode } from '../model';
-import { MeshAttribute, type MeshShader } from './mesh-layout';
+import { AlphaMode } from '../../model';
+import { MeshAttribute, type MeshShader } from '../mesh-layout';
 
 const glUniforms = `
 	layout(std140) uniform View {
@@ -48,8 +48,10 @@ const glVertex = `
 	layout(location=4) in vec4 color;
 #endif
 	layout(location=5) in vec3 translation;
+#if !TRANSLATION_ONLY
 	layout(location=6) in vec4 rotation;
 	layout(location=7) in vec3 scale;
+#endif
 #if TINTED
 	layout(location=8) in vec4 tint;
 #endif
@@ -66,12 +68,29 @@ const glVertex = `
 	}
 
 	void main() {
+#if IDENTITY_NODE
+		vec3 local = position;
+#else
 		vec3 local = (node * vec4(position, 1.0)).xyz;
+#endif
+#if TRANSLATION_ONLY
+		vec3 world = translation + local;
+#else
 		vec3 world = translation + rotate(rotation, local * scale);
+#endif
 		gl_Position = viewProjection * vec4(world, 1.0);
 #if !UNLIT
 		vWorld = world;
-		vNormal = rotate(rotation, (nodeNormal * vec4(normal, 0.0)).xyz / scale);
+#if IDENTITY_NODE
+		vec3 localNormal = normal;
+#else
+		vec3 localNormal = (nodeNormal * vec4(normal, 0.0)).xyz;
+#endif
+#if TRANSLATION_ONLY
+		vNormal = localNormal;
+#else
+		vNormal = rotate(rotation, localNormal / scale);
+#endif
 #endif
 #if UV0
 		vUv0 = uv0;
@@ -89,6 +108,14 @@ const glVertex = `
 #if VARYING_WINDING
 		vWinding = emission.w * scale.x * scale.y * scale.z;
 #endif
+	}
+`;
+
+const glSrgb = `
+	vec3 encodeSrgb(vec3 color) {
+		vec3 c = clamp(color, 0.0, 1.0);
+		return mix(12.92 * c, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055,
+			step(vec3(0.0031308), c));
 	}
 `;
 
@@ -197,17 +224,26 @@ const glFragment = `
 		vec3 direct = (diffuse + distribution * g * f / max(4.0 * nv * nl, 0.001)) * radiance.rgb * nl;
 		outColor = vec4(direct + color.rgb * 0.08 * occlusion + emitted, alpha);
 #endif
+#if DIRECT_COLOR
+		outColor.rgb = encodeSrgb(outColor.rgb);
+#endif
 	}
 `;
 
 const textureDefines = ['BASE', 'METAL', 'NORMAL', 'OCCLUSION', 'EMISSIVE'] as const;
 
 /** Builds GLSL from the same material and attribute choices used by WebGPU. */
-export const webGlShaders = (shader: MeshShader): { vertex: string; fragment: string } => {
+export const webGlShaders = (
+	shader: MeshShader,
+	direct: boolean
+): { vertex: string; fragment: string } => {
 	const hasAttribute = (slot: number) => Number((shader.attributes & (1 << slot)) !== 0);
 	const prefix = `#version 300 es
 	precision highp float;
 	#define UNLIT ${Number(shader.unlit)}
+	#define TRANSLATION_ONLY ${Number(!!shader.translationOnly)}
+	#define IDENTITY_NODE ${Number(shader.identityNode)}
+	#define DIRECT_COLOR ${Number(direct)}
 	#define DOUBLE_SIDED ${Number(shader.doubleSided)}
 	#define VARYING_WINDING ${Number(shader.varyingWinding)}
 	#define ALPHA_MASK ${Number(shader.alpha === AlphaMode.Mask)}
@@ -235,7 +271,10 @@ export const webGlShaders = (shader: MeshShader): { vertex: string; fragment: st
 		}
 	}
 
-	return { vertex: prefix + glVertex, fragment: prefix + textures + glFragment };
+	return {
+		vertex: prefix + glVertex,
+		fragment: prefix + textures + (direct ? glSrgb : '') + glFragment
+	};
 };
 
 export const glScreenVertex = `#version 300 es
@@ -253,10 +292,9 @@ export const glScreenFragment = `#version 300 es
 	uniform sampler2D sceneColor;
 	in vec2 uv;
 	out vec4 outColor;
+	${glSrgb}
 
 	void main() {
-		vec3 c = texture(sceneColor, uv).rgb;
-		outColor = vec4(mix(12.92 * c, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055,
-			step(vec3(0.0031308), c)), 1.0);
+		outColor = vec4(encodeSrgb(texture(sceneColor, uv).rgb), 1.0);
 	}
 `;

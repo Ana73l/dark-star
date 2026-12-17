@@ -1,4 +1,4 @@
-import { OUTSIDE_FRUSTUM } from './matrix';
+import { OUTSIDE_FRUSTUM } from '../matrix';
 
 const ROWS_PER_GROUP = 64;
 /** @internal Small pages can test their intersecting instances directly. */

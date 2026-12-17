@@ -4,11 +4,12 @@ import { Mesh, RenderComponents, RenderLayers, Tint } from '@dark-star/render-co
 import { Position3, Scale3, Transforms3 } from '@dark-star/transforms3';
 import { describe, expect, it } from 'vitest';
 
+import { instanceVariant, TRANSLATION_VARIANT } from '../src/graphics/frame';
 import { frustumPlanes, FRUSTUM_PLANE_FLOATS, identity } from '../src/matrix';
 import { AlphaMode, type ModelAsset } from '../src/model';
 import { registerModelLods } from '../src/model-lods';
 import { meshes } from '../src/renderer.resource';
-import { SceneBatches } from '../src/scene-batches';
+import { SceneBatches } from '../src/scene/scene-batches';
 
 const model = (): ModelAsset => {
 	const bounds = { min: [-0.05, -0.05, 0], max: [0.05, 0.05, 0] } as const;
@@ -114,6 +115,13 @@ describe('persistent scene batches', () => {
 			commands.spawn([Mesh, Position3], (mesh) => {
 				mesh.asset = ids.shape;
 			});
+		});
+		scene.update(rows, planes, 1, true);
+		const batch = scene.active[0];
+		expect(batch.attributes.data.length).toBe(0);
+		expect(instanceVariant(batch)).toBe(TRANSLATION_VARIANT);
+
+		await world.execute([EntityCommands], (commands) => {
 			commands.spawn([Mesh, Position3, Tint, Scale3], (mesh, position, tint, scale) => {
 				mesh.asset = ids.shape;
 				position.x = 0.25;
@@ -124,8 +132,11 @@ describe('persistent scene batches', () => {
 		});
 
 		expect(scene.update(rows, planes, 1, true)).toBe(true);
-		const batch = scene.active[0];
+		expect(scene.active).toEqual([batch]);
 		expect(batch.count).toBe(2);
+		expect(batch.attributes.data.subarray(0, 11)).toEqual(
+			Float32Array.of(0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1)
+		);
 		expect(batch.tintedCount).toBe(1);
 		expect(batch.mirroredCount).toBe(1);
 
@@ -174,7 +185,6 @@ describe('persistent scene batches', () => {
 		scene.update(rows, planes, 1, false);
 		expect(batch.mirroredCount).toBe(0);
 		expect(scene.batchRevision).toBeGreaterThan(revision);
-
 		await world.execute(
 			[query().with(Tint).select(Entity), EntityCommands],
 			(colored, commands) => {
@@ -189,6 +199,7 @@ describe('persistent scene batches', () => {
 		expect(batch.tintedCount).toBe(0);
 		expect(batch.mirroredCount).toBe(0);
 		expect(scene.batchRevision).toBeGreaterThan(revision);
+		expect(instanceVariant(batch)).toBe(TRANSLATION_VARIANT);
 	});
 
 	it('refreshes visibility after layer and camera changes, mesh swaps, and asset reloads', async () => {
@@ -309,6 +320,57 @@ describe('persistent scene batches', () => {
 		);
 		scene.update(rows, planes, 1, false);
 		expect(scene.active).toHaveLength(0);
+	});
+
+	it('uses projected size for either camera and keeps the selected LOD near the threshold', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const ids = assets.register({ base: 'base.mesh', low: 'low.mesh' });
+		const lods = registerModelLods(assets, [
+			{ model: 'base.mesh', levels: [{ model: 'low.mesh', maxProjectedDiameter: 10 }] }
+		]);
+		await assets.preload(ids);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.build();
+		world.revisions.enable();
+		const scene = new SceneBatches(store, world.registry, lods);
+		const rows = meshes.resolve(world);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		const projection = { view: identity(), pixelsPerUnit: 160, perspective: false };
+		frustumPlanes(planes, identity());
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([Mesh, Position3, Scale3], (mesh, _position, scale) => {
+				mesh.asset = ids.base;
+				scale.x = scale.y = scale.z = 1;
+			});
+		});
+
+		for (const [pixels, wanted] of [
+			[160, ids.base],
+			[135, ids.base],
+			[120, ids.low],
+			[145, ids.low],
+			[170, ids.base]
+		]) {
+			projection.pixelsPerUnit = pixels;
+			scene.update(rows, planes, 1, true, undefined, false, projection);
+			expect(scene.active[0]?.model).toBe(store.get(wanted));
+		}
+
+		projection.perspective = true;
+		projection.view[14] = -3;
+		projection.pixelsPerUnit = 250;
+		scene.update(rows, planes, 1, true, undefined, false, projection);
+		expect(scene.active[0]?.model).toBe(store.get(ids.low));
+		await world.execute([query().with(Scale3).select(write(Scale3))], (scales) => {
+			scales.each((scale) => {
+				scale.x = 2;
+			});
+		});
+		scene.update(rows, planes, 1, false, undefined, false, projection);
+		expect(scene.active[0]?.model).toBe(store.get(ids.base));
 	});
 
 	it('switches LODs for a moving camera and falls back when a preferred model is unavailable', async () => {

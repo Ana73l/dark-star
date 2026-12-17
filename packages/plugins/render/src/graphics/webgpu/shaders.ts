@@ -1,5 +1,5 @@
-import { AlphaMode } from '../model';
-import { MaterialTexture, MeshAttribute, type MeshShader } from './mesh-layout';
+import { AlphaMode } from '../../model';
+import { MaterialTexture, MeshAttribute, type MeshShader } from '../mesh-layout';
 
 /** Downsamples one texture level by sampling it in linear color space. */
 export const mipShader = `
@@ -154,12 +154,11 @@ export const webGpuShader = (shader: MeshShader): string => {
 			)
 			.join('\n')}
 		@location(5) translation: vec3f,
-		@location(6) rotation: vec4f,
-		@location(7) scale: vec3f,
+		${shader.translationOnly ? '' : '@location(6) rotation: vec4f, @location(7) scale: vec3f,'}
 		${shader.tinted ? '@location(8) tint: vec4f,' : ''}
 	) -> Vertex {
-		let local = (draw.node * vec4f(position, 1)).xyz;
-		let world = translation + rotate(rotation, local * scale);
+		let local = ${shader.identityNode ? 'position' : '(draw.node * vec4f(position, 1)).xyz'};
+		let world = translation + ${shader.translationOnly ? 'local' : 'rotate(rotation, local * scale)'};
 		let clip = view.viewProjection * vec4f(world, 1);
 		var output: Vertex;
 		output.clip = vec4f(clip.xy, (clip.z + clip.w) * 0.5, clip.w);
@@ -167,7 +166,12 @@ export const webGpuShader = (shader: MeshShader): string => {
 			!shader.unlit
 				? `
 			output.world = world;
-			output.normal = rotate(rotation, (draw.nodeNormal * vec4f(normal, 0)).xyz / scale);
+			let localNormal = ${shader.identityNode ? 'normal' : '(draw.nodeNormal * vec4f(normal, 0)).xyz'};
+			${
+				shader.translationOnly
+					? 'output.normal = localNormal;'
+					: 'output.normal = rotate(rotation, localNormal / scale);'
+			}
 		`
 				: ''
 		}

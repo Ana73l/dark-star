@@ -40,7 +40,27 @@ class SlabStream<TBuffer> {
 		this.#data = new Float32Array(capacity * stride);
 	}
 
-	public stage(base: number, source: InstanceStream, count: number, full: boolean): void {
+	public owns(base: number, source: InstanceStream): boolean {
+		return (
+			source.data.buffer === this.#data.buffer &&
+			source.data.byteOffset === base * this.stride * FLOAT32_BYTES
+		);
+	}
+
+	/** Gives the scene a persistent view into the CPU upload buffer. */
+	public attach(base: number, source: InstanceStream): void {
+		const offset = base * this.stride;
+		this.#data.set(source.data, offset);
+		source.data = this.#data.subarray(offset, offset + source.data.length);
+	}
+
+	public stage(
+		base: number,
+		source: InstanceStream,
+		count: number,
+		full: boolean,
+		copy: boolean
+	): void {
 		const start = full ? 0 : source.start;
 		const end = full ? count * this.stride : Math.min(source.end, count * this.stride);
 
@@ -48,7 +68,9 @@ class SlabStream<TBuffer> {
 			const offset = base * this.stride;
 			const destination = offset + start;
 			const limit = offset + end;
-			this.#data.set(source.data.subarray(start, end), destination);
+			if (copy) {
+				this.#data.set(source.data.subarray(start, end), destination);
+			}
 			const previous = this.#ranges[this.#rangeCount - 1];
 
 			if (previous && destination < previous.start) {
@@ -117,32 +139,40 @@ class SlabStream<TBuffer> {
 
 class InstanceSlab<TBuffer> {
 	public readonly positions: SlabStream<TBuffer>;
-	public readonly attributes: SlabStream<TBuffer>;
+	public attributes?: SlabStream<TBuffer>;
 	public allocations = 0;
 	readonly #free: Range[];
 
 	public constructor(
 		public readonly storage: InstanceStorage<TBuffer>,
-		capacity: number
+		public readonly capacity: number
 	) {
 		const positions = storage.create(capacity * INSTANCE_POSITION_FLOATS * FLOAT32_BYTES);
-		let attributes: TBuffer | undefined;
 
 		try {
-			attributes = storage.create(capacity * INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES);
 			this.positions = new SlabStream(positions, INSTANCE_POSITION_FLOATS, capacity);
-			this.attributes = new SlabStream(attributes, INSTANCE_ATTRIBUTE_FLOATS, capacity);
 		} catch (error) {
 			storage.destroy(positions);
-
-			if (attributes !== undefined) {
-				storage.destroy(attributes);
-			}
-
 			throw error;
 		}
 
 		this.#free = [{ start: 0, end: capacity }];
+	}
+
+	public prepareAttributes(): SlabStream<TBuffer> {
+		if (!this.attributes) {
+			const stride = INSTANCE_ATTRIBUTE_FLOATS;
+			const buffer = this.storage.create(this.capacity * stride * FLOAT32_BYTES);
+
+			try {
+				this.attributes = new SlabStream(buffer, stride, this.capacity);
+			} catch (error) {
+				this.storage.destroy(buffer);
+				throw error;
+			}
+		}
+
+		return this.attributes;
 	}
 
 	public allocate(count: number): InstanceAllocation<TBuffer> | undefined {
@@ -191,7 +221,9 @@ class InstanceSlab<TBuffer> {
 
 	public destroy(): void {
 		this.storage.destroy(this.positions.buffer);
-		this.storage.destroy(this.attributes.buffer);
+		if (this.attributes) {
+			this.storage.destroy(this.attributes.buffer);
+		}
 	}
 }
 
@@ -200,6 +232,7 @@ export interface InstanceAllocation<TBuffer> {
 	readonly slab: InstanceSlab<TBuffer>;
 	readonly start: number;
 	readonly count: number;
+	positions?: InstanceStream;
 }
 
 /** Shares GPU storage and upload calls between model batches. */
@@ -245,16 +278,32 @@ export class InstanceArena<TBuffer> implements Disposable {
 
 		if (!allocation || required > allocation.count) {
 			allocation = this.#allocate(required);
-
-			if (previous) {
-				this.release(previous);
-			}
 		}
 
 		const full = allocation !== previous;
 		const { slab, start } = allocation;
-		slab.positions.stage(start, batch.positions, batch.count, full);
-		slab.attributes.stage(start, batch.attributes, batch.count, full);
+		try {
+			if (batch.attributes.data.length !== 0) {
+				slab.prepareAttributes().stage(start, batch.attributes, batch.count, full, true);
+			}
+
+			const positions = batch.positions;
+			if (!slab.positions.owns(start, positions)) {
+				slab.positions.attach(start, positions);
+			}
+
+			allocation.positions = positions;
+			slab.positions.stage(start, positions, batch.count, full, false);
+		} catch (error) {
+			if (full) {
+				this.release(allocation);
+			}
+			throw error;
+		}
+
+		if (full && previous) {
+			this.release(previous);
+		}
 
 		return allocation;
 	}
@@ -262,7 +311,7 @@ export class InstanceArena<TBuffer> implements Disposable {
 	public flush(): void {
 		for (const slab of this.#slabs) {
 			slab.positions.flush(this.storage);
-			slab.attributes.flush(this.storage);
+			slab.attributes?.flush(this.storage);
 		}
 	}
 
@@ -286,7 +335,11 @@ export class InstanceArena<TBuffer> implements Disposable {
 	}
 
 	public release(allocation: InstanceAllocation<TBuffer>): void {
-		const { slab, start, count } = allocation;
+		const { slab, start, count, positions } = allocation;
+		if (positions && slab.positions.owns(start, positions)) {
+			positions.data = positions.data.slice();
+		}
+		allocation.positions = undefined;
 		slab.free(start, count);
 
 		if (slab.allocations === 0) {

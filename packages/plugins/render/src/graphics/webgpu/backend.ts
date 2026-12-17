@@ -9,8 +9,8 @@ import {
 	type ModelAsset,
 	type ModelPrimitive,
 	type TextureAsset
-} from '../model';
-import type { BufferStorage } from './buffer-storage';
+} from '../../model';
+import type { BufferStorage } from '../buffer-storage';
 import {
 	ColorTextureSlot,
 	DRAW_FLOATS,
@@ -23,6 +23,7 @@ import {
 	mipCount,
 	prepareModel,
 	textureBytes,
+	TRANSLATION_VARIANT,
 	validateTextureSize,
 	VIEW_FLOATS,
 	type Frame,
@@ -30,102 +31,34 @@ import {
 	type ModelBatch,
 	type ModelUpload,
 	type PreparedPrimitive
-} from './frame';
-import { GeometryArena } from './geometry-arena';
-import { GeometryStorage, type SharedGeometry } from './geometry-storage';
-import { InstanceArena, type InstanceAllocation } from './instance-arena';
-import { meshPreparation, type MeshShader, type VertexLayout } from './mesh-layout';
-import { SamplerCache, type SharedSampler } from './samplers';
-import { TextureStorage, type SharedTexture, type TextureCreation } from './texture-storage';
-import { mipShader, webGpuShader } from './webgpu-shaders';
+} from '../frame';
+import { GeometryArena } from '../geometry-arena';
+import { GeometryStorage, type SharedGeometry } from '../geometry-storage';
+import { InstanceArena, type InstanceAllocation } from '../instance-arena';
+import { meshPreparation, type MeshShader, type VertexLayout } from '../mesh-layout';
+import { SamplerCache, type SharedSampler } from '../samplers';
+import { TextureStorage, type SharedTexture, type TextureCreation } from '../texture-storage';
+import {
+	BufferUsage,
+	TextureUsage,
+	type Gpu,
+	type GpuBuffer,
+	type GpuBundleEncoder,
+	type GpuCommandEncoder,
+	type GpuContext,
+	type GpuDevice,
+	type GpuDrawEncoder,
+	type GpuPipeline,
+	type GpuTexture
+} from './device';
+import { Occlusion, type OcclusionPacket } from './occlusion';
+import { mipShader, webGpuShader } from './shaders';
 
-// Browser TypeScript libraries can omit WebGPU. These interfaces describe the
-// portion the backend uses without imposing an ambient type on consumers.
-type GpuBuffer = {
-	getMappedRange(): ArrayBuffer;
-	unmap(): void;
-	destroy(): void;
-};
-
-type GpuTexture = {
-	createView(descriptor?: object): object;
-	destroy(): void;
-};
-
-type GpuPipeline = { getBindGroupLayout(index: number): object };
-
-type GpuDrawEncoder = {
-	setPipeline(pipeline: GpuPipeline): void;
-	setBindGroup(index: number, group: object): void;
-	setVertexBuffer(index: number, buffer: GpuBuffer, offset?: number): void;
-	setIndexBuffer(buffer: GpuBuffer, format: string): void;
-	draw(vertices: number, instances: number, firstVertex: number): void;
-	drawIndexed(indices: number, instances: number, firstIndex: number, baseVertex: number): void;
-};
-
-type GpuPass = GpuDrawEncoder & { executeBundles(bundles: readonly object[]): void; end(): void };
-type GpuBundleEncoder = GpuDrawEncoder & { finish(): object };
-
-type GpuDevice = {
-	lost: Promise<unknown>;
-	features: ReadonlySet<string>;
-	limits: { readonly maxBufferSize: number; readonly maxTextureDimension2D: number };
-	queue: {
-		writeBuffer(
-			buffer: GpuBuffer,
-			offset: number,
-			data: Float32Array<ArrayBuffer> | Uint8Array<ArrayBuffer>,
-			start?: number,
-			count?: number
-		): void;
-		copyExternalImageToTexture(source: object, destination: object, size: object): void;
-		writeTexture(
-			destination: object,
-			data: Uint8Array<ArrayBuffer>,
-			layout: object,
-			size: object
-		): void;
-		submit(commands: readonly object[]): void;
-	};
-	createBuffer(descriptor: object): GpuBuffer;
-	createTexture(descriptor: object): GpuTexture;
-	createSampler(descriptor: object): object;
-	createShaderModule(descriptor: object): object;
-	createBindGroupLayout(descriptor: object): object;
-	createPipelineLayout(descriptor: object): object;
-	createRenderPipelineAsync(descriptor: object): Promise<GpuPipeline>;
-	createBindGroup(descriptor: object): object;
-	createRenderBundleEncoder(descriptor: object): GpuBundleEncoder;
-	createCommandEncoder(): { beginRenderPass(descriptor: object): GpuPass; finish(): object };
-	pushErrorScope(filter: 'validation' | 'out-of-memory' | 'internal'): void;
-	popErrorScope(): Promise<{ readonly message: string } | null>;
-	destroy(): void;
-};
-
-type GpuContext = {
-	configure(descriptor: object): void;
-	getCurrentTexture(): GpuTexture;
-	unconfigure(): void;
-};
-
-type Gpu = {
-	requestAdapter(): Promise<{
-		readonly limits: { readonly maxTextureDimension2D: number };
-		readonly features: ReadonlySet<string>;
-		requestDevice(descriptor: {
-			requiredLimits: { maxTextureDimension2D: number };
-			requiredFeatures: readonly string[];
-		}): Promise<GpuDevice>;
-	} | null>;
-	getPreferredCanvasFormat(): string;
-};
-
-const BufferUsage = { CopyDestination: 8, Index: 16, Vertex: 32, Uniform: 64 } as const;
-const TextureUsage = { CopyDestination: 2, Sampled: 4, Attachment: 16 } as const;
 const ShaderStage = { Vertex: 1, Fragment: 2 } as const;
 const DRAW_TEXTURE_COUNT = 5;
 const GPU_BUFFER_ALIGNMENT = 4;
 const OPAQUE_BATCHES_PER_BUNDLE = 128;
+const INDIRECT_WORDS = 5;
 const DEPTH_FORMAT = 'depth24plus';
 const FALLBACK_VARIANT = (InstanceWinding.Mixed << 1) | 1;
 
@@ -197,16 +130,31 @@ interface GpuModel {
 }
 
 interface BundleDraw {
+	readonly batch: ModelBatch;
 	readonly model: GpuModel;
 	readonly allocation: InstanceAllocation<GpuBuffer>;
-	readonly count: number;
+	count: number;
 	readonly variant: number;
+	readonly start: number;
+	readonly end: number;
+}
+
+interface IndirectDraws {
+	readonly buffer: GpuBuffer;
+	readonly arguments: Uint32Array<ArrayBuffer>;
+	readonly packet?: OcclusionPacket;
 }
 
 interface BundleChunk {
 	readonly draws: readonly BundleDraw[];
 	readonly bundle?: object;
+	readonly indirect?: IndirectDraws;
 }
+
+const releaseChunk = (chunk: BundleChunk | undefined): void => {
+	chunk?.indirect?.packet?.buffer.destroy();
+	chunk?.indirect?.buffer.destroy();
+};
 
 const addressMode = (value: number): string =>
 	value === TextureWrap.Repeat
@@ -289,6 +237,9 @@ class WebGpuBackend implements GraphicsBackend {
 	#mipSampler?: object;
 	readonly #view: GpuBuffer;
 	readonly #viewBindings: object;
+	readonly #occlusion?: Occlusion;
+	readonly #occlusionPackets: { packet: OcclusionPacket; indirect: GpuBuffer }[] = [];
+	#occlusionActive = false;
 	#depth?: GpuTexture;
 	#depthView?: object;
 	#width = 0;
@@ -297,12 +248,14 @@ class WebGpuBackend implements GraphicsBackend {
 	#viewRevision = -1;
 	#batchRevision = -1;
 	#pipelinesChanged = false;
+	#orderRevision?: number;
 
 	public constructor(
 		public readonly device: GpuDevice,
 		public readonly context: GpuContext,
 		public readonly viewFormat: string,
-		public readonly viewLayout: object
+		public readonly viewLayout: object,
+		occlusion: boolean
 	) {
 		this.#instances = new InstanceArena(bufferStorage(device, BufferUsage.Vertex));
 		this.#vertices = new GeometryArena(bufferStorage(device, BufferUsage.Vertex));
@@ -316,6 +269,9 @@ class WebGpuBackend implements GraphicsBackend {
 			layout: viewLayout,
 			entries: [{ binding: 0, resource: { buffer: this.#view } }]
 		});
+		if (occlusion) {
+			this.#occlusion = new Occlusion(device, this.#view);
+		}
 		void device.lost.then(() => {
 			this.#lost = true;
 		});
@@ -430,10 +386,12 @@ class WebGpuBackend implements GraphicsBackend {
 		for (const prepared of primitives) {
 			const { shaders, vertices, bytes } = meshPreparation(prepared);
 			const fallback = this.#pipeline(shaders[FALLBACK_VARIANT], vertices);
-			const pending = this.#compilePipeline(fallback);
-
-			if (pending) {
-				required.add(pending);
+			const translation = this.#pipeline(shaders[TRANSLATION_VARIANT], vertices);
+			for (const pipeline of [fallback, translation]) {
+				const pending = this.#compilePipeline(pipeline);
+				if (pending) {
+					required.add(pending);
+				}
 			}
 
 			const source = prepared.geometry;
@@ -460,6 +418,7 @@ class WebGpuBackend implements GraphicsBackend {
 			const material = yield* this.#material(model, prepared, fallback);
 			const pipelines: MeshPipeline[] = [];
 			pipelines[FALLBACK_VARIANT] = fallback;
+			pipelines[TRANSLATION_VARIANT] = translation;
 			model.primitives.push({ prepared, geometry, material, shaders, pipelines });
 		}
 
@@ -511,7 +470,7 @@ class WebGpuBackend implements GraphicsBackend {
 			this.#depth = device.createTexture({
 				size: [frame.width, frame.height],
 				format: DEPTH_FORMAT,
-				usage: TextureUsage.Attachment
+				usage: TextureUsage.Attachment | (this.#occlusion ? TextureUsage.Sampled : 0)
 			});
 			this.#depthView = this.#depth.createView();
 			this.#width = frame.width;
@@ -525,7 +484,13 @@ class WebGpuBackend implements GraphicsBackend {
 
 		const batchesChanged = this.#batchRevision !== frame.batchRevision;
 		const pipelinesChanged = this.#pipelinesChanged;
+		const orderChanged = this.#orderRevision !== frame.opaqueOrder?.revision;
 		const batches = frame.batches;
+		const occluder = this.#occlusion?.select(frame);
+		const occlusionActive = occluder !== undefined;
+		const occlusionChanged = this.#occlusionActive !== occlusionActive;
+		this.#occlusionActive = occlusionActive;
+		this.#occlusion?.invalidate(frame.dirtyBatches);
 
 		if (batchesChanged) {
 			this.#instances.reserve(batches, frame.instanceCapacityHint);
@@ -543,25 +508,40 @@ class WebGpuBackend implements GraphicsBackend {
 				const model = this.#drawModels[index];
 				model.variant = this.#selectVariant(model, instanceVariant(batches[index]));
 			}
-			this.#prepareOpaqueBundles(batches);
 			this.#batchRevision = frame.batchRevision;
 			this.#pipelinesChanged = false;
 		}
+		if (batchesChanged || pipelinesChanged || orderChanged || occlusionChanged) {
+			this.#prepareOpaqueBundles(frame.opaqueOrder?.batches ?? batches);
+			this.#orderRevision = frame.opaqueOrder?.revision;
+		}
 
 		const commands = device.createCommandEncoder();
+		const color = this.context.getCurrentTexture().createView({ format: this.viewFormat });
+		if (occluder) {
+			this.#drawOccluder(commands, color, frame, occluder);
+		} else if (occlusionChanged) {
+			// Indirect buffers may still contain counts from the previous occlusion pass.
+			for (const chunk of this.#chunks) {
+				if (chunk?.indirect?.packet) {
+					device.queue.writeBuffer(chunk.indirect.buffer, 0, chunk.indirect.arguments);
+				}
+			}
+		}
+
 		const pass = commands.beginRenderPass({
 			colorAttachments: [
 				{
-					view: this.context.getCurrentTexture().createView({ format: this.viewFormat }),
+					view: color,
 					clearValue: FRAME_CLEAR_COLOR,
-					loadOp: 'clear',
+					loadOp: occluder ? 'load' : 'clear',
 					storeOp: 'store'
 				}
 			],
 			depthStencilAttachment: {
 				view: this.#depthView,
 				depthClearValue: 1,
-				depthLoadOp: 'clear',
+				depthLoadOp: occluder ? 'load' : 'clear',
 				depthStoreOp: 'discard'
 			}
 		});
@@ -576,7 +556,7 @@ class WebGpuBackend implements GraphicsBackend {
 
 			for (const draw of frame.transparent) {
 				const model = this.#models.get(draw.batch.model)!;
-				this.#bindInstances(pass, model.allocation!, draw.row);
+				this.#bindInstances(pass, model.allocation!, draw.row, model.variant);
 				this.#drawPrimitive(
 					pass,
 					state,
@@ -592,6 +572,56 @@ class WebGpuBackend implements GraphicsBackend {
 		return true;
 	}
 
+	#drawOccluder(
+		commands: GpuCommandEncoder,
+		color: object,
+		frame: Frame,
+		batch: ModelBatch
+	): void {
+		const model = this.#drawModels[batch.activeIndex];
+		const pass = commands.beginRenderPass({
+			colorAttachments: [
+				{ view: color, clearValue: FRAME_CLEAR_COLOR, loadOp: 'clear', storeOp: 'store' }
+			],
+			depthStencilAttachment: {
+				view: this.#depthView,
+				depthClearValue: 1,
+				depthLoadOp: 'clear',
+				depthStoreOp: 'store'
+			}
+		});
+		pass.setBindGroup(0, this.#viewBindings);
+		this.#bindInstances(pass, model.allocation!, 0, model.variant);
+		const state: DrawState = {};
+		for (const primitive of model.primitives) {
+			if (!primitive.prepared.blend) {
+				this.#drawPrimitive(pass, state, primitive, model.variant, batch.count);
+			}
+		}
+		pass.end();
+
+		const occlusion = this.#occlusion!;
+		occlusion.reduce(commands, this.#depthView!, frame.width, frame.height);
+		for (const chunk of this.#chunks) {
+			const packet = chunk?.indirect?.packet;
+			if (packet) {
+				const draws = chunk!.draws;
+				for (let index = 0; index < draws.length; index++) {
+					const draw = draws[index];
+					occlusion.writeTarget(
+						packet,
+						index,
+						draw.batch,
+						draw.start,
+						draw.end,
+						draw.batch === batch
+					);
+				}
+			}
+		}
+		occlusion.cull(commands, this.#occlusionPackets);
+	}
+
 	public release(asset: ModelAsset): void {
 		const model = this.#models.get(asset);
 
@@ -603,7 +633,9 @@ class WebGpuBackend implements GraphicsBackend {
 
 		if (model.allocation) {
 			for (let index = 0; index < this.#chunks.length; index++) {
-				if (this.#chunks[index]?.draws.some((draw) => draw.model === model)) {
+				const chunk = this.#chunks[index];
+				if (chunk?.draws.some((draw) => draw.model === model)) {
+					releaseChunk(chunk);
 					this.#chunks[index] = undefined;
 					this.#batchRevision = -1;
 				}
@@ -634,9 +666,13 @@ class WebGpuBackend implements GraphicsBackend {
 	}
 
 	public [Symbol.dispose](): void {
+		for (const chunk of this.#chunks) {
+			releaseChunk(chunk);
+		}
 		this.#chunks.length = 0;
 		this.#drawModels.length = 0;
 		this.#bundles.length = 0;
+		this.#occlusionPackets.length = 0;
 
 		for (const asset of this.#models.keys()) {
 			this.release(asset);
@@ -649,6 +685,7 @@ class WebGpuBackend implements GraphicsBackend {
 		this.#layouts.clear();
 		this.#depth?.destroy();
 		this.#view.destroy();
+		this.#occlusion?.dispose();
 		this.context.unconfigure();
 		this.device.destroy();
 	}
@@ -672,21 +709,45 @@ class WebGpuBackend implements GraphicsBackend {
 
 	#prepareOpaqueBundles(batches: readonly ModelBatch[]): void {
 		const count = Math.ceil(batches.length / OPAQUE_BATCHES_PER_BUNDLE);
+		for (let index = count; index < this.#chunks.length; index++) {
+			releaseChunk(this.#chunks[index]);
+		}
 		this.#chunks.length = count;
 		this.#bundles.length = 0;
+		this.#occlusionPackets.length = 0;
 
 		for (let chunkIndex = 0; chunkIndex < count; chunkIndex++) {
 			const start = chunkIndex * OPAQUE_BATCHES_PER_BUNDLE;
 			const end = Math.min(start + OPAQUE_BATCHES_PER_BUNDLE, batches.length);
 			let chunk = this.#chunks[chunkIndex];
 
-			if (!chunk || !this.#matchesBundle(chunk, batches, start, end)) {
-				chunk = this.#recordBundle(batches, start, end);
+			if (
+				!chunk ||
+				!this.#matchesBundle(chunk, batches, start, end) ||
+				(this.#occlusionActive && chunk.bundle && !chunk.indirect?.packet)
+			) {
+				const previous = chunk;
+				chunk = this.#recordBundle(
+					batches,
+					start,
+					end,
+					this.#occlusionActive || previous?.indirect !== undefined
+				);
+				releaseChunk(previous);
+				this.#chunks[chunkIndex] = chunk;
+			} else if (this.#updateBundleCounts(chunk, batches, start)) {
+				chunk = this.#recordBundle(batches, start, end, true);
 				this.#chunks[chunkIndex] = chunk;
 			}
 
 			if (chunk.bundle) {
 				this.#bundles.push(chunk.bundle);
+			}
+			if (chunk.indirect?.packet) {
+				this.#occlusionPackets.push({
+					packet: chunk.indirect.packet,
+					indirect: chunk.indirect.buffer
+				});
 			}
 		}
 	}
@@ -704,14 +765,13 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		for (let index = start; index < end; index++) {
-			const model = this.#drawModels[index];
+			const model = this.#drawModels[batches[index].activeIndex];
 			const draw = draws[index - start];
 
 			if (
 				draw.model !== model ||
 				draw.allocation !== model.allocation ||
-				draw.variant !== model.variant ||
-				draw.count !== batches[index].count
+				draw.variant !== model.variant
 			) {
 				return false;
 			}
@@ -720,18 +780,85 @@ class WebGpuBackend implements GraphicsBackend {
 		return true;
 	}
 
-	#recordBundle(batches: readonly ModelBatch[], start: number, end: number): BundleChunk {
+	/** Promotes a stable chunk to indirect draws only when its visible counts change. */
+	#updateBundleCounts(
+		chunk: BundleChunk,
+		batches: readonly ModelBatch[],
+		start: number
+	): boolean {
+		let dirty = false;
+		for (const draw of chunk.draws) {
+			const count = batches[start++].count;
+			if (draw.count === count || draw.start === draw.end) {
+				continue;
+			}
+			if (!chunk.indirect) {
+				return true;
+			}
+			draw.count = count;
+			for (let offset = draw.start; offset < draw.end; offset += INDIRECT_WORDS) {
+				chunk.indirect.arguments[offset + 1] = count;
+			}
+			dirty = true;
+		}
+		if (dirty && chunk.indirect) {
+			this.device.queue.writeBuffer(chunk.indirect.buffer, 0, chunk.indirect.arguments);
+		}
+		return false;
+	}
+
+	#recordBundle(
+		batches: readonly ModelBatch[],
+		start: number,
+		end: number,
+		useIndirect: boolean
+	): BundleChunk {
 		const draws: BundleDraw[] = [];
 		const state: DrawState = {};
+		let indirect: IndirectDraws | undefined;
+		let offset = 0;
 		let encoder: GpuBundleEncoder | undefined;
 
+		if (useIndirect) {
+			let commands = 0;
+			for (let index = start; index < end; index++) {
+				for (const primitive of this.#drawModels[batches[index].activeIndex].primitives) {
+					commands += Number(!primitive.prepared.blend);
+				}
+			}
+			if (commands !== 0) {
+				const args = new Uint32Array(commands * INDIRECT_WORDS);
+				const buffer = this.device.createBuffer({
+					size: args.byteLength,
+					usage:
+						BufferUsage.Indirect |
+						BufferUsage.CopyDestination |
+						(this.#occlusionActive ? BufferUsage.Storage : 0)
+				});
+				const packet = this.#occlusionActive
+					? this.#occlusion!.createPacket(end - start)
+					: undefined;
+				indirect = { buffer, arguments: args, packet };
+			}
+		}
+
 		for (let index = start; index < end; index++) {
-			const model = this.#drawModels[index];
+			const batch = batches[index];
+			const model = this.#drawModels[batch.activeIndex];
 			const allocation = model.allocation!;
-			const count = batches[index].count;
-			draws.push({ model, allocation, count, variant: model.variant });
+			const count = batch.count;
+			const first = offset;
 
 			if (!model.hasOpaque) {
+				draws.push({
+					batch,
+					model,
+					allocation,
+					count,
+					variant: model.variant,
+					start: first,
+					end: first
+				});
 				continue;
 			}
 
@@ -743,22 +870,44 @@ class WebGpuBackend implements GraphicsBackend {
 				encoder.setBindGroup(0, this.#viewBindings);
 			}
 
-			this.#bindInstances(encoder, allocation, 0);
+			this.#bindInstances(encoder, allocation, 0, model.variant);
 
 			for (const primitive of model.primitives) {
 				if (!primitive.prepared.blend) {
-					this.#drawPrimitive(encoder, state, primitive, model.variant, count);
+					this.#drawPrimitive(
+						encoder,
+						state,
+						primitive,
+						model.variant,
+						count,
+						indirect,
+						offset
+					);
+					offset += INDIRECT_WORDS;
 				}
 			}
+			draws.push({
+				batch,
+				model,
+				allocation,
+				count,
+				variant: model.variant,
+				start: first,
+				end: offset
+			});
 		}
 
-		return { draws, bundle: encoder?.finish() };
+		if (indirect) {
+			this.device.queue.writeBuffer(indirect.buffer, 0, indirect.arguments);
+		}
+		return { draws, bundle: encoder?.finish(), indirect };
 	}
 
 	#bindInstances(
 		encoder: GpuDrawEncoder,
 		allocation: InstanceAllocation<GpuBuffer>,
-		row: number
+		row: number,
+		variant: number
 	): void {
 		const { slab, start } = allocation;
 		const first = start + row;
@@ -767,11 +916,13 @@ class WebGpuBackend implements GraphicsBackend {
 			slab.positions.buffer,
 			first * INSTANCE_POSITION_FLOATS * FLOAT32_BYTES
 		);
-		encoder.setVertexBuffer(
-			2,
-			slab.attributes.buffer,
-			first * INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES
-		);
+		if (variant !== TRANSLATION_VARIANT) {
+			encoder.setVertexBuffer(
+				2,
+				slab.attributes!.buffer,
+				first * INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES
+			);
+		}
 	}
 
 	#compilePipeline(entry: MeshPipeline): Promise<GpuPipeline> | undefined {
@@ -864,25 +1015,28 @@ class WebGpuBackend implements GraphicsBackend {
 		const label = 'Dark Star mesh ' + shader.key;
 		const module = device.createShaderModule({ label, code: webGpuShader(shader) });
 		const transparent = shader.alpha === AlphaMode.Blend;
+		const buffers = [
+			vertices.buffer,
+			{
+				arrayStride: INSTANCE_POSITION_FLOATS * FLOAT32_BYTES,
+				stepMode: 'instance',
+				attributes: attributes([3], 5)
+			}
+		];
+		if (!shader.translationOnly) {
+			buffers.push({
+				arrayStride: INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES,
+				stepMode: 'instance',
+				attributes: attributes(shader.tinted ? [4, 3, 4] : [4, 3], 6)
+			});
+		}
 		const descriptor = {
 			label,
 			layout: layout.pipeline,
 			vertex: {
 				module,
 				entryPoint: 'vertex',
-				buffers: [
-					vertices.buffer,
-					{
-						arrayStride: INSTANCE_POSITION_FLOATS * FLOAT32_BYTES,
-						stepMode: 'instance',
-						attributes: attributes([3], 5)
-					},
-					{
-						arrayStride: INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES,
-						stepMode: 'instance',
-						attributes: attributes(shader.tinted ? [4, 3, 4] : [4, 3], 6)
-					}
-				]
+				buffers
 			},
 			fragment: {
 				module,
@@ -1169,7 +1323,9 @@ class WebGpuBackend implements GraphicsBackend {
 		state: DrawState,
 		primitive: GpuPrimitive,
 		variant: number,
-		count: number
+		count: number,
+		indirect?: IndirectDraws,
+		offset = 0
 	): void {
 		const pipeline = primitive.pipelines[variant].pipeline!;
 
@@ -1203,7 +1359,22 @@ class WebGpuBackend implements GraphicsBackend {
 				state.index = indexBuffer;
 				state.indexFormat = indexFormat;
 			}
-			pass.drawIndexed(geometry.indices.count, count, firstIndex, firstVertex);
+			if (indirect) {
+				const args = indirect.arguments;
+				args[offset] = geometry.indices.count;
+				args[offset + 1] = count;
+				args[offset + 2] = firstIndex;
+				args[offset + 3] = firstVertex;
+				pass.drawIndexedIndirect(indirect.buffer, offset * GPU_BUFFER_ALIGNMENT);
+			} else {
+				pass.drawIndexed(geometry.indices.count, count, firstIndex, firstVertex);
+			}
+		} else if (indirect) {
+			const args = indirect.arguments;
+			args[offset] = geometry.vertexCount;
+			args[offset + 1] = count;
+			args[offset + 2] = firstVertex;
+			pass.drawIndirect(indirect.buffer, offset * GPU_BUFFER_ALIGNMENT);
 		} else {
 			pass.draw(geometry.vertexCount, count, firstVertex);
 		}
@@ -1236,7 +1407,8 @@ const requestDevice = async (gpu: Gpu): Promise<GpuDevice | undefined> => {
 
 /** @internal Attempts device acquisition before binding the canvas to WebGPU. */
 export const createWebGpu = async (
-	canvas: HTMLCanvasElement
+	canvas: HTMLCanvasElement,
+	occlusion: boolean
 ): Promise<GraphicsBackend | undefined> => {
 	const gpu = (globalThis.navigator as (Navigator & { gpu?: Gpu }) | undefined)?.gpu;
 
@@ -1266,7 +1438,7 @@ export const createWebGpu = async (
 		const viewLayout = device.createBindGroupLayout({
 			entries: [{ binding: 0, visibility: uniformVisibility, buffer: { type: 'uniform' } }]
 		});
-		return new WebGpuBackend(device, context, viewFormat, viewLayout);
+		return new WebGpuBackend(device, context, viewFormat, viewLayout, occlusion);
 	} catch (error) {
 		context.unconfigure();
 		device.destroy();

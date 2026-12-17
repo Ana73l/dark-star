@@ -18,11 +18,18 @@ import { cameras, lights, meshes, Renderer } from './renderer.resource';
  * The main-world bootstrap supplies the canvas. A worker can install the
  * same plugin configuration with the canvas omitted.
  *
- * @param options - Output canvas, graphics backend selection, and model LODs.
+ * @param options - Output canvas, graphics backend settings, and model LODs.
  * @returns A plugin descriptor that initializes the renderer during world build.
  */
 export const Render = (options: RenderOptions = {}): Plugin => {
-	const surface = { canvas: options.canvas, backend: options.backend, lods: options.lods };
+	const surface = {
+		canvas: options.canvas,
+		backend: options.backend,
+		lods: options.lods,
+		webglMultiDraw: options.webglMultiDraw,
+		opaqueDepthOrder: options.opaqueDepthOrder,
+		webgpuOcclusion: options.webgpuOcclusion
+	};
 	const renderer = resource(
 		[Assets, World],
 		(assets, world) => new Renderer(assets, surface, world)

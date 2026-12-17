@@ -3,34 +3,48 @@ import { assert } from '@dark-star/ecs';
 
 import type { ModelLod } from './render-options';
 
-/** World-local asset IDs and squared camera distances for a model's alternatives. */
-export type ModelLods = ReadonlyMap<number, readonly { asset: number; distanceSquared: number }[]>;
+interface LodConfig {
+	readonly projected: boolean;
+	readonly levels: readonly { asset: number; threshold: number }[];
+}
+
+/** World-local asset IDs and the thresholds used to select them. */
+export type ModelLods = ReadonlyMap<number, LodConfig>;
 
 /** Registers LOD URLs with the same asset manager consumers use for their models. */
 export const registerModelLods = (
 	assets: AssetManager,
 	configs: readonly ModelLod[]
 ): ModelLods => {
-	const lods = new Map<number, { asset: number; distanceSquared: number }[]>();
+	const lods = new Map<number, LodConfig>();
 
 	for (const config of configs) {
 		const { base } = assets.register({ base: config.model });
 		assert(!lods.has(base), 'Model already has an LOD configuration');
-		const levels: { asset: number; distanceSquared: number }[] = [];
-		let previous = 0;
+		const levels: { asset: number; threshold: number }[] = [];
+		const projected = config.levels[0]?.maxProjectedDiameter !== undefined;
+		let previous = projected ? Infinity : 0;
 
 		for (const level of config.levels) {
-			const distanceSquared = level.distance ** 2;
+			const threshold = projected
+				? (level.maxProjectedDiameter ?? NaN)
+				: (level.distance ?? NaN) ** 2;
 			assert(
-				Number.isFinite(distanceSquared) && level.distance > previous,
-				'Model LOD distances must be finite, positive, and increasing'
+				Number.isFinite(threshold) &&
+					threshold > 0 &&
+					(projected
+						? level.distance === undefined && threshold < previous
+						: level.maxProjectedDiameter === undefined &&
+							(level.distance ?? 0) > 0 &&
+							threshold > previous),
+				'Model LOD levels must use increasing positive distances or decreasing positive pixel diameters'
 			);
 			const { asset } = assets.register({ asset: level.model });
-			levels.push({ asset, distanceSquared });
-			previous = level.distance;
+			levels.push({ asset, threshold });
+			previous = threshold;
 		}
 
-		lods.set(base, levels);
+		lods.set(base, { projected, levels });
 	}
 
 	return lods;

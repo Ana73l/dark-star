@@ -34,6 +34,8 @@ export interface MeshShader {
 	readonly flipFrontFace: boolean;
 	readonly doubleSided: boolean;
 	readonly alpha: AlphaMode;
+	readonly identityNode: boolean;
+	readonly translationOnly?: boolean;
 }
 
 /** The key captures pipeline state and shader code, leaving material values in uniforms. */
@@ -70,7 +72,8 @@ export const meshShader = (
 		(Number(varyingWinding) << 13) |
 		(Number(flipFrontFace) << 14) |
 		(Number(doubleSided) << 15) |
-		(alpha << 16);
+		(alpha << 16) |
+		(Number(primitive.identityNode) << 20);
 
 	return {
 		key,
@@ -82,6 +85,7 @@ export const meshShader = (
 		varyingWinding,
 		flipFrontFace,
 		doubleSided,
+		identityNode: primitive.identityNode,
 		alpha
 	};
 };
@@ -154,7 +158,8 @@ export const meshPreparation = (primitive: PreparedPrimitive) => {
 		meshShader(primitive, false, InstanceWinding.Mixed),
 		meshShader(primitive, true, InstanceWinding.Mixed),
 		meshShader(primitive, false, InstanceWinding.Mirrored),
-		meshShader(primitive, true, InstanceWinding.Mirrored)
+		meshShader(primitive, true, InstanceWinding.Mirrored),
+		{ ...base, key: base.key | (1 << 18), translationOnly: true }
 	];
 	const vertices = vertexLayout(base.attributes);
 	const { geometry } = primitive;

@@ -20,8 +20,8 @@ import {
 	type TransparentDraw
 } from './graphics/frame';
 import { ModelUploads } from './graphics/model-uploads';
-import { createWebGl2 } from './graphics/webgl2';
-import { createWebGpu } from './graphics/webgpu';
+import { createWebGl2 } from './graphics/webgl2/backend';
+import { createWebGpu } from './graphics/webgpu/backend';
 import { GltfLoader } from './loaders/gltf/gltf-loader';
 import {
 	cameraView,
@@ -36,7 +36,8 @@ import {
 import type { ModelAsset } from './model';
 import { registerModelLods } from './model-lods';
 import { RenderBackend, type RenderOptions } from './render-options';
-import { SceneBatches } from './scene-batches';
+import { OpaqueDepthOrder } from './scene/opaque-depth-order';
+import { SceneBatches, type LodProjection } from './scene/scene-batches';
 
 /** @internal */
 export const cameras = query()
@@ -82,6 +83,9 @@ export class Renderer implements Disposable {
 	readonly #scene: SceneBatches;
 	readonly #canvas: HTMLCanvasElement | undefined;
 	readonly #backendChoice: RenderBackend;
+	readonly #webglMultiDraw: boolean;
+	readonly #webgpuOcclusion: boolean;
+	readonly #opaqueOrder?: OpaqueDepthOrder;
 
 	readonly #transparent: TransparentDraw[] = [];
 	#drawPool: TransparentDraw[] = [];
@@ -95,6 +99,11 @@ export class Renderer implements Disposable {
 	readonly #camera = identity();
 	readonly #eye = this.#camera.subarray(12, 15);
 	readonly #viewMatrix = identity();
+	readonly #lodProjection: LodProjection = {
+		view: this.#viewMatrix,
+		pixelsPerUnit: 0,
+		perspective: false
+	};
 	readonly #projection = identity();
 	readonly #viewProjection = identity();
 	readonly #planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
@@ -109,6 +118,11 @@ export class Renderer implements Disposable {
 	) {
 		this.#canvas = options.canvas;
 		this.#backendChoice = options.backend ?? RenderBackend.Auto;
+		this.#webglMultiDraw = options.webglMultiDraw ?? false;
+		this.#webgpuOcclusion = options.webgpuOcclusion ?? false;
+		if (options.opaqueDepthOrder) {
+			this.#opaqueOrder = new OpaqueDepthOrder();
+		}
 
 		const gltf = new GltfLoader(
 			(model) => this.#release(model),
@@ -134,7 +148,7 @@ export class Renderer implements Disposable {
 		this.world.revisions.enable();
 
 		if (this.#backendChoice !== RenderBackend.WebGL2) {
-			const backend = await createWebGpu(canvas);
+			const backend = await createWebGpu(canvas, this.#webgpuOcclusion);
 
 			if (backend !== undefined) {
 				this.#uploads = new ModelUploads(backend);
@@ -147,7 +161,7 @@ export class Renderer implements Disposable {
 			);
 		}
 
-		this.#uploads = new ModelUploads(createWebGl2(canvas));
+		this.#uploads = new ModelUploads(createWebGl2(canvas, this.#webglMultiDraw));
 	}
 
 	public draw(
@@ -174,13 +188,17 @@ export class Renderer implements Disposable {
 			this.#viewRevision++;
 		}
 
+		const pixelsPerUnit = this.#projection[5] * canvas.height;
+		const projectionChanged = pixelsPerUnit !== this.#lodProjection.pixelsPerUnit;
+		this.#lodProjection.pixelsPerUnit = pixelsPerUnit;
 		this.#scene.update(
 			meshRows,
 			this.#planes,
 			this.#viewLayers,
-			viewChanged,
+			viewChanged || projectionChanged,
 			this.#eye,
-			uploads.advance()
+			uploads.advance(),
+			this.#lodProjection
 		);
 
 		const transparentRevision = this.#scene.transparentRevision;
@@ -201,6 +219,15 @@ export class Renderer implements Disposable {
 
 		const { backend } = uploads;
 		const batches = this.#scene.active;
+		const opaqueOrder = this.#opaqueOrder;
+		if (
+			opaqueOrder &&
+			(viewChanged ||
+				this.#scene.dirty.length !== 0 ||
+				opaqueOrder.batches.length !== batches.length)
+		) {
+			opaqueOrder.update(batches, view);
+		}
 		const consumed = backend.draw({
 			view: this.#view,
 			viewRevision: this.#viewRevision,
@@ -211,6 +238,7 @@ export class Renderer implements Disposable {
 					? this.#scene.estimateVisibleInstances()
 					: 0,
 			batches,
+			opaqueOrder,
 			transparent: this.#transparent,
 			width: canvas.width,
 			height: canvas.height
@@ -224,6 +252,9 @@ export class Renderer implements Disposable {
 		const uploads = this.#uploads;
 		this.#uploads = undefined;
 		this.#scene.clear();
+		if (this.#opaqueOrder) {
+			this.#opaqueOrder.batches.length = 0;
+		}
 		this.#transparent.length = 0;
 		this.#drawPool.length = 0;
 		uploads?.clear();
@@ -296,6 +327,7 @@ export class Renderer implements Disposable {
 			}
 
 			multiply(this.#viewProjection, this.#projection, this.#viewMatrix);
+			this.#lodProjection.perspective = !!lens;
 			frustumPlanes(this.#planes, this.#viewProjection);
 			this.#view.set(this.#viewProjection);
 			this.#view[ViewUniformOffset.Eye] = x;
@@ -377,18 +409,18 @@ export class Renderer implements Disposable {
 					viewX * positions[position] +
 					viewY * positions[position + 1] +
 					viewZ * positions[position + 2];
-				const qx = attributes[attribute];
-				const qy = attributes[attribute + 1];
-				const qz = attributes[attribute + 2];
-				const qw = attributes[attribute + 3];
+				const qx = attributes[attribute] ?? 0;
+				const qy = attributes[attribute + 1] ?? 0;
+				const qz = attributes[attribute + 2] ?? 0;
+				const qw = attributes[attribute + 3] ?? 1;
 
 				// Rotate the depth axis by the conjugate, then scale it in model space.
 				const tx = 2 * (qz * viewY - qy * viewZ);
 				const ty = 2 * (qx * viewZ - qz * viewX);
 				const tz = 2 * (qy * viewX - qx * viewY);
-				const depthX = (viewX + qw * tx + qz * ty - qy * tz) * attributes[scale];
-				const depthY = (viewY + qw * ty + qx * tz - qz * tx) * attributes[scale + 1];
-				const depthZ = (viewZ + qw * tz + qy * tx - qx * ty) * attributes[scale + 2];
+				const depthX = (viewX + qw * tx + qz * ty - qy * tz) * (attributes[scale] ?? 1);
+				const depthY = (viewY + qw * ty + qx * tz - qz * tx) * (attributes[scale + 1] ?? 1);
+				const depthZ = (viewZ + qw * tz + qy * tx - qx * ty) * (attributes[scale + 2] ?? 1);
 
 				for (const { primitive, x, y, z } of primitives) {
 					const distance = originDepth + depthX * x + depthY * y + depthZ * z;

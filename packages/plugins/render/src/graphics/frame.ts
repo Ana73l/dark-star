@@ -47,6 +47,7 @@ const DrawUniformOffset = {
 /** @internal Root position is streamed independently of rotation, scale, and tint. */
 export const INSTANCE_POSITION_FLOATS = 3;
 export const INSTANCE_ATTRIBUTE_FLOATS = 11;
+export const TRANSLATION_VARIANT = 6;
 
 /** Winding of the visible instance transforms, independent of the model node transform. */
 export const InstanceWinding = { Normal: 0, Mixed: 1, Mirrored: 2 } as const;
@@ -65,6 +66,7 @@ export interface PreparedPrimitive {
 	readonly textureMask: number;
 	readonly secondaryUvMask: number;
 	readonly material: MaterialAsset;
+	readonly identityNode: boolean;
 	readonly winding: number;
 	readonly blend: boolean;
 }
@@ -91,10 +93,16 @@ export interface ModelBatch {
 	tintedCount: number;
 	/** Visible instances whose scale reverses triangle winding. */
 	mirroredCount: number;
+	/** Visible instances with rotation, scale, or tint columns. */
+	attributeCount: number;
 }
 
 /** Selects a precompiled shader for the current batch contents. */
 export const instanceVariant = (batch: ModelBatch): number => {
+	if (batch.attributeCount === 0) {
+		return TRANSLATION_VARIANT;
+	}
+
 	const winding =
 		batch.mirroredCount === 0
 			? InstanceWinding.Normal
@@ -129,9 +137,17 @@ export interface Frame {
 	/** Estimated instance count in the camera's pages, including pending models. */
 	readonly instanceCapacityHint: number;
 	readonly batches: readonly ModelBatch[];
+	/** Optional order for opaque batches. Instance uploads still use activeIndex. */
+	readonly opaqueOrder?: OpaqueOrder;
 	readonly transparent: readonly TransparentDraw[];
 	readonly width: number;
 	readonly height: number;
+}
+
+export interface OpaqueOrder {
+	readonly batches: readonly ModelBatch[];
+	readonly buckets: Uint8Array;
+	readonly revision: number;
 }
 
 export interface GraphicsBackend extends Disposable {
@@ -207,7 +223,8 @@ const preparePrimitive = (
 
 	const uniforms = new Float32Array(DRAW_FLOATS);
 	const normals = identity();
-	const winding = normalTransform(normals, transform);
+	const identityNode = normals.every((value, index) => transform[index] === value);
+	const winding = identityNode ? 1 : normalTransform(normals, transform);
 	uniforms.set(transform, DrawUniformOffset.Node);
 	uniforms.set(normals, DrawUniformOffset.NodeNormal);
 	uniforms.set(material.baseColor, DrawUniformOffset.BaseColor);
@@ -252,6 +269,7 @@ const preparePrimitive = (
 		textureMask: uniforms[DrawUniformOffset.TextureMask],
 		secondaryUvMask,
 		material,
+		identityNode,
 		winding,
 		blend: material.alphaMode === AlphaMode.Blend
 	};
@@ -307,11 +325,12 @@ export const createBatch = (model: ModelAsset): ModelBatch => {
 		model,
 		...prepareModel(model),
 		positions: { data: new Float32Array(INSTANCE_POSITION_FLOATS), start: Infinity, end: 0 },
-		attributes: { data: new Float32Array(INSTANCE_ATTRIBUTE_FLOATS), start: Infinity, end: 0 },
+		attributes: { data: new Float32Array(0), start: Infinity, end: 0 },
 		activeIndex: -1,
 		count: 0,
 		tintedCount: 0,
-		mirroredCount: 0
+		mirroredCount: 0,
+		attributeCount: 0
 	};
 };
 

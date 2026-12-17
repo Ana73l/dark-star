@@ -56,6 +56,7 @@ describe('shared instance buffers', () => {
 		arena.reserve([first, second], 4096);
 		const a = arena.stage(first);
 		const b = arena.stage(second);
+		expect(first.positions.data.buffer).toBe(second.positions.data.buffer);
 		arena.flush();
 		expect(a.slab).toBe(b.slab);
 		expect(writes.map(({ count }) => count)).toEqual([24, 88]);
@@ -72,6 +73,7 @@ describe('shared instance buffers', () => {
 		expect(a.slab.positions.buffer.values[15]).toBe(9);
 
 		arena.release(a);
+		expect(first.positions.data.buffer).not.toBe(second.positions.data.buffer);
 		const reused = arena.stage(batch(7));
 		expect(reused.start).toBe(a.start);
 		expect(reused.slab).toBe(b.slab);

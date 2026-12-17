@@ -8,11 +8,11 @@ import {
 	instanceVariant,
 	markInstanceRange,
 	type ModelBatch
-} from './graphics/frame';
-import { classifyBounds, OUTSIDE_FRUSTUM, sphereVisible } from './matrix';
-import type { ModelAsset } from './model';
-import type { ModelLods } from './model-lods';
-import type { MeshRows } from './renderer.resource';
+} from '../graphics/frame';
+import { classifyBounds, OUTSIDE_FRUSTUM, sphereVisible } from '../matrix';
+import type { ModelAsset } from '../model';
+import type { ModelLods } from '../model-lods';
+import type { MeshRows } from '../renderer.resource';
 import { MIN_GROUPED_ROWS, SpatialGroups } from './spatial-groups';
 
 type Table = MeshRows['query']['tables'][number];
@@ -57,14 +57,22 @@ interface SceneBatch extends ModelBatch {
 
 interface ReadyLod {
 	readonly base: SceneBatch;
-	readonly alternatives: readonly { batch: SceneBatch; distanceSquared: number }[];
+	readonly alternatives: readonly { batch: SceneBatch; threshold: number }[];
+	readonly projected: boolean;
 	readonly radius: number;
+}
+
+export interface LodProjection {
+	readonly view: Float32Array;
+	pixelsPerUnit: number;
+	perspective: boolean;
 }
 
 interface SceneView {
 	readonly planes: Float32Array;
 	readonly layers: number;
 	readonly eye?: Float32Array;
+	readonly projection?: LodProjection;
 	readonly changed: boolean;
 	readonly layersChanged: boolean;
 }
@@ -75,6 +83,7 @@ interface ScenePage {
 	readonly rotation?: VectorColumns & { w: Column };
 	readonly scale?: VectorColumns;
 	readonly tint?: { r: Column; g: Column; b: Column; a: Column };
+	readonly hasAttributes: boolean;
 	readonly layers?: Column;
 	readonly slots: Int32Array;
 	readonly batches: (SceneBatch | undefined)[];
@@ -138,6 +147,10 @@ export class SceneBatches {
 	/** Keeps pending changes until the active backend has accepted their uploads. */
 	public finishUploads(): void {
 		if (this.dirty.length !== 0) {
+			for (const { positions, attributes } of this.dirty) {
+				positions.start = attributes.start = Infinity;
+				positions.end = attributes.end = 0;
+			}
 			this.dirty.length = 0;
 			this.#uploadRevision++;
 		}
@@ -163,12 +176,20 @@ export class SceneBatches {
 		layers: number,
 		viewChanged: boolean,
 		eye?: Float32Array,
-		modelsReady = false
+		modelsReady = false,
+		projection?: LodProjection
 	): boolean {
 		const revision = this.assets.revision;
 		const assetsChanged = revision !== this.#assetRevision || modelsReady;
 		const layersChanged = layers !== this.#viewLayers;
-		const view: SceneView = { planes, layers, eye, changed: viewChanged, layersChanged };
+		const view: SceneView = {
+			planes,
+			layers,
+			eye,
+			projection,
+			changed: viewChanged,
+			layersChanged
+		};
 		const scan = ++this.#scan;
 		let seenPages = 0;
 		let changed = viewChanged || layersChanged;
@@ -286,6 +307,10 @@ export class SceneBatches {
 			rotation: readPageColumn<ScenePage['rotation']>(page, columns[MeshColumn.Rotation]),
 			scale: readPageColumn<VectorColumns>(page, columns[MeshColumn.Scale]),
 			tint: readPageColumn<ScenePage['tint']>(page, columns[MeshColumn.Tint]),
+			hasAttributes:
+				columns[MeshColumn.Rotation] >= 0 ||
+				columns[MeshColumn.Scale] >= 0 ||
+				columns[MeshColumn.Tint] >= 0,
 			layers: readPageColumn<{ mask: Column }>(page, columns[MeshColumn.Layers])?.mask,
 			slots: new Int32Array(capacity).fill(NO_SLOT),
 			batches: [],
@@ -310,7 +335,7 @@ export class SceneBatches {
 		// A page also depends on the availability of its configured LOD alternatives.
 		if (this.lods?.size) {
 			for (const id of [...ids]) {
-				for (const level of this.lods.get(id) ?? []) {
+				for (const level of this.lods.get(id)?.levels ?? []) {
 					ids.add(level.asset);
 				}
 			}
@@ -462,7 +487,7 @@ export class SceneBatches {
 
 		const lodChanged =
 			entry.lods !== undefined &&
-			(view.changed || !!(dirty & (Change.Asset | Change.Position)));
+			(view.changed || !!(dirty & (Change.Asset | Change.Position | Change.Scale)));
 		const cullingChanged = view.changed || !!(dirty & (Change.Position | Change.Scale));
 		const visibilityStable = !view.layersChanged && !(dirty & (Change.Asset | Change.Layers));
 
@@ -582,18 +607,39 @@ export class SceneBatches {
 			}
 
 			if (lod && (lodChanged || slot === NO_SLOT)) {
-				const dx = x[row] - (eye?.[0] ?? 0);
-				const dy = y[row] - (eye?.[1] ?? 0);
-				const dz = z[row] - (eye?.[2] ?? 0);
-				const distance = dx * dx + dy * dy + dz * dz;
 				let next = lod.base;
-
-				for (const level of lod.alternatives) {
-					if (distance < level.distanceSquared) {
-						break;
+				if (lod.projected && view.projection) {
+					const { pixelsPerUnit, perspective, view: camera } = view.projection;
+					const radius = lod.base.radius * this.#scaleRadius(entry.scale, row);
+					const depth = -(
+						camera[2] * x[row] +
+						camera[6] * y[row] +
+						camera[10] * z[row] +
+						camera[14]
+					);
+					const diameter = perspective
+						? (radius * pixelsPerUnit) / Math.max(1e-6, depth - radius)
+						: radius * pixelsPerUnit;
+					let coarsening = next === batch;
+					for (const level of lod.alternatives) {
+						const margin = slot === NO_SLOT ? 1 : coarsening ? 0.9 : 1.1;
+						if (diameter > level.threshold * margin) {
+							break;
+						}
+						next = level.batch;
+						coarsening ||= next === batch;
 					}
-
-					next = level.batch;
+				} else if (!lod.projected) {
+					const dx = x[row] - (eye?.[0] ?? 0);
+					const dy = y[row] - (eye?.[1] ?? 0);
+					const dz = z[row] - (eye?.[2] ?? 0);
+					const distance = dx * dx + dy * dy + dz * dz;
+					for (const level of lod.alternatives) {
+						if (distance < level.threshold) {
+							break;
+						}
+						next = level.batch;
+					}
 				}
 
 				if (next !== batch) {
@@ -643,6 +689,7 @@ export class SceneBatches {
 		let maxX = -Infinity;
 		let maxY = -Infinity;
 		let maxZ = -Infinity;
+		let transparentChanged = false;
 
 		for (let row = 0; row < entry.count; row++) {
 			const px = x[row];
@@ -659,11 +706,11 @@ export class SceneBatches {
 				const batch = batches[row]!;
 				this.#writePosition(batch, slots[row], px, py, pz);
 
-				if (batch.transparentPrimitives) {
-					this.#transparentRevision++;
-				}
+				transparentChanged ||= batch.transparentPrimitives !== undefined;
 			}
 		}
+
+		this.#transparentRevision += Number(transparentChanged);
 
 		const bounds = entry.bounds;
 		bounds[0] = minX - radius;
@@ -677,6 +724,7 @@ export class SceneBatches {
 	#updatePositions(entry: ScenePage): void {
 		const { x, y, z } = entry.position;
 		const { slots, batches, count } = entry;
+		let transparentChanged = false;
 
 		for (let row = 0; row < count; row++) {
 			const slot = slots[row];
@@ -685,11 +733,11 @@ export class SceneBatches {
 				const batch = batches[row]!;
 				this.#writePosition(batch, slot, x[row], y[row], z[row]);
 
-				if (batch.transparentPrimitives) {
-					this.#transparentRevision++;
-				}
+				transparentChanged ||= batch.transparentPrimitives !== undefined;
 			}
 		}
+
+		this.#transparentRevision += Number(transparentChanged);
 	}
 
 	#writePosition(batch: SceneBatch, slot: number, x: number, y: number, z: number): void {
@@ -699,8 +747,18 @@ export class SceneBatches {
 		data[offset] = x;
 		data[offset + 1] = y;
 		data[offset + 2] = z;
-		markInstanceRange(stream, offset, offset + INSTANCE_POSITION_FLOATS);
-		this.#markDirty(batch);
+		if (offset < stream.start) {
+			if (stream.start === Infinity) {
+				this.#markDirty(batch);
+			}
+
+			stream.start = offset;
+		}
+
+		const end = offset + INSTANCE_POSITION_FLOATS;
+		if (end > stream.end) {
+			stream.end = end;
+		}
 	}
 
 	#writeAttributes(
@@ -714,6 +772,10 @@ export class SceneBatches {
 		const offset = slot * INSTANCE_ATTRIBUTE_FLOATS;
 		const stream = batch.attributes;
 		const data = stream.data;
+
+		if (data.length === 0) {
+			return;
+		}
 
 		if (dirty & Change.Rotation) {
 			const rotation = entry.rotation;
@@ -763,9 +825,9 @@ export class SceneBatches {
 	}
 
 	#resolveLod(id: number): ReadyLod | undefined {
-		const levels = this.lods?.get(id);
+		const config = this.lods?.get(id);
 
-		if (levels === undefined) {
+		if (config === undefined) {
 			return undefined;
 		}
 
@@ -777,9 +839,9 @@ export class SceneBatches {
 
 		let base = this.#byAssetId.get(id)?.batch;
 		let radius = base?.radius ?? 0;
-		const alternatives: { batch: SceneBatch; distanceSquared: number }[] = [];
+		const alternatives: { batch: SceneBatch; threshold: number }[] = [];
 
-		for (const level of levels) {
+		for (const level of config.levels) {
 			const batch = this.#byAssetId.get(level.asset)?.batch;
 
 			if (!batch) {
@@ -787,7 +849,7 @@ export class SceneBatches {
 			}
 
 			if (base) {
-				alternatives.push({ batch, distanceSquared: level.distanceSquared });
+				alternatives.push({ batch, threshold: level.threshold });
 			} else {
 				base = batch;
 			}
@@ -795,7 +857,7 @@ export class SceneBatches {
 			radius = Math.max(radius, batch.radius);
 		}
 
-		const lod = base && { base, alternatives, radius };
+		const lod = base && { base, alternatives, radius, projected: config.projected };
 		this.#readyLods.set(id, lod ?? null);
 
 		return lod;
@@ -829,6 +891,7 @@ export class SceneBatches {
 		this.#batchesChanged = true;
 		const slot = batch.count++;
 		batch.tintedCount += Number(page.tint !== undefined);
+		batch.attributeCount += Number(page.hasAttributes);
 
 		if (slot === 0) {
 			batch.activeIndex = this.active.length;
@@ -843,12 +906,33 @@ export class SceneBatches {
 			const capacity = slot * 2;
 			const rows = new Uint32Array(capacity);
 			const positions = new Float32Array(capacity * INSTANCE_POSITION_FLOATS);
-			const attributes = new Float32Array(capacity * INSTANCE_ATTRIBUTE_FLOATS);
 			rows.set(batch.rows);
 			positions.set(batch.positions.data);
-			attributes.set(batch.attributes.data);
 			batch.rows = rows;
 			batch.positions.data = positions;
+		}
+
+		const previousAttributes = batch.attributes.data;
+		if (
+			(page.hasAttributes || previousAttributes.length !== 0) &&
+			slot * INSTANCE_ATTRIBUTE_FLOATS >= previousAttributes.length
+		) {
+			const attributes = new Float32Array(batch.rows.length * INSTANCE_ATTRIBUTE_FLOATS);
+			attributes.set(previousAttributes);
+
+			if (previousAttributes.length === 0 && slot !== 0) {
+				// Earlier rows used the translation-only format. Fill their identity transforms.
+				for (
+					let offset = 0;
+					offset < slot * INSTANCE_ATTRIBUTE_FLOATS;
+					offset += INSTANCE_ATTRIBUTE_FLOATS
+				) {
+					attributes.fill(1, offset + 3, offset + INSTANCE_ATTRIBUTE_FLOATS);
+				}
+
+				markInstanceRange(batch.attributes, 0, slot * INSTANCE_ATTRIBUTE_FLOATS);
+			}
+
 			batch.attributes.data = attributes;
 		}
 
@@ -864,11 +948,14 @@ export class SceneBatches {
 		const slot = page.slots[row];
 		const last = --batch.count;
 		batch.tintedCount -= Number(page.tint !== undefined);
-		const offset = slot * INSTANCE_ATTRIBUTE_FLOATS;
+		batch.attributeCount -= Number(page.hasAttributes);
 		const data = batch.attributes.data;
-		batch.mirroredCount -= Number(
-			mirrored(data[offset + 4], data[offset + 5], data[offset + 6])
-		);
+		if (page.scale) {
+			const offset = slot * INSTANCE_ATTRIBUTE_FLOATS;
+			batch.mirroredCount -= Number(
+				mirrored(data[offset + 4], data[offset + 5], data[offset + 6])
+			);
+		}
 
 		if (batch.transparentPrimitives) {
 			this.#transparentRevision++;
@@ -891,13 +978,19 @@ export class SceneBatches {
 				lastPosition,
 				lastPosition + INSTANCE_POSITION_FLOATS
 			);
-			batch.attributes.data.copyWithin(
-				attribute,
-				lastAttribute,
-				lastAttribute + INSTANCE_ATTRIBUTE_FLOATS
-			);
 			markInstanceRange(batch.positions, position, position + INSTANCE_POSITION_FLOATS);
-			markInstanceRange(batch.attributes, attribute, attribute + INSTANCE_ATTRIBUTE_FLOATS);
+			if (data.length !== 0) {
+				data.copyWithin(
+					attribute,
+					lastAttribute,
+					lastAttribute + INSTANCE_ATTRIBUTE_FLOATS
+				);
+				markInstanceRange(
+					batch.attributes,
+					attribute,
+					attribute + INSTANCE_ATTRIBUTE_FLOATS
+				);
+			}
 			this.#markDirty(batch);
 		}
 

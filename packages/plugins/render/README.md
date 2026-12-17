@@ -83,6 +83,12 @@ In a multithreaded world, use the same bootstrap on every thread. Pass the canva
 
 `Render` tries WebGPU and falls back to WebGL2 if it cannot acquire a WebGPU device or context. Pass `backend: RenderBackend.WebGL2` or `backend: RenderBackend.WebGPU` to select explicitly.
 
+WebGL2 draws directly to the canvas when the scene can use an opaque pass. It uses a linear-color framebuffer when visible primitives need alpha blending. The optional `webglMultiDraw: true` setting groups compatible opaque draws on browsers that expose instanced multi-draw with base offsets. Its performance depends on the graphics driver, so measure it on the target device before enabling it.
+
+Set `opaqueDepthOrder: true` to group opaque batches roughly front to back. This can reduce fragment work in scenes with overlapping opaque geometry. Each batch uses representative instance positions, so depth ordering retains instanced draws for models spread across the scene.
+
+Set `webgpuOcclusion: true` to let WebGPU test opaque batches against a large opaque mesh drawn earlier in the same frame. The renderer skips a batch only when its full projected bounds are behind the recorded depth. This works best when many instances share spatially coherent batches behind a large occluder. WebGL2 uses the existing CPU visibility tests.
+
 WebGPU uses the maximum 2D texture dimensions reported by the selected adapter. A model whose texture exceeds the active device's limit stays hidden and the renderer reports the upload error. Other models continue to draw.
 
 The renderer loads glTF 2.0 and GLB triangle models, resolves their selected scene's node hierarchy, and batches entities that share a model. The drawing path supports perspective and orthographic cameras, instance transforms and tint, textured metallic-roughness and unlit materials, alpha masks and blending, and a directional light. Tint alpha participates in alpha masking and blending according to the material's alpha mode.
@@ -106,6 +112,8 @@ The importer retains skins, morph targets, and animation clips. This version dra
 ## Model LODs
 
 Supply simpler models to draw beyond distances measured from the active camera to each entity's position. Keep the base model ID in `Mesh.asset` and load the alternatives through `Assets` as you would any other model. The renderer selects the most distant eligible ready level and falls back to another ready model while assets are loading.
+
+To select levels by screen size, replace each `distance` with `maxProjectedDiameter` in descending order. These thresholds use framebuffer pixels, so camera zoom, entity scale, and viewport resolution affect which model is drawn. The renderer keeps the current level near each threshold to avoid visibly switching back and forth. Each base model uses one threshold type.
 
 ```js
 const render = Render({

@@ -7,18 +7,27 @@ export const RenderBackend = {
 export type RenderBackend = (typeof RenderBackend)[keyof typeof RenderBackend];
 
 /** An alternate model selected at a distance from the active camera. */
-export interface ModelLodLevel {
+export type ModelLodLevel = {
 	/** Model asset URL resolved by the world's asset manager. */
 	readonly model: string;
-	/** Minimum camera distance in world units at which this level is preferred. */
-	readonly distance: number;
-}
+} & (
+	| {
+			/** Minimum camera distance in world units at which this level is preferred. */
+			readonly distance: number;
+			readonly maxProjectedDiameter?: never;
+	  }
+	| {
+			/** Maximum estimated diameter of the base model in framebuffer pixels. */
+			readonly maxProjectedDiameter: number;
+			readonly distance?: never;
+	  }
+);
 
 /** Associates a base model with progressively cheaper models for distant instances. */
 export interface ModelLod {
 	/** Base model URL. Entities keep the ID of this model in `Mesh.asset`. */
 	readonly model: string;
-	/** Alternate models ordered by strictly increasing distance. */
+	/** Alternate models ordered by increasing distance or decreasing projected diameter. */
 	readonly levels: readonly ModelLodLevel[];
 }
 
@@ -28,6 +37,12 @@ export interface RenderOptions {
 	readonly canvas?: HTMLCanvasElement;
 	/** Defaults to WebGPU with a WebGL2 fallback. */
 	readonly backend?: RenderBackend;
-	/** Optional distance-based alternatives for registered models. */
+	/** Opts into WebGL2 multi-draw when the browser exposes instanced base offsets. */
+	readonly webglMultiDraw?: boolean;
+	/** Groups opaque batches into coarse front-to-back depth ranges. */
+	readonly opaqueDepthOrder?: boolean;
+	/** Tests opaque batches against depth from a large occluder on WebGPU. */
+	readonly webgpuOcclusion?: boolean;
+	/** Optional distance- or projected-size-based alternatives for registered models. */
 	readonly lods?: readonly ModelLod[];
 }

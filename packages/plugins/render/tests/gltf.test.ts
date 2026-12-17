@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createBatch, InstanceWinding } from '../src/graphics/frame';
+import { createBatch, InstanceWinding, TRANSLATION_VARIANT } from '../src/graphics/frame';
 import { meshPreparation, meshShader, vertexLayout } from '../src/graphics/mesh-layout';
 import { GltfLoader } from '../src/loaders/gltf/gltf-loader';
 import { IndexFormat, modelBytes, VERTEX_FLOATS } from '../src/model';
@@ -89,8 +89,9 @@ describe('native model loading', () => {
 			expect(preparation.vertices.buffer.arrayStride).toBe(24);
 			expect(preparation.bytes).toBe(72);
 			expect(preparation.shaders.map(({ attributes }) => attributes)).toEqual(
-				Array(6).fill(lit.attributes)
+				Array(TRANSLATION_VARIANT + 1).fill(lit.attributes)
 			);
+			expect(preparation.shaders[TRANSLATION_VARIANT].translationOnly).toBe(true);
 			expect(meshShader(batch.primitives[0], true, InstanceWinding.Normal).key).not.toBe(
 				lit.key
 			);
