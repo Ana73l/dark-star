@@ -6,6 +6,7 @@
 export { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
 export {
 	ActiveCamera,
+	CameraViewport,
 	DirectionalLight3,
 	Light3,
 	Mesh,

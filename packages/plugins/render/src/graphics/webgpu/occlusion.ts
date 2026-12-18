@@ -2,8 +2,8 @@ import { AlphaMode } from '../../model';
 import {
 	INSTANCE_ATTRIBUTE_FLOATS,
 	INSTANCE_POSITION_FLOATS,
-	type Frame,
-	type ModelBatch
+	type ModelBatch,
+	type ViewFrame
 } from '../frame';
 import {
 	BufferUsage,
@@ -44,10 +44,7 @@ export class Occlusion {
 	#cull?: GpuPipeline;
 	#disposed = false;
 
-	public constructor(
-		readonly device: GpuDevice,
-		readonly viewBuffer: GpuBuffer
-	) {
+	public constructor(readonly device: GpuDevice) {
 		this.#viewport = device.createBuffer({
 			size: 16,
 			usage: BufferUsage.Uniform | BufferUsage.CopyDestination
@@ -74,7 +71,7 @@ export class Occlusion {
 		);
 	}
 
-	public select(frame: Frame): ModelBatch | undefined {
+	public select(frame: ViewFrame): ModelBatch | undefined {
 		if (!this.#cull || !this.#reduce || frame.batches.length < MIN_BATCHES) {
 			return undefined;
 		}
@@ -192,7 +189,8 @@ export class Occlusion {
 
 	public cull(
 		commands: GpuCommandEncoder,
-		packets: readonly { packet: OcclusionPacket; indirect: GpuBuffer }[]
+		packets: readonly { packet: OcclusionPacket; indirect: GpuBuffer }[],
+		view: GpuBuffer
 	): void {
 		const pipeline = this.#cull!;
 		const pass = commands.beginComputePass();
@@ -202,7 +200,7 @@ export class Occlusion {
 				packet.bindings = this.device.createBindGroup({
 					layout: pipeline.getBindGroupLayout(0),
 					entries: [
-						{ binding: 0, resource: { buffer: this.viewBuffer } },
+						{ binding: 0, resource: { buffer: view } },
 						{ binding: 1, resource: { buffer: this.#viewport } },
 						{ binding: 2, resource: { buffer: this.#tiles! } },
 						{ binding: 3, resource: { buffer: packet.buffer } },

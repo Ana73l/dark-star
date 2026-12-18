@@ -25,6 +25,15 @@ export type GpuDrawEncoder = {
 };
 
 export type GpuPass = GpuDrawEncoder & {
+	setViewport(
+		x: number,
+		y: number,
+		width: number,
+		height: number,
+		minDepth: number,
+		maxDepth: number
+	): void;
+	setScissorRect(x: number, y: number, width: number, height: number): void;
 	executeBundles(bundles: readonly object[]): void;
 	end(): void;
 };
@@ -57,6 +66,7 @@ export type GpuDevice = {
 	createShaderModule(descriptor: object): object;
 	createBindGroupLayout(descriptor: object): object;
 	createPipelineLayout(descriptor: object): object;
+	createRenderPipeline(descriptor: object): GpuPipeline;
 	createRenderPipelineAsync(descriptor: object): Promise<GpuPipeline>;
 	createBindGroup(descriptor: object): object;
 	createRenderBundleEncoder(descriptor: object): GpuBundleEncoder;

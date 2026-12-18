@@ -65,6 +65,16 @@ const model = (reversed) => ({
 	scene: 0
 });
 
+const darkModel = () => {
+	const scene = model(false);
+	scene.materials[0] = {
+		...blended([0.0018, 0.0018, 0.0018, 1]),
+		alphaMode: 'OPAQUE'
+	};
+	scene.scenes[0].nodes = [0];
+	return scene;
+};
+
 const textureModel = (compressed) => {
 	const scene = model(false);
 	const uv = new Float32Array([0, 0, 64, 0, 64, 64, 0, 64]);
@@ -131,12 +141,15 @@ const Ids = resource([Assets], (assets) => assets.register({
 	farFirst: '/far-first.gltf',
 	compressed: '/compressed.gltf',
 	bitmap: '/bitmap.gltf',
-	bitmapVariant: '/bitmap-variant.gltf'
+	bitmapVariant: '/bitmap-variant.gltf',
+	dark: '/dark.gltf'
 }));
 const meshes = query().with(Mesh).select(write(Mesh));
 const transforms = query().with(Mesh, Rotation3, Scale3).select(write(Rotation3), write(Scale3));
+const positionedMeshes = query().with(Mesh, Position3).select(write(Mesh), write(Position3));
 let draws = 0;
 let instances = 0;
+let screenDraws = 0;
 let mipmaps = 0;
 let compressedUploads = 0;
 let bitmaps = 0;
@@ -198,6 +211,11 @@ if (backend === 'WebGPU') {
 		return createSampler.call(this, descriptor);
 	};
 } else {
+	const drawArrays = WebGL2RenderingContext.prototype.drawArrays;
+	WebGL2RenderingContext.prototype.drawArrays = function (...args) {
+		screenDraws++;
+		return drawArrays.apply(this, args);
+	};
 	const createSampler = WebGL2RenderingContext.prototype.createSampler;
 	WebGL2RenderingContext.prototype.createSampler = function () {
 		materialSamplers++;
@@ -333,6 +351,23 @@ try {
 		await world.execute([write(Assets), read(Ids)], (assets, ids) => assets.load(ids.bitmapVariant));
 		return drawTextures(1);
 	};
+	window.renderDark = async (blended) => {
+		await world.execute([read(Ids), positionedMeshes], (ids, rows) => {
+			let row = 0;
+			rows.each((mesh, position) => {
+				const dark = row++ === 0;
+				mesh.asset = dark ? ids.dark : ids.nearFirst;
+				position.x = dark ? 0 : blended ? 1.25 : 3;
+			});
+		});
+		for (let frame = 0; frame < 60; frame++) {
+			await new Promise(requestAnimationFrame);
+			draws = screenDraws = 0;
+			await world.tick();
+			if (draws === (blended ? 3 : 1) && screenDraws === Number(blended)) return;
+		}
+		throw new Error('Expected the WebGL2 ' + (blended ? 'blend' : 'direct') + ' pass');
+	};
 	window.disposeWorld = () => world.dispose();
 } catch (error) {
 	window.startupError = String(error.stack ?? error);
@@ -376,6 +411,8 @@ try {
 					bitmapRequests++;
 				}
 				await route.fulfill({ body: pathname === '/blue.png' ? blue : dds });
+			} else if (pathname === '/dark.gltf') {
+				await route.fulfill({ json: darkModel() });
 			} else if (pathname.endsWith('.gltf')) {
 				await route.fulfill({ json: model(pathname === '/far-first.gltf') });
 			} else {
@@ -471,6 +508,20 @@ try {
 		assert.equal(reloaded.bitmaps, 2);
 		assert.equal(reloaded.mipmaps, 1);
 		assert.equal(bitmapRequests, 2);
+
+		if (backend === 'WebGL2') {
+			await page.evaluate(() => window.renderDark(false));
+			const direct = await pixel();
+			await page.evaluate(() => window.renderDark(true));
+			const composited = await pixel();
+			assert.ok(direct[0] >= 5, 'Expected visible shadow detail');
+			for (let channel = 0; channel < 3; channel++) {
+				assert.ok(
+					Math.abs(composited[channel] - direct[channel]) <= 1,
+					`WebGL2 changes opaque color between passes: ${direct} -> ${composited}`
+				);
+			}
+		}
 
 		await page.evaluate(() => window.disposeWorld());
 		await page.close();

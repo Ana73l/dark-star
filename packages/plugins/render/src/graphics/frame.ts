@@ -129,6 +129,13 @@ export interface TransparentDraw {
 }
 
 export interface Frame {
+	readonly width: number;
+	readonly height: number;
+	readonly fullscreen: boolean;
+	readonly views: readonly ViewFrame[];
+}
+
+export interface ViewFrame {
 	readonly view: Float32Array<ArrayBuffer>;
 	readonly viewRevision: number;
 	readonly dirtyBatches: readonly ModelBatch[];
@@ -140,8 +147,13 @@ export interface Frame {
 	/** Optional order for opaque batches. Instance uploads still use activeIndex. */
 	readonly opaqueOrder?: OpaqueOrder;
 	readonly transparent: readonly TransparentDraw[];
+	/** Viewport bounds in framebuffer pixels, measured from the top left. */
+	readonly x: number;
+	readonly y: number;
 	readonly width: number;
 	readonly height: number;
+	/** Clears the viewport before drawing when it overlaps an earlier view. */
+	readonly clearRegion: boolean;
 }
 
 export interface OpaqueOrder {
@@ -162,6 +174,7 @@ export interface GraphicsBackend extends Disposable {
 	publishUpload?(model: ModelAsset): void;
 	/** Returns whether the backend consumed the frame's instance uploads. */
 	draw(frame: Frame): boolean;
+	releaseView(view: ViewFrame): void;
 	release(model: ModelAsset): void;
 }
 

@@ -1,4 +1,4 @@
-import { component, f32, tag } from '@dark-star/ecs';
+import { component, f32, i32, tag } from '@dark-star/ecs';
 
 /**
  * Selects a camera entity for presentation.
@@ -9,6 +9,32 @@ export const ActiveCamera = tag().meta({
 	displayName: 'Active Camera',
 	name: '@dark-star/render-components/ActiveCamera',
 	description: 'Marks an entity as a camera selected for presentation.'
+});
+
+/**
+ * Defines a camera's rectangle and draw order on its output surface.
+ *
+ * @remarks
+ * The `x` and `y` fields locate the rectangle's top-left corner as fractions of the
+ * output width and height. The `width` and `height` fields are positive fractions of
+ * those same dimensions. For example, `x = 0.5`, `y = 0`, `width = 0.5`, and `height = 1`
+ * select the right half of the output.
+ *
+ * The `order` field is a signed integer. Cameras with lower values draw first on the
+ * same output, so higher values can appear on top where viewports overlap. The default
+ * viewport for a camera without this component covers the entire output at order `0`.
+ * Pair with {@link ActiveCamera} and the camera's projection and transform.
+ */
+export const CameraViewport = component({
+	x: f32,
+	y: f32,
+	width: f32,
+	height: f32,
+	order: i32
+}).meta({
+	displayName: 'Camera Viewport',
+	name: '@dark-star/render-components/CameraViewport',
+	description: 'Stores a camera viewport in normalized output coordinates and its draw order.'
 });
 
 /**

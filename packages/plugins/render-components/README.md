@@ -54,9 +54,11 @@ This example creates a camera projection. Pair it with a position and rotation t
 | Visibility and color | `RenderLayers`, `Tint` |
 | 2D rendering | `Sprite2`, `DrawOrder2`, `TileMap2`, `Text2` |
 | 3D rendering | `Mesh`, `MaterialOverride3`, `Billboard3`, `TransformParent3` |
-| Cameras | `OrthographicCamera2`, `PerspectiveCamera3`, `OrthographicCamera3` |
+| Cameras | `ActiveCamera`, `CameraViewport`, `OrthographicCamera2`, `PerspectiveCamera3`, `OrthographicCamera3` |
 | Lights and shadows | `Light3`, `DirectionalLight3`, `PointLight3`, `SpotLight3`, `ShadowCaster3`, `LightShadow3` |
 | Animation and particles | `AnimationPlayback`, `SkinPose3`, `MorphWeights3`, `ParticleEmitter` |
+
+`CameraViewport` describes a camera's output rectangle for renderers with viewport support. Its coordinates and dimensions are fractions of the output, measured from the top left. Lower `order` values draw first when cameras share an output.
 
 Asset fields hold numeric handles supplied by the renderer. Set `Mesh.asset` to a single mesh or a multi-part model. The entity supplies the root transform for the asset's mesh nodes. `MaterialOverride3` refers to a material set that replaces selected slots of the asset. Texture references and surface properties such as roughness and shininess live in the materials.
 

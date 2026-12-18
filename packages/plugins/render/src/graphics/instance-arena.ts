@@ -1,5 +1,6 @@
 import { assert } from '@dark-star/ecs';
 
+import type { ModelAsset } from '../model';
 import type { BufferStorage } from './buffer-storage';
 import {
 	FLOAT32_BYTES,
@@ -233,6 +234,56 @@ export interface InstanceAllocation<TBuffer> {
 	readonly start: number;
 	readonly count: number;
 	positions?: InstanceStream;
+}
+
+export interface InstanceDraw<TBuffer, TModel> {
+	readonly model: TModel;
+	allocation?: InstanceAllocation<TBuffer>;
+	variant: number;
+}
+
+/** Keeps one instance allocation and shader variant per model in a camera's draw list. */
+export class InstanceDraws<TBuffer, TModel> {
+	public readonly active: InstanceDraw<TBuffer, TModel>[] = [];
+	readonly #models = new Map<ModelAsset, InstanceDraw<TBuffer, TModel>>();
+
+	public update(batches: readonly ModelBatch[], models: ReadonlyMap<ModelAsset, TModel>): void {
+		this.active.length = batches.length;
+		for (let index = 0; index < batches.length; index++) {
+			const { model } = batches[index];
+			let draw = this.#models.get(model);
+			if (draw === undefined) {
+				draw = { model: models.get(model)!, variant: 0 };
+				this.#models.set(model, draw);
+			}
+			this.active[index] = draw;
+		}
+	}
+
+	public release(model: ModelAsset, arena: InstanceArena<TBuffer>): boolean {
+		const draw = this.#models.get(model);
+		if (draw === undefined) {
+			return false;
+		}
+
+		this.#models.delete(model);
+		if (draw.allocation) {
+			arena.release(draw.allocation);
+		}
+		return true;
+	}
+
+	public clear(arena: InstanceArena<TBuffer>): void {
+		for (const { allocation } of this.#models.values()) {
+			if (allocation) {
+				// The retired view no longer needs a copy of the packed positions.
+				allocation.positions = undefined;
+				arena.release(allocation);
+			}
+		}
+		this.#models.clear();
+		this.active.length = 0;
+	}
 }
 
 /** Shares GPU storage and upload calls between model batches. */

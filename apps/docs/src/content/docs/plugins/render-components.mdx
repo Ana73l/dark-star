@@ -38,7 +38,7 @@ await world.execute([EntityCommands], (commands) => {
 });
 ```
 
-Pair the projection with a position and rotation to place the camera in the world. The renderer binds the camera to a view and owns the output, viewport, visibility mask, and environment settings. It also supplies the numeric handles for assets and runtime state. Install `RenderComponents` in the shared bootstrap when building a multithreaded world. [Multithreading](/dark-star/guides/ecs/threading/)
+Pair the projection with a position and rotation to place the camera in the world. The renderer owns the output and supplies the numeric handles for assets and runtime state. Install `RenderComponents` in the shared bootstrap when building a multithreaded world. [Multithreading](/dark-star/guides/ecs/threading/)
 
 ## Components
 
@@ -77,11 +77,15 @@ Place `Mesh` on a root entity to render an asset's parts together. The asset hol
 
 | Component | Fields | Meaning |
 | --- | --- | --- |
+| `ActiveCamera` | Tag | Selects a camera for presentation. |
+| `CameraViewport` | `x`, `y`, `width`, `height: f32`, `order: i32` | Normalized output rectangle and draw order for cameras sharing an output. |
 | `OrthographicCamera2` | `height: f32` | Visible vertical span in world units for a 2D view. |
 | `PerspectiveCamera3` | `fovY`, `near`, `far: f32` | Vertical field of view in radians and clipping distances in world units. |
 | `OrthographicCamera3` | `height`, `near`, `far: f32` | Visible vertical span and clipping distances in world units. |
 
 Attach the matching transform components to set the camera's position and orientation. The viewport aspect ratio determines the horizontal extent of the projection.
+
+For renderers with viewport support, add `CameraViewport` to the camera entity. Measure `x` and `y` from the top-left corner of the output. For example, `x = 0.5`, `y = 0`, `width = 0.5`, and `height = 1` cover the right half of the output. Lower `order` values draw first. Omit the component for a full-output view at order `0`.
 
 ### Lights and shadows
 

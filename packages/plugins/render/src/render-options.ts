@@ -41,7 +41,7 @@ export interface RenderOptions {
 	readonly webglMultiDraw?: boolean;
 	/** Groups opaque batches into coarse front-to-back depth ranges. */
 	readonly opaqueDepthOrder?: boolean;
-	/** Tests opaque batches against depth from a large occluder on WebGPU. */
+	/** Tests opaque batches against depth from a large occluder in a full-canvas WebGPU view. */
 	readonly webgpuOcclusion?: boolean;
 	/** Optional distance- or projected-size-based alternatives for registered models. */
 	readonly lods?: readonly ModelLod[];

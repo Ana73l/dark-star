@@ -18,11 +18,17 @@ import {
 	type GraphicsBackend,
 	type ModelBatch,
 	type ModelUpload,
-	type PreparedPrimitive
+	type PreparedPrimitive,
+	type ViewFrame
 } from '../frame';
 import { GeometryArena } from '../geometry-arena';
 import { GeometryStorage, type SharedGeometry } from '../geometry-storage';
-import { InstanceArena, type InstanceAllocation } from '../instance-arena';
+import {
+	InstanceArena,
+	InstanceDraws,
+	type InstanceAllocation,
+	type InstanceDraw
+} from '../instance-arena';
 import { meshPreparation, type MeshShader } from '../mesh-layout';
 import { SamplerCache, type SamplerDescription, type SharedSampler } from '../samplers';
 import { GL_TEXTURE_NAMES, glScreenFragment, glScreenVertex, webGlShaders } from './shaders';
@@ -32,7 +38,7 @@ import { DrawCommands, type InstancedMultiDraw } from './multi-draw';
 interface GlGeometry {
 	readonly vao: WebGLVertexArrayObject;
 	readonly storage: SharedGeometry<WebGLBuffer>;
-	allocation?: InstanceAllocation<WebGLBuffer>;
+	positions?: WebGLBuffer;
 	row: number;
 	attributes?: boolean;
 }
@@ -64,19 +70,28 @@ interface GlTexture {
 }
 
 interface GlModel {
-	allocation?: InstanceAllocation<WebGLBuffer>;
-	variant: number;
 	readonly primitives: GlPrimitive[];
 	readonly geometries: Map<ModelPrimitive, GlGeometry>;
 	readonly textures: Map<TextureAsset, (GlTexture | undefined)[]>;
 }
 
+type GlInstanceDraw = InstanceDraw<WebGLBuffer, GlModel>;
+
 interface GlDraw {
 	batch: ModelBatch;
-	model: GlModel;
+	instances: GlInstanceDraw;
 	primitive: GlPrimitive;
 	program: GlProgram;
 	direct?: GlProgram;
+}
+
+class GlView {
+	public readonly draws = new InstanceDraws<WebGLBuffer, GlModel>();
+	public readonly opaque: GlDraw[] = [];
+	public readonly multiBatches = new Map<number, DrawCommands>();
+	public batchRevision = -1;
+	public orderRevision?: number;
+	public directReady = false;
 }
 
 const VIEW_BINDING = 0;
@@ -183,9 +198,7 @@ class WebGlBackend implements GraphicsBackend {
 	readonly #vertices: GeometryArena<WebGLBuffer>;
 	readonly #indices: GeometryArena<WebGLBuffer>;
 	readonly #geometryStorage: GeometryStorage<WebGLBuffer>;
-	readonly #drawModels: GlModel[] = [];
-	readonly #opaque: GlDraw[] = [];
-	readonly #multiBatches = new Map<number, DrawCommands>();
+	readonly #views = new Map<ViewFrame, GlView>();
 	readonly #multiDraw: InstancedMultiDraw | null;
 	readonly #multiVao: WebGLVertexArrayObject | null;
 	readonly #screen: WebGLProgram;
@@ -206,10 +219,8 @@ class WebGlBackend implements GraphicsBackend {
 	#cullBack = false;
 	#disposed = false;
 	#nextMaterial = 0;
-	#batchRevision = -1;
-	#orderRevision?: number;
-	#directReady = false;
 	#canvasPathFailed = false;
+	#boundView?: ViewFrame;
 	#viewRevision = -1;
 	#width = 0;
 	#height = 0;
@@ -290,7 +301,6 @@ class WebGlBackend implements GraphicsBackend {
 
 	public *prepare(asset: ModelAsset): ModelUpload {
 		const model: GlModel = {
-			variant: 0,
 			primitives: [],
 			geometries: new Map(),
 			textures: new Map()
@@ -327,36 +337,26 @@ class WebGlBackend implements GraphicsBackend {
 
 	public draw(frame: Frame): boolean {
 		const gl = this.gl;
-
 		if (gl.isContextLost()) {
 			return false;
 		}
 
-		const batches = frame.batches;
-		const batchesChanged = this.#batchRevision !== frame.batchRevision;
-		const orderChanged = this.#orderRevision !== frame.opaqueOrder?.revision;
-
-		if (batchesChanged) {
-			this.#instances.reserve(batches, frame.instanceCapacityHint);
-		}
-		if (batchesChanged || orderChanged) {
-			this.#collectDraws(batches, frame.opaqueOrder?.buckets);
-			this.#orderRevision = frame.opaqueOrder?.revision;
+		let opaque = true;
+		for (const view of frame.views) {
+			this.#prepareView(view);
+			opaque &&= view.transparent.length === 0;
 		}
 
-		this.#instances.uploadDirty(frame.dirtyBatches, this.#drawModels);
-		if ((batchesChanged || orderChanged) && this.#multiVao) {
-			this.#collectMultiDraws();
+		let direct = opaque && this.#canvasHasDepth;
+		if (direct) {
+			for (const view of frame.views) {
+				direct = this.#prepareDirect(this.#views.get(view)!) && direct;
+			}
 		}
-		this.#batchRevision = frame.batchRevision;
-
-		const direct =
-			frame.transparent.length === 0 && this.#canvasHasDepth && this.#prepareDirect();
 		if (!direct) {
 			this.#resize(frame.width, frame.height);
 		}
 		gl.bindFramebuffer(gl.FRAMEBUFFER, direct ? null : this.#framebuffer);
-		gl.viewport(0, 0, frame.width, frame.height);
 		gl.enable(gl.DEPTH_TEST);
 		gl.depthMask(true);
 		gl.disable(gl.BLEND);
@@ -369,30 +369,78 @@ class WebGlBackend implements GraphicsBackend {
 		);
 		gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-		if (this.#viewRevision !== frame.viewRevision) {
+		if (frame.fullscreen) {
+			gl.viewport(0, 0, frame.width, frame.height);
+			this.#drawView(frame.views[0], direct);
+		} else {
+			gl.enable(gl.SCISSOR_TEST);
+			for (const view of frame.views) {
+				const bottom = frame.height - view.y - view.height;
+				gl.viewport(view.x, bottom, view.width, view.height);
+				gl.scissor(view.x, bottom, view.width, view.height);
+				if (view.clearRegion) {
+					gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+				}
+				this.#drawView(view, direct);
+			}
+			gl.disable(gl.SCISSOR_TEST);
+		}
+		if (!direct) {
+			this.#present(frame);
+		}
+		return true;
+	}
+
+	#prepareView(frame: ViewFrame): void {
+		let view = this.#views.get(frame);
+		if (view === undefined) {
+			view = new GlView();
+			this.#views.set(frame, view);
+		}
+
+		const { batches } = frame;
+		const batchesChanged = view.batchRevision !== frame.batchRevision;
+		const orderChanged = view.orderRevision !== frame.opaqueOrder?.revision;
+		if (batchesChanged) {
+			this.#instances.reserve(batches, frame.instanceCapacityHint);
+			view.draws.update(batches, this.#models);
+		}
+		if (batchesChanged || orderChanged) {
+			this.#collectDraws(view, batches, frame.opaqueOrder?.buckets);
+			view.orderRevision = frame.opaqueOrder?.revision;
+		}
+
+		this.#instances.uploadDirty(frame.dirtyBatches, view.draws.active);
+		if ((batchesChanged || orderChanged) && this.#multiVao) {
+			this.#collectMultiDraws(view);
+		}
+		view.batchRevision = frame.batchRevision;
+	}
+
+	#drawView(frame: ViewFrame, direct: boolean): void {
+		const gl = this.gl;
+		const view = this.#views.get(frame)!;
+		if (this.#boundView !== frame || this.#viewRevision !== frame.viewRevision) {
 			gl.bindBuffer(gl.UNIFORM_BUFFER, this.#view);
 			gl.bufferSubData(gl.UNIFORM_BUFFER, 0, frame.view);
+			this.#boundView = frame;
 			this.#viewRevision = frame.viewRevision;
 		}
 
-		this.#drawOpaque(direct);
+		this.#drawOpaque(view, direct);
 
-		if (direct) {
-			return true;
-		}
-
-		if (frame.transparent.length > 0) {
+		if (frame.transparent.length !== 0) {
 			gl.enable(gl.BLEND);
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 			gl.depthMask(false);
 
 			for (const draw of frame.transparent) {
-				const model = this.#models.get(draw.batch.model)!;
+				const { model, allocation, variant } = view.draws.active[draw.batch.activeIndex];
 				const primitive = model.primitives[draw.primitive];
 				this.#drawPrimitive(
-					model,
+					allocation!,
 					primitive,
-					primitive.programs[model.variant],
+					primitive.programs[variant],
 					draw.row,
 					draw.count
 				);
@@ -401,9 +449,15 @@ class WebGlBackend implements GraphicsBackend {
 			gl.depthMask(true);
 			gl.disable(gl.BLEND);
 		}
+	}
 
+	#present(frame: Frame): void {
+		const gl = this.gl;
 		gl.invalidateFramebuffer(gl.FRAMEBUFFER, this.#depthAttachments);
 		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		if (!frame.fullscreen) {
+			gl.viewport(0, 0, frame.width, frame.height);
+		}
 		gl.bindVertexArray(null);
 		this.#boundVao = undefined;
 		gl.disable(gl.DEPTH_TEST);
@@ -415,7 +469,14 @@ class WebGlBackend implements GraphicsBackend {
 		gl.bindTexture(gl.TEXTURE_2D, this.#color);
 		this.#boundTextures[0] = undefined;
 		gl.drawArrays(gl.TRIANGLES, 0, 3);
-		return true;
+	}
+
+	public releaseView(frame: ViewFrame): void {
+		this.#views.get(frame)?.draws.clear(this.#instances);
+		this.#views.delete(frame);
+		if (this.#boundView === frame) {
+			this.#boundView = undefined;
+		}
 	}
 
 	public release(asset: ModelAsset): void {
@@ -428,9 +489,10 @@ class WebGlBackend implements GraphicsBackend {
 		this.#models.delete(asset);
 		const gl = this.gl;
 
-		if (model.allocation) {
-			this.#instances.release(model.allocation);
-			this.#batchRevision = -1;
+		for (const view of this.#views.values()) {
+			if (view.draws.release(asset, this.#instances)) {
+				view.batchRevision = -1;
+			}
 		}
 
 		for (const primitive of model.primitives) {
@@ -457,6 +519,9 @@ class WebGlBackend implements GraphicsBackend {
 	public [Symbol.dispose](): void {
 		this.#disposed = true;
 
+		for (const frame of this.#views.keys()) {
+			this.releaseView(frame);
+		}
 		for (const asset of this.#models.keys()) {
 			this.release(asset);
 		}
@@ -471,9 +536,6 @@ class WebGlBackend implements GraphicsBackend {
 		}
 
 		this.#programs.clear();
-		this.#opaque.length = 0;
-		this.#multiBatches.clear();
-		this.#drawModels.length = 0;
 		gl.deleteFramebuffer(this.#framebuffer);
 		gl.deleteRenderbuffer(this.#depth);
 		gl.deleteTexture(this.#color);
@@ -482,22 +544,21 @@ class WebGlBackend implements GraphicsBackend {
 		gl.deleteVertexArray(this.#multiVao);
 	}
 
-	#collectDraws(batches: readonly ModelBatch[], depth?: Uint8Array): void {
-		this.#directReady = false;
+	#collectDraws(view: GlView, batches: readonly ModelBatch[], depth?: Uint8Array): void {
+		view.directReady = false;
 		let count = 0;
-		this.#drawModels.length = batches.length;
 
 		for (const [index, batch] of batches.entries()) {
-			const model = this.#models.get(batch.model)!;
-			model.variant = instanceVariant(batch);
-			this.#drawModels[index] = model;
+			const instances = view.draws.active[index];
+			const variant = instanceVariant(batch);
+			instances.variant = variant;
 
-			for (const primitive of model.primitives) {
+			for (const primitive of instances.model.primitives) {
 				if (!primitive.prepared.blend) {
-					const program = primitive.programs[model.variant];
-					const draw = (this.#opaque[count++] ??= { batch, model, primitive, program });
+					const program = primitive.programs[variant];
+					const draw = (view.opaque[count++] ??= { batch, instances, primitive, program });
 					draw.batch = batch;
-					draw.model = model;
+					draw.instances = instances;
 					draw.primitive = primitive;
 					draw.program = program;
 					draw.direct = undefined;
@@ -505,8 +566,8 @@ class WebGlBackend implements GraphicsBackend {
 			}
 		}
 
-		this.#opaque.length = count;
-		this.#opaque.sort(
+		view.opaque.length = count;
+		view.opaque.sort(
 			(a, b) =>
 				(depth ? depth[a.batch.activeIndex] - depth[b.batch.activeIndex] : 0) ||
 				a.program.shader.key - b.program.shader.key ||
@@ -514,24 +575,24 @@ class WebGlBackend implements GraphicsBackend {
 		);
 	}
 
-	#prepareDirect(): boolean {
+	#prepareDirect(view: GlView): boolean {
 		if (this.#canvasPathFailed) {
 			return false;
 		}
-		if (!this.#directReady) {
+		if (!view.directReady) {
 			let ready = true;
-			for (const draw of this.#opaque) {
+			for (const draw of view.opaque) {
 				draw.direct ??= this.#program(draw.program.shader, true);
 				ready &&= draw.direct.pending === undefined;
 			}
-			this.#directReady = ready;
+			view.directReady = ready;
 		}
-		return this.#directReady;
+		return view.directReady;
 	}
 
-	#collectMultiDraws(): void {
-		const draws = this.#opaque;
-		this.#multiBatches.clear();
+	#collectMultiDraws(view: GlView): void {
+		const draws = view.opaque;
+		view.multiBatches.clear();
 
 		for (let start = 0; start < draws.length; ) {
 			const first = draws[start];
@@ -545,7 +606,7 @@ class WebGlBackend implements GraphicsBackend {
 				if (
 					next.program !== first.program ||
 					next.primitive.material !== first.primitive.material ||
-					next.model.allocation!.slab !== first.model.allocation!.slab ||
+					next.instances.allocation!.slab !== first.instances.allocation!.slab ||
 					other.source.layout !== geometry.source.layout ||
 					other.source.indexFormat !== indexFormat ||
 					other.vertex.slab !== geometry.vertex.slab ||
@@ -560,7 +621,7 @@ class WebGlBackend implements GraphicsBackend {
 			if (end - start >= MIN_MULTI_DRAWS && (geometry.index?.offset ?? 0) <= 0x7fff_ffff) {
 				const commands = new DrawCommands(end - start);
 				for (let index = start; index < end; index++) {
-					const { batch, model, primitive } = draws[index];
+					const { batch, instances, primitive } = draws[index];
 					const { vertex, index: indices, source } = primitive.geometry.storage;
 					const row = index - start;
 					commands.counts[row] =
@@ -569,20 +630,19 @@ class WebGlBackend implements GraphicsBackend {
 					commands.indexOffsets[row] = indices?.offset ?? 0;
 					commands.instances[row] = batch.count;
 					commands.baseVertices[row] = vertex.offset / source.layout.buffer.arrayStride;
-					commands.baseInstances[row] = model.allocation!.start;
+					commands.baseInstances[row] = instances.allocation!.start;
 				}
-				this.#multiBatches.set(start, commands);
+				view.multiBatches.set(start, commands);
 			}
 			start = end;
 		}
 	}
 
-	#drawOpaque(direct: boolean): void {
-		if (this.#multiBatches.size === 0) {
-			for (const { batch, model, primitive, program, direct: canvasProgram } of this
-				.#opaque) {
+	#drawOpaque(view: GlView, direct: boolean): void {
+		if (view.multiBatches.size === 0) {
+			for (const { batch, instances, primitive, program, direct: canvasProgram } of view.opaque) {
 				this.#drawPrimitive(
-					model,
+					instances.allocation!,
 					primitive,
 					direct ? canvasProgram! : program,
 					0,
@@ -593,12 +653,18 @@ class WebGlBackend implements GraphicsBackend {
 		}
 
 		const gl = this.gl;
-		for (let index = 0; index < this.#opaque.length; ) {
-			const draw = this.#opaque[index];
+		for (let index = 0; index < view.opaque.length; ) {
+			const draw = view.opaque[index];
 			const program = direct ? draw.direct! : draw.program;
-			const commands = this.#multiBatches.get(index);
+			const commands = view.multiBatches.get(index);
 			if (!commands) {
-				this.#drawPrimitive(draw.model, draw.primitive, program, 0, draw.batch.count);
+				this.#drawPrimitive(
+					draw.instances.allocation!,
+					draw.primitive,
+					program,
+					0,
+					draw.batch.count
+				);
 				index++;
 				continue;
 			}
@@ -615,7 +681,7 @@ class WebGlBackend implements GraphicsBackend {
 				gl.disableVertexAttribArray(location);
 			}
 			this.#bindGeometry(geometry, 0);
-			this.#bindInstances(draw.model.allocation!, 0, !program.shader.translationOnly, true);
+			this.#bindInstances(draw.instances.allocation!, 0, !program.shader.translationOnly, true);
 			const indexFormat = geometry.source.indexFormat;
 			const indexType =
 				indexFormat === undefined
@@ -700,10 +766,11 @@ class WebGlBackend implements GraphicsBackend {
 		const gl = this.gl;
 		this.#boundTextures.fill(undefined);
 		gl.bindTexture(gl.TEXTURE_2D, this.#color);
+		// Store the same sRGB precision as the direct path while blending in linear color.
 		gl.texImage2D(
 			gl.TEXTURE_2D,
 			0,
-			gl.RGBA8,
+			gl.SRGB8_ALPHA8,
 			width,
 			height,
 			0,
@@ -987,7 +1054,7 @@ class WebGlBackend implements GraphicsBackend {
 	}
 
 	#drawPrimitive(
-		model: GlModel,
+		allocation: InstanceAllocation<WebGLBuffer>,
 		primitive: GlPrimitive,
 		program: GlProgram,
 		row: number,
@@ -1001,16 +1068,17 @@ class WebGlBackend implements GraphicsBackend {
 			this.#boundVao = geometry.vao;
 		}
 
-		const allocation = model.allocation!;
 		const attributes = !program.shader.translationOnly;
+		const positions = allocation.slab.positions.buffer;
+		const first = allocation.start + row;
 		if (
-			geometry.allocation !== allocation ||
-			geometry.row !== row ||
+			geometry.positions !== positions ||
+			geometry.row !== first ||
 			geometry.attributes !== attributes
 		) {
 			this.#bindInstances(allocation, row, attributes);
-			geometry.allocation = allocation;
-			geometry.row = row;
+			geometry.positions = positions;
+			geometry.row = first;
 			geometry.attributes = attributes;
 		}
 		this.#bindMaterial(material);

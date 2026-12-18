@@ -79,15 +79,47 @@ requestAnimationFrame(frame);
 
 In a multithreaded world, use the same bootstrap on every thread. Pass the canvas from the main-world caller and leave it unset in the worker invocation. The main world owns the graphics resources. Size the canvas drawing buffer to the desired resolution. The renderer resizes its attachments when that size changes.
 
+## Camera viewports
+
+Each entity tagged `ActiveCamera` with a supported projection and transform draws a view. An active camera without `CameraViewport` covers the canvas at order `0`. Add `CameraViewport` to render split-screen views or a minimap. Its rectangle uses fractions of the canvas measured from the top left and is clipped to the canvas. Lower `order` values draw first, and equal values draw in entity ID order. A later view clears its rectangle before drawing if it overlaps an earlier view.
+
+```js
+import { EntityCommands } from '@dark-star/ecs';
+import {
+	ActiveCamera, CameraViewport, OrthographicCamera3, Position3, Rotation3
+} from '@dark-star/render';
+
+await world.execute([EntityCommands], (commands) => {
+	commands.spawn(
+		[ActiveCamera, CameraViewport, OrthographicCamera3, Position3, Rotation3],
+		(viewport, camera, position, rotation) => {
+			viewport.x = 0.72;
+			viewport.y = 0.04;
+			viewport.width = 0.24;
+			viewport.height = 0.24;
+			viewport.order = 1;
+			camera.height = 50;
+			camera.near = 0.1;
+			camera.far = 100;
+			position.y = 40;
+			rotation.x = -Math.SQRT1_2;
+			rotation.w = Math.SQRT1_2;
+		}
+	);
+});
+```
+
+Attach or detach `ActiveCamera` to switch views at runtime. Visibility, model LODs, and transparent sorting are evaluated for each viewport. Models, textures, and materials are shared across views.
+
 ## Backends and models
 
 `Render` tries WebGPU and falls back to WebGL2 if it cannot acquire a WebGPU device or context. Pass `backend: RenderBackend.WebGL2` or `backend: RenderBackend.WebGPU` to select explicitly.
 
-WebGL2 draws directly to the canvas when the scene can use an opaque pass. It uses a linear-color framebuffer when visible primitives need alpha blending. The optional `webglMultiDraw: true` setting groups compatible opaque draws on browsers that expose instanced multi-draw with base offsets. Its performance depends on the graphics driver, so measure it on the target device before enabling it.
+WebGL2 draws directly to the canvas when the scene can use an opaque pass. When visible primitives need alpha blending, it blends in linear color and stores the result in an sRGB framebuffer. The optional `webglMultiDraw: true` setting groups compatible opaque draws on browsers that expose instanced multi-draw with base offsets. Its performance depends on the graphics driver, so measure it on the target device before enabling it.
 
 Set `opaqueDepthOrder: true` to group opaque batches roughly front to back. This can reduce fragment work in scenes with overlapping opaque geometry. Each batch uses representative instance positions, so depth ordering retains instanced draws for models spread across the scene.
 
-Set `webgpuOcclusion: true` to let WebGPU test opaque batches against a large opaque mesh drawn earlier in the same frame. The renderer skips a batch only when its full projected bounds are behind the recorded depth. This works best when many instances share spatially coherent batches behind a large occluder. WebGL2 uses the existing CPU visibility tests.
+Set `webgpuOcclusion: true` to let WebGPU test opaque batches against a large opaque mesh when one camera covers the full canvas. The renderer skips a batch only when its full projected bounds are behind the recorded depth. When the view and occluder stay stable, WebGPU can reuse that depth for later frames. This works best when many instances share spatially coherent batches behind a large occluder. WebGL2 and camera viewports use CPU visibility tests.
 
 WebGPU uses the maximum 2D texture dimensions reported by the selected adapter. A model whose texture exceeds the active device's limit stays hidden and the renderer reports the upload error. Other models continue to draw.
 

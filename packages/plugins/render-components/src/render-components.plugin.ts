@@ -1,7 +1,13 @@
 import { plugin } from '@dark-star/ecs';
 
 import { AnimationPlayback, MorphWeights3, SkinPose3 } from './animation.components';
-import { ActiveCamera, OrthographicCamera2, OrthographicCamera3, PerspectiveCamera3 } from './camera.components';
+import {
+	ActiveCamera,
+	CameraViewport,
+	OrthographicCamera2,
+	OrthographicCamera3,
+	PerspectiveCamera3
+} from './camera.components';
 import { DirectionalLight3, Light3, LightShadow3, PointLight3, ShadowCaster3, SpotLight3 } from './light.components';
 import { DrawOrder2, Sprite2, Text2, TileMap2 } from './render2.components';
 import { Billboard3, MaterialOverride3, Mesh, TransformParent3 } from './render3.components';
@@ -52,7 +58,8 @@ export const RenderComponents = plugin((builder) => {
 		.registerComponent(PointLight3)
 		.registerComponent(SpotLight3)
 		.registerComponent(ShadowCaster3)
-		.registerComponent(LightShadow3);
+		.registerComponent(LightShadow3)
+		.registerComponent(CameraViewport);
 }).meta({
 	displayName: 'Render Components',
 	name: '@dark-star/render-components/RenderComponents',

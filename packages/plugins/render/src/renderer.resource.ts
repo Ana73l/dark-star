@@ -1,7 +1,8 @@
-import type { AssetManager } from '@dark-star/assets';
-import { assert, query, read, type ParametersOf, type World } from '@dark-star/ecs';
+import type { AssetManager, AssetStore } from '@dark-star/assets';
+import { assert, Entity, query, read, type EntityId, type ParametersOf, type World } from '@dark-star/ecs';
 import {
 	ActiveCamera,
+	CameraViewport,
 	DirectionalLight3,
 	Light3,
 	Mesh,
@@ -12,43 +13,29 @@ import {
 } from '@dark-star/render-components';
 import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
-import {
-	INSTANCE_ATTRIBUTE_FLOATS,
-	INSTANCE_POSITION_FLOATS,
-	VIEW_FLOATS,
-	ViewUniformOffset,
-	type TransparentDraw
-} from './graphics/frame';
+import { VIEW_FLOATS, ViewUniformOffset, type Frame } from './graphics/frame';
 import { ModelUploads } from './graphics/model-uploads';
 import { createWebGl2 } from './graphics/webgl2/backend';
 import { createWebGpu } from './graphics/webgpu/backend';
 import { GltfLoader } from './loaders/gltf/gltf-loader';
-import {
-	cameraView,
-	compose,
-	frustumPlanes,
-	FRUSTUM_PLANE_FLOATS,
-	identity,
-	multiply,
-	orthographic,
-	perspective
-} from './matrix';
 import type { ModelAsset } from './model';
-import { registerModelLods } from './model-lods';
+import { registerModelLods, type ModelLods } from './model-lods';
 import { RenderBackend, type RenderOptions } from './render-options';
-import { OpaqueDepthOrder } from './scene/opaque-depth-order';
-import { SceneBatches, type LodProjection } from './scene/scene-batches';
+import { CameraView } from './scene/camera-view';
+import { SceneBatches } from './scene/scene-batches';
 
 /** @internal */
 export const cameras = query()
 	.with(ActiveCamera, Position3, Rotation3)
-	.withAny(PerspectiveCamera3, OrthographicCamera3, RenderLayers)
+	.withAny(PerspectiveCamera3, OrthographicCamera3, RenderLayers, CameraViewport)
 	.select(
+		Entity,
 		read(Position3),
 		read(Rotation3),
 		read(PerspectiveCamera3),
 		read(OrthographicCamera3),
-		read(RenderLayers)
+		read(RenderLayers),
+		read(CameraViewport)
 	);
 
 /** @internal */
@@ -71,43 +58,36 @@ export const lights = query()
 
 type Rows<T> = ParametersOf<[T]>[0];
 
-const ALL_RENDER_LAYERS = 0xffff_ffff;
-const CAMERA_INPUTS = 13;
 const LIGHT_INPUTS = 6;
-const INSTANCE_SCALE_OFFSET = 4;
+
+export type CameraPage = Rows<typeof cameras> extends Iterable<infer T> ? T : never;
+
+interface CameraFrame extends Frame {
+	width: number;
+	height: number;
+	fullscreen: boolean;
+	readonly views: CameraView[];
+}
 
 export type MeshRows = Rows<typeof meshes>;
 
 /** @internal Owns presentation and all GPU resources created for a world. */
 export class Renderer implements Disposable {
-	readonly #scene: SceneBatches;
+	readonly #models: AssetStore<ModelAsset>;
+	readonly #lods?: ModelLods;
 	readonly #canvas: HTMLCanvasElement | undefined;
 	readonly #backendChoice: RenderBackend;
 	readonly #webglMultiDraw: boolean;
 	readonly #webgpuOcclusion: boolean;
-	readonly #opaqueOrder?: OpaqueDepthOrder;
+	readonly #opaqueDepthOrder: boolean;
+	readonly #cameras = new Map<EntityId, CameraView>();
+	readonly #frame: CameraFrame = { width: 0, height: 0, fullscreen: false, views: [] };
+	#cameraScan = 0;
 
-	readonly #transparent: TransparentDraw[] = [];
-	#drawPool: TransparentDraw[] = [];
-	#transparentRevision = -1;
-	readonly #transparentAxis = new Float64Array(3).fill(NaN);
-
-	readonly #view = new Float32Array(VIEW_FLOATS);
-	readonly #cameraInputs = new Float64Array(CAMERA_INPUTS).fill(NaN);
 	readonly #lightInputs = new Float64Array(LIGHT_INPUTS).fill(NaN);
-	#viewRevision = 0;
-	readonly #camera = identity();
-	readonly #eye = this.#camera.subarray(12, 15);
-	readonly #viewMatrix = identity();
-	readonly #lodProjection: LodProjection = {
-		view: this.#viewMatrix,
-		pixelsPerUnit: 0,
-		perspective: false
-	};
-	readonly #projection = identity();
-	readonly #viewProjection = identity();
-	readonly #planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
-	#viewLayers = ALL_RENDER_LAYERS;
+	readonly #light = new Float32Array(VIEW_FLOATS - ViewUniformOffset.LightDirection);
+	#lightRevision = 0;
+	readonly #modelReady = (model: ModelAsset) => this.#uploads?.ready(model) === true;
 
 	#uploads?: ModelUploads;
 
@@ -120,21 +100,15 @@ export class Renderer implements Disposable {
 		this.#backendChoice = options.backend ?? RenderBackend.Auto;
 		this.#webglMultiDraw = options.webglMultiDraw ?? false;
 		this.#webgpuOcclusion = options.webgpuOcclusion ?? false;
-		if (options.opaqueDepthOrder) {
-			this.#opaqueOrder = new OpaqueDepthOrder();
-		}
+		this.#opaqueDepthOrder = options.opaqueDepthOrder ?? false;
 
 		const gltf = new GltfLoader(
 			(model) => this.#release(model),
 			undefined,
 			() => this.#uploads?.backend.supportsBlockTextures === true
 		);
-		this.#scene = new SceneBatches(
-			assets.addLoaders({ glb: gltf, gltf }),
-			world.registry,
-			options.lods && registerModelLods(assets, options.lods),
-			(model) => this.#uploads?.ready(model) === true
-		);
+		this.#models = assets.addLoaders({ glb: gltf, gltf });
+		this.#lods = options.lods && registerModelLods(assets, options.lods);
 	}
 
 	/** Acquires graphics resources after the main world creates its resources. */
@@ -176,170 +150,136 @@ export class Renderer implements Disposable {
 			return;
 		}
 
-		const viewChanged = this.#prepareCamera(cameraRows, canvas.width / canvas.height);
+		const { width, height } = canvas;
+		const { backend } = uploads;
+		const frame = this.#frame;
+		const { views } = frame;
+		views.length = 0;
+		const scan = ++this.#cameraScan;
 
-		if (viewChanged === undefined) {
+		for (const page of cameraRows) {
+			const [count, entities, , , lens, ortho, , viewport] = page;
+			if (!lens && !ortho) {
+				continue;
+			}
+
+			for (let row = 0; row < count; row++) {
+				let x = 0;
+				let y = 0;
+				let viewWidth = width;
+				let viewHeight = height;
+				if (viewport) {
+					const left = viewport.x[row];
+					const top = viewport.y[row];
+					const w = viewport.width[row];
+					const h = viewport.height[row];
+					if (!Number.isFinite(left + top + w + h) || w <= 0 || h <= 0) {
+						continue;
+					}
+					// Round the edges so adjacent rectangles share a pixel boundary.
+					x = Math.max(0, Math.round(left * width));
+					y = Math.max(0, Math.round(top * height));
+					viewWidth = Math.min(width, Math.round((left + w) * width)) - x;
+					viewHeight = Math.min(height, Math.round((top + h) * height)) - y;
+					if (viewWidth <= 0 || viewHeight <= 0) {
+						continue;
+					}
+				}
+
+				const entity = entities[row];
+				let view = this.#cameras.get(entity);
+				if (!view) {
+					const scene = new SceneBatches(
+						this.#models,
+						this.world.registry,
+						this.#lods,
+						this.#modelReady
+					);
+					view = new CameraView(entity, scene, this.#opaqueDepthOrder);
+					this.#cameras.set(entity, view);
+				}
+
+				view.x = x;
+				view.y = y;
+				view.width = viewWidth;
+				view.height = viewHeight;
+				view.order = viewport?.order[row] ?? 0;
+				view.updateCamera(page, row);
+				view.seen = scan;
+				views.push(view);
+			}
+		}
+
+		if (this.#cameras.size !== views.length) {
+			for (const [entity, view] of this.#cameras) {
+				if (view.seen !== scan) {
+					backend.releaseView(view);
+					view.scene.clear();
+					this.#cameras.delete(entity);
+				}
+			}
+		}
+		if (views.length === 0) {
 			return;
 		}
 
-		const lightChanged = this.#prepareLight(lightRows);
-
-		if (viewChanged || lightChanged) {
-			this.#viewRevision++;
+		const modelsReady = uploads.advance();
+		if (this.#prepareLight(lightRows)) {
+			this.#lightRevision++;
+		}
+		if (views.length > 1) {
+			views.sort((a, b) => a.order - b.order || Number(a.entity - b.entity));
+		}
+		for (let index = 0; index < views.length; index++) {
+			const view = views[index];
+			view.clearRegion = false;
+			for (let earlier = 0; earlier < index; earlier++) {
+				const previous = views[earlier];
+				if (
+					view.x < previous.x + previous.width &&
+					previous.x < view.x + view.width &&
+					view.y < previous.y + previous.height &&
+					previous.y < view.y + view.height
+				) {
+					view.clearRegion = true;
+					break;
+				}
+			}
+			view.updateScene(
+				meshRows,
+				modelsReady,
+				this.#light,
+				this.#lightRevision,
+				backend.needsInstanceCapacityHint === true
+			);
 		}
 
-		const pixelsPerUnit = this.#projection[5] * canvas.height;
-		const projectionChanged = pixelsPerUnit !== this.#lodProjection.pixelsPerUnit;
-		this.#lodProjection.pixelsPerUnit = pixelsPerUnit;
-		this.#scene.update(
-			meshRows,
-			this.#planes,
-			this.#viewLayers,
-			viewChanged || projectionChanged,
-			this.#eye,
-			uploads.advance(),
-			this.#lodProjection
-		);
-
-		const transparentRevision = this.#scene.transparentRevision;
-		const axis = this.#transparentAxis;
-		const view = this.#viewMatrix;
-
-		if (
-			transparentRevision !== this.#transparentRevision ||
-			(this.#scene.blended.size > 0 &&
-				(axis[0] !== view[2] || axis[1] !== view[6] || axis[2] !== view[10]))
-		) {
-			this.#sortTransparent(-view[2], -view[6], -view[10]);
-			this.#transparentRevision = transparentRevision;
-			axis[0] = view[2];
-			axis[1] = view[6];
-			axis[2] = view[10];
-		}
-
-		const { backend } = uploads;
-		const batches = this.#scene.active;
-		const opaqueOrder = this.#opaqueOrder;
-		if (
-			opaqueOrder &&
-			(viewChanged ||
-				this.#scene.dirty.length !== 0 ||
-				opaqueOrder.batches.length !== batches.length)
-		) {
-			opaqueOrder.update(batches, view);
-		}
-		const consumed = backend.draw({
-			view: this.#view,
-			viewRevision: this.#viewRevision,
-			dirtyBatches: this.#scene.dirty,
-			batchRevision: this.#scene.batchRevision,
-			instanceCapacityHint:
-				batches.length > 0 && backend.needsInstanceCapacityHint
-					? this.#scene.estimateVisibleInstances()
-					: 0,
-			batches,
-			opaqueOrder,
-			transparent: this.#transparent,
-			width: canvas.width,
-			height: canvas.height
-		});
-		if (consumed) {
-			this.#scene.finishUploads();
+		const first = views[0];
+		frame.width = width;
+		frame.height = height;
+		frame.fullscreen =
+			views.length === 1 &&
+			first.x === 0 &&
+			first.y === 0 &&
+			first.width === width &&
+			first.height === height;
+		if (backend.draw(frame)) {
+			for (const view of views) {
+				view.scene.finishUploads();
+			}
 		}
 	}
 
 	public [Symbol.dispose](): void {
 		const uploads = this.#uploads;
 		this.#uploads = undefined;
-		this.#scene.clear();
-		if (this.#opaqueOrder) {
-			this.#opaqueOrder.batches.length = 0;
+		for (const view of this.#cameras.values()) {
+			view.scene.clear();
 		}
-		this.#transparent.length = 0;
-		this.#drawPool.length = 0;
+		this.#cameras.clear();
+		this.#frame.views.length = 0;
 		uploads?.clear();
 		uploads?.backend[Symbol.dispose]();
-	}
-
-	#prepareCamera(rows: Rows<typeof cameras>, aspect: number): boolean | undefined {
-		for (const [count, positions, rotations, lens, ortho, layers] of rows) {
-			if (count === 0 || (!lens && !ortho)) {
-				continue;
-			}
-
-			const x = positions.x[0];
-			const y = positions.y[0];
-			const z = positions.z[0];
-			const layersMask = layers?.mask[0] ?? ALL_RENDER_LAYERS;
-			const inputs = [
-				aspect,
-				x,
-				y,
-				z,
-				rotations.x[0],
-				rotations.y[0],
-				rotations.z[0],
-				rotations.w[0],
-				lens?.fovY[0] ?? ortho!.height[0],
-				lens?.near[0] ?? ortho!.near[0],
-				lens?.far[0] ?? ortho!.far[0],
-				lens ? 1 : 0,
-				layersMask
-			];
-
-			if (this.#cameraInputs.every((value, index) => value === inputs[index])) {
-				return false;
-			}
-
-			compose(
-				this.#camera,
-				x,
-				y,
-				z,
-				rotations.x[0],
-				rotations.y[0],
-				rotations.z[0],
-				rotations.w[0]
-			);
-			cameraView(this.#viewMatrix, this.#camera);
-
-			if (lens) {
-				assert(
-					lens.fovY[0] > 0 &&
-						lens.fovY[0] < Math.PI &&
-						lens.near[0] > 0 &&
-						lens.far[0] > lens.near[0],
-					'Invalid perspective camera projection'
-				);
-				perspective(this.#projection, aspect, lens.fovY[0], lens.near[0], lens.far[0]);
-			} else if (ortho) {
-				assert(
-					ortho.height[0] > 0 && ortho.far[0] > ortho.near[0],
-					'Invalid orthographic camera projection'
-				);
-				orthographic(
-					this.#projection,
-					aspect,
-					ortho.height[0],
-					ortho.near[0],
-					ortho.far[0]
-				);
-			}
-
-			multiply(this.#viewProjection, this.#projection, this.#viewMatrix);
-			this.#lodProjection.perspective = !!lens;
-			frustumPlanes(this.#planes, this.#viewProjection);
-			this.#view.set(this.#viewProjection);
-			this.#view[ViewUniformOffset.Eye] = x;
-			this.#view[ViewUniformOffset.Eye + 1] = y;
-			this.#view[ViewUniformOffset.Eye + 2] = z;
-			this.#viewLayers = layersMask;
-			this.#cameraInputs.set(inputs);
-
-			return true;
-		}
-
-		return undefined;
 	}
 
 	#prepareLight(rows: Rows<typeof lights>): boolean {
@@ -368,8 +308,6 @@ export class Renderer implements Disposable {
 	}
 
 	#writeLight(x: number, y: number, z: number, r: number, g: number, b: number): boolean {
-		const { LightDirection, LightRadiance } = ViewUniformOffset;
-		const view = this.#view;
 		const inputs = [x, y, z, r, g, b];
 
 		if (this.#lightInputs.every((value, index) => value === inputs[index])) {
@@ -377,100 +315,20 @@ export class Renderer implements Disposable {
 		}
 
 		this.#lightInputs.set(inputs);
-		view[LightDirection] = x;
-		view[LightDirection + 1] = y;
-		view[LightDirection + 2] = z;
-		view[LightRadiance] = r;
-		view[LightRadiance + 1] = g;
-		view[LightRadiance + 2] = b;
+		this.#light[0] = x;
+		this.#light[1] = y;
+		this.#light[2] = z;
+		this.#light[4] = r;
+		this.#light[5] = g;
+		this.#light[6] = b;
 
 		return true;
 	}
 
-	#sortTransparent(viewX: number, viewY: number, viewZ: number): void {
-		const draws = this.#transparent;
-		draws.length = 0;
-		const blended = this.#scene.blended;
-
-		if (blended.size === 0) {
-			return;
-		}
-
-		for (const batch of blended) {
-			const positions = batch.positions.data;
-			const attributes = batch.attributes.data;
-			const primitives = batch.transparentPrimitives!;
-
-			for (let row = 0; row < batch.count; row++) {
-				const position = row * INSTANCE_POSITION_FLOATS;
-				const attribute = row * INSTANCE_ATTRIBUTE_FLOATS;
-				const scale = attribute + INSTANCE_SCALE_OFFSET;
-				const originDepth =
-					viewX * positions[position] +
-					viewY * positions[position + 1] +
-					viewZ * positions[position + 2];
-				const qx = attributes[attribute] ?? 0;
-				const qy = attributes[attribute + 1] ?? 0;
-				const qz = attributes[attribute + 2] ?? 0;
-				const qw = attributes[attribute + 3] ?? 1;
-
-				// Rotate the depth axis by the conjugate, then scale it in model space.
-				const tx = 2 * (qz * viewY - qy * viewZ);
-				const ty = 2 * (qx * viewZ - qz * viewX);
-				const tz = 2 * (qy * viewX - qx * viewY);
-				const depthX = (viewX + qw * tx + qz * ty - qy * tz) * (attributes[scale] ?? 1);
-				const depthY = (viewY + qw * ty + qx * tz - qz * tx) * (attributes[scale + 1] ?? 1);
-				const depthZ = (viewZ + qw * tz + qy * tx - qx * ty) * (attributes[scale + 2] ?? 1);
-
-				for (const { primitive, x, y, z } of primitives) {
-					const distance = originDepth + depthX * x + depthY * y + depthZ * z;
-					const draw = (this.#drawPool[draws.length] ??= {
-						batch,
-						primitive,
-						row,
-						count: 1,
-						distance
-					});
-					draw.batch = batch;
-					draw.primitive = primitive;
-					draw.row = row;
-					draw.count = 1;
-					draw.distance = distance;
-					draws.push(draw);
-				}
-			}
-		}
-
-		draws.sort((a, b) => b.distance - a.distance);
-		let count = 0;
-
-		for (const draw of draws) {
-			const previous = draws[count - 1];
-
-			if (
-				previous &&
-				previous.batch === draw.batch &&
-				previous.primitive === draw.primitive &&
-				previous.row + previous.count === draw.row
-			) {
-				previous.count++;
-			} else {
-				draws[count++] = draw;
-			}
-		}
-
-		draws.length = count;
-	}
-
 	#release(model: ModelAsset): void {
-		const batch = this.#scene.release(model);
-
-		if (batch?.transparentPrimitives) {
-			this.#drawPool.length = 0;
-			this.#transparent.length = 0;
-			this.#transparentRevision = -1;
+		for (const view of this.#cameras.values()) {
+			view.release(model);
 		}
-
 		this.#uploads?.release(model);
 	}
 }
