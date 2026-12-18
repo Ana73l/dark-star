@@ -107,6 +107,22 @@ const buildGridPlugin = plugin((builder) => {
 
 Add `buildGridPlugin` to the world builder with `addPlugin()` to register the rules and grid together. The world initializes singletons before creating resources, and it passes the dependencies to each factory as positional arguments in declaration order. A factory can also depend on another resource, such as a pathfinder that needs a level map.
 
+## Configure a resource factory per world
+
+Pass a creation callback as the second argument to `registerResource()` to select an implementation or configuration for a particular world. The callback receives the dependencies declared by the resource descriptor. Systems can continue to access the same descriptor, and other worlds can configure their own instances independently.
+
+```ts
+import { createWorld, resource } from '@dark-star/ecs';
+
+const SearchSettings = resource(() => ({ range: 50 }));
+
+const world = await createWorld()
+	.registerResource(SearchSettings, () => ({ range: 100 }))
+	.build();
+```
+
+For worker-capable resources, configure the factory in the shared bootstrap so worker worlds construct compatible instances.
+
 ## Initialize a resource asynchronously
 
 Resource factories create instances synchronously. After all main-world instances exist, the world runs their optional `init()` hooks in dependency order. An `init()` hook can be synchronous or return a promise. A pathfinder factory can keep a reference to its map resource and read the prepared map data in the pathfinder's own `init()`.

@@ -7,6 +7,7 @@ import { EventRegistry } from '../event';
 import type { Plugin } from '../plugin';
 import type { ResourceDescriptor } from '../resource';
 import { ResourceStore } from '../resource/resource-store';
+import type { ResourceFactoryOverride } from '../resource/resource-store';
 import type { Thread } from '../threads';
 import { ThreadRegistry } from '../threads';
 import type { Executor, ExecutorClass, System } from '../system';
@@ -65,6 +66,10 @@ export type WorldOptions<TWorld extends WorldContext = World> = {
 	 */
 	resources?: ResourceDescriptor[];
 	/**
+	 * Creation callbacks configured for individual resource descriptors.
+	 */
+	resourceFactories?: ReadonlyMap<ResourceDescriptor, ResourceFactoryOverride>;
+	/**
 	 * Registered event streams or descriptors for this world.
 	 */
 	events?: EventDescriptor[];
@@ -101,6 +106,7 @@ export class MainWorld implements World {
 			systems = [],
 			plugins = [],
 			resources = [],
+			resourceFactories,
 			events = [],
 			threads = [],
 			startup = []
@@ -125,7 +131,7 @@ export class MainWorld implements World {
 			? EventRegistry.allocateSharedCounts(events.length, requestedThreads + 1)
 			: undefined;
 		world.#events = new EventRegistry({ useSharedBuffer, sharedCounts: sharedEventCounts });
-		world.#resources = new ResourceStore(resources);
+		world.#resources = new ResourceStore(resources, resourceFactories);
 		world.#threads = new ThreadRegistry({ threadCount: useSharedBuffer ? requestedThreads : 1 });
 		world.#commands = new MainCommandBuffer(world.#registry);
 		const pool = world.#threads.ecs;

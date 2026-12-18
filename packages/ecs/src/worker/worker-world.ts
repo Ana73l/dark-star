@@ -7,7 +7,7 @@ import type { EventDescriptor } from '../event';
 import type { EventChange, EventCountsBuffer } from '../event/event-registry';
 import type { ResourceDescriptor } from '../resource';
 import { ResourceStore } from '../resource/resource-store';
-import type { ResourceDelta } from '../resource/resource-store';
+import type { ResourceDelta, ResourceFactoryOverride } from '../resource/resource-store';
 import type { System } from '../system';
 import type { WorldContext } from '../world/world';
 import { WorldRevisions } from '../world/world-revisions';
@@ -97,12 +97,14 @@ export class WorkerWorld implements WorldContext, Disposable {
 	 * @param systems - All systems in the shared order, including main-only entries.
 	 * @param events - Event descriptors in their shared registration order.
 	 * @param resources - Resource descriptors in their shared registration order.
+	 * @param resourceFactories - Local creation callbacks supplied by the bootstrap.
 	 */
 	constructor(
 		components: readonly Component[] = [],
 		systems: readonly System[] = [],
 		events: readonly EventDescriptor[] = [],
-		resources: readonly ResourceDescriptor[] = []
+		resources: readonly ResourceDescriptor[] = [],
+		resourceFactories?: ReadonlyMap<ResourceDescriptor, ResourceFactoryOverride>
 	) {
 		this.components = new ComponentRegistry();
 		this.tables = new WorkerTableRegistry(this.components);
@@ -113,7 +115,7 @@ export class WorkerWorld implements WorldContext, Disposable {
 		this.systemOrder = [...systems];
 		this.systems = systems.filter((system) => system.canRunInWorker);
 		this.eventOrder = [...events];
-		this.#resources = new ResourceStore(resources);
+		this.#resources = new ResourceStore(resources, resourceFactories);
 		this.#resourcesReady = resources.length === 0;
 	}
 

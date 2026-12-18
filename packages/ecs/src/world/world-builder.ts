@@ -4,8 +4,9 @@ import type { Component, ComponentWriteData, SingletonComponent } from '@dark-st
 import type { EventDescriptor } from '../event';
 import type { Plugin } from '../plugin';
 import type { ResourceDescriptor } from '../resource';
+import type { ResourceFactoryOverride } from '../resource/resource-store';
 import type { ExecutorClass, System } from '../system';
-import type { SystemFunction, ValidSystemParameters } from '../system/system';
+import type { ParametersOf, SystemFunction, ValidSystemParameters } from '../system/system';
 import type { SystemParameters } from '../system/system-parameter';
 import type { Thread } from '../threads';
 import { WorkerWorld } from '../worker/worker-world';
@@ -67,6 +68,12 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
      * Resource descriptors or instances registered with this world.
      */
     readonly #resources = new Set<ResourceDescriptor>();
+    /**
+     * @private
+     *
+     * Factories that replace a descriptor's default creation callback for this builder.
+     */
+    readonly #resourceFactories = new Map<ResourceDescriptor, ResourceFactoryOverride>();
     /**
      * @private
      *
@@ -201,8 +208,31 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
      * @param descriptor - Resource whose instance will be created when the world builds.
      * @returns This builder.
      */
-    public registerResource(descriptor: ResourceDescriptor): this {
+    public registerResource(descriptor: ResourceDescriptor): this;
+    /**
+     * Registers a resource with a world-local creation callback.
+     *
+     * @remarks The callback receives the descriptor's resolved dependencies and
+     *   must return a compatible instance. The descriptor's identity, dependencies,
+     *   thread placement, and scheduling conflicts remain in effect. Registering
+     *   the descriptor again without a factory retains the configured callback.
+     *   For shared resources, configure the factory in the shared bootstrap.
+     * @typeParam TResource - Resource instance type.
+     * @typeParam TDependencies - Dependency tuple declared by the descriptor.
+     * @typeParam TMainThread - Whether creation is restricted to the main world.
+     * @param descriptor - Resource to register.
+     * @param factory - Creation callback for worlds built from this builder.
+     * @returns This builder.
+     */
+    public registerResource<TResource, TDependencies extends SystemParameters, TMainThread extends boolean>(
+        descriptor: ResourceDescriptor<TResource, TDependencies, TMainThread>,
+        factory: (...dependencies: ParametersOf<TDependencies>) => NoInfer<TResource>
+    ): this;
+    public registerResource(descriptor: ResourceDescriptor, factory?: ResourceFactoryOverride): this {
         this.#resources.add(descriptor);
+        if (factory !== undefined) {
+            this.#resourceFactories.set(descriptor, factory);
+        }
         return this;
     }
 
@@ -307,6 +337,7 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
             plugins: [...this.#plugins],
             events: [...this.#events],
             resources: [...this.#resources],
+            resourceFactories: new Map(this.#resourceFactories),
             threads: [...this.#threads],
             startup: [...this.#startup]
         });
@@ -323,8 +354,8 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
  * @returns The worker-local world.
  */
 const buildWorker = <TWorld extends WorldContext>({
-    components, systems, events, resources
-}: WorldOptions<TWorld>): WorkerWorld => new WorkerWorld(components, systems, events, resources);
+    components, systems, events, resources, resourceFactories
+}: WorldOptions<TWorld>): WorkerWorld => new WorkerWorld(components, systems, events, resources, resourceFactories);
 
 /**
  * Builds a world that resolves parameters against worker-local state.

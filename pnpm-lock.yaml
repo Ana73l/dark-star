@@ -198,6 +198,12 @@ importers:
         specifier: workspace:*
         version: link:../../ecs
 
+  packages/plugins/spatial:
+    devDependencies:
+      '@dark-star/ecs':
+        specifier: workspace:*
+        version: link:../../ecs
+
   packages/plugins/transforms2:
     devDependencies:
       '@dark-star/ecs':

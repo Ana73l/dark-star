@@ -122,6 +122,52 @@ describe('MainWorld', () => {
 		}
 	});
 
+	it('binds resource factories per world without changing descriptor identity or dependencies', async () => {
+		const Settings = singleton({ scale: f32 });
+		const Value = resource([read(Settings)], (settings) => ({ value: settings.scale }), { mainThreadOnly: false });
+		const Derived = resource([Value], (value) => value.value * 2, { mainThreadOnly: false });
+		const builder = createWorld()
+			.registerComponent(Settings, { scale: 3 })
+			.registerResource(Derived)
+			.registerResource(Value, (settings) => ({ value: settings.scale + 5 }))
+			.registerResource(Value);
+		await using first = await builder.build();
+		await using second = await builder.registerResource(Value, (settings) => ({ value: settings.scale + 10 })).build();
+		await using fallback = await createWorld()
+			.registerComponent(Settings, { scale: 3 })
+			.registerResource(Value)
+			.build();
+
+		expect(first.resources.get(Value).value).toBe(8);
+		expect(first.resources.get(Derived)).toBe(16);
+		expect(second.resources.get(Value).value).toBe(13);
+		expect(second.resources.get(Derived)).toBe(26);
+		expect(fallback.resources.get(Value).value).toBe(3);
+	});
+
+	it('uses the bootstrap resource factory in the worker and applies its initial changes', async () => {
+		const Value = resource(() => ({
+			value: 0,
+			drainChanges(): number | undefined { return undefined; },
+			applyChanges(value: number) { this.value = value; }
+		}), { mainThreadOnly: false });
+		const Derived = resource([Value], (value) => value.value * 2, { mainThreadOnly: false });
+		const factory = () => ({
+			value: 5,
+			drainChanges(): number | undefined { return this.value; },
+			applyChanges(value: number) { this.value = value + 1; }
+		});
+		using worker = await createWorkerWorld()
+			.registerResource(Derived)
+			.registerResource(Value, factory)
+			.build();
+		worker.syncComponentIds([1n, 2n, 3n]);
+		worker.initializeResources([{ id: 1, delta: 9 }]);
+
+		expect(worker.resources.get(Value).value).toBe(10);
+		expect(worker.resources.get(Derived)).toBe(20);
+	});
+
 	it('creates every resource before awaiting initialization in dependency order', async () => {
 		const Settings = singleton({ scale: f32 });
 		const calls: string[] = [];

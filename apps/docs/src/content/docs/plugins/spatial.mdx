@@ -1,0 +1,144 @@
+---
+title: '@dark-star/spatial'
+description: Spatial indexing components, query contracts, and parallel maintenance systems.
+---
+
+import InstallTabs from '../../../components/InstallTabs.astro';
+
+`@dark-star/spatial` provides the shared ECS integration for 2D and 3D spatial structures. Systems can use the same index interface for proximity searches, collision detection, visibility, and raycasts. Supply a spatial structure implementing the package's contract when installing the plugin.
+
+## Install
+
+<InstallTabs packages="@dark-star/spatial" />
+
+## Usage
+
+Configure a default index with `Spatial2` or `Spatial3`. The plugin registers the spatial components, index resource, and maintenance systems.
+
+```ts
+import { createWorld } from '@dark-star/ecs';
+import { Spatial3 } from '@dark-star/spatial';
+import { MySpatialStructure3 } from './my-spatial-structure';
+
+const world = await createWorld()
+	.addPlugin(Spatial3(MySpatialStructure3, { cellSize: 16 }))
+	.build();
+```
+
+Use the exported default resource descriptor to access the index in a system. The spatial structure class is defined by the application or another library.
+
+## Components
+
+| Component | Type | Fields |
+| --- | --- | --- |
+| `SpatialBounds2` | SoA | `minX`, `minY`, `maxX`, `maxY` (`f32`) |
+| `SpatialBounds3` | SoA | `minX`, `minY`, `minZ`, `maxX`, `maxY`, `maxZ` (`f32`) |
+| `SpatialCategory` | SoA | `mask` (`u32`) |
+| `SpatialStatic` | Tag | — |
+
+Bounds are axis-aligned and expressed in world coordinates. The default source includes entities with the corresponding bounds component, interprets missing category masks as `SpatialMask.All`, and separates rows tagged with `SpatialStatic`.
+
+### Spatial categories
+
+Use `spatialCategories()` to declare up to 32 named categories in a shared module. Each category is an unsigned numeric mask, which can be stored in `SpatialCategory.mask` or passed to a spatial query. Combine categories with `addCategory()` and exclude them with `removeCategory()`. Test membership with `hasCategory()`.
+
+A system can update category masks directly from the component columns. For example, entities with a positive health value belong to the targetable category.
+
+```ts
+import { component, f32, query, read, write } from '@dark-star/ecs';
+import {
+	SpatialCategory, SpatialIndex3,
+	spatialCategories, addCategory, removeCategory
+} from '@dark-star/spatial';
+
+export const Categories = spatialCategories('Enemy', 'Building', 'Targetable');
+const Health = component({ value: f32 });
+
+const updateTargetability = query()
+	.with(Health, SpatialCategory)
+	.select(read(Health), write(SpatialCategory))
+	.system((rows) => {
+		for (const [count, health, categories] of rows) {
+			const { value } = health;
+			const { mask } = categories;
+
+			for (let row = 0; row < count; row++) {
+				if (value[row] > 0) {
+					mask[row] = addCategory(mask[row], Categories.Targetable);
+				} else {
+					mask[row] = removeCategory(mask[row], Categories.Targetable);
+				}
+			}
+		}
+	})
+	.before(SpatialIndex3.prepare);
+```
+
+Register `Health` and `updateTargetability` in the world builder alongside the spatial plugin. Query masks match any of their set category bits. Precompute masks for filters that include several categories, such as `addCategory(Categories.Enemy, Categories.Building)`.
+
+## Resources
+
+### `SpatialIndex2` and `SpatialIndex3`
+
+The default resource descriptors resolve to the configured instance on each executing ECS thread.
+
+| Method | Description |
+| --- | --- |
+| `getEntity()` | Resolve an index-local handle to its entity ID. |
+| `nearest()` | Find the closest entity within a search radius. |
+| `queryRadius()` | Find bounds intersecting a circle or sphere. |
+| `queryAabb()` | Find bounds overlapping the given rectangle or box. |
+| `queryFrustum()` | Find bounds intersecting a viewing frustum (3D). |
+| `raycast()` | Find the nearest ray intersection. |
+| `raycastAll()` | Find all ray intersections. |
+
+Multi-result operations write to reusable `SpatialResults` or `RayResults` buffers. Use the first `count` entries and resolve their handles while the result revision matches the index revision.
+
+### Multiple indexes
+
+Declare named descriptors with `spatialIndex2()` or `spatialIndex3()`. The optional source argument supplies the moving and stationary row parameters for that index.
+
+```ts
+import { createWorld } from '@dark-star/ecs';
+import { Spatial3, spatialIndex3 } from '@dark-star/spatial';
+import { PhysicsGrid, VisibilityTree } from './spatial-structures';
+
+export const PhysicsSpatial = spatialIndex3(PhysicsGrid, { cellSize: 8 });
+export const VisibilitySpatial = spatialIndex3(VisibilityTree);
+
+export default () => createWorld()
+	.addPlugin(Spatial3([PhysicsSpatial, VisibilitySpatial]));
+```
+
+## Systems
+
+Each registered index owns a chain of five maintenance systems.
+
+| Stage | Execution | Purpose |
+| --- | --- | --- |
+| Prepare | Main | Prepare collection partitions and shared storage. |
+| Collect | Parallel | Collect or update indexed entries. |
+| Merge | Main | Consolidate entries and prepare build work. |
+| Build | Parallel | Construct or update the index partitions. |
+| Rebuild | Main | Publish the completed index and its revision. |
+
+Update the bounds before the index's `prepare` system. Order systems that need the current tick's published index after its `rebuild` system.
+
+```ts
+import { read, system } from '@dark-star/ecs';
+import { SpatialIndex3 } from '@dark-star/spatial';
+
+const findNearby = system([read(SpatialIndex3)], (index) => {
+	const nearest = index.nearest(0, 0, 0, 50);
+	// Use the nearest entity ID.
+})
+	.after(SpatialIndex3.rebuild);
+```
+
+## Implement a spatial structure
+
+Implement `SpatialStructure2` or `SpatialStructure3` with a constructor accepting the source rows and configuration. Implementations control their storage and maintenance partitions, and use the [resource lifecycle](/dark-star/guides/ecs/resources/) and change hooks to initialize and distribute shared memory. The plugin schedules the maintenance stages in dependency order and supports both single-threaded and multithreaded worlds.
+
+## API reference
+
+[`@dark-star/spatial` API reference](/dark-star/api/dark-star/spatial/)

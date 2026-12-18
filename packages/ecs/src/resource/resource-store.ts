@@ -39,6 +39,14 @@ type ResourceStatus = (typeof ResourceStatus)[keyof typeof ResourceStatus];
 /**
  * @internal
  *
+ * World-local replacement for a registered descriptor's creation callback.
+ * Receives the same resolved dependencies as the descriptor's default factory.
+ */
+export type ResourceFactoryOverride = (...dependencies: any[]) => unknown;
+
+/**
+ * @internal
+ *
  * Registration slot and creation state for one world-local resource instance.
  */
 type ResourceEntry = {
@@ -50,6 +58,10 @@ type ResourceEntry = {
 	 * Registered descriptor being resolved or configured.
 	 */
 	descriptor: ResourceDescriptor;
+	/**
+	 * Optional creation callback supplied by the owning world builder.
+	 */
+	factory?: ResourceFactoryOverride;
 	/**
 	 * Creation state used to detect cycles and keep lookup from returning a partial instance.
 	 */
@@ -125,8 +137,12 @@ export class ResourceStore implements Disposable {
 	 * Indexes resource descriptors by registration order before world initialization.
 	 *
 	 * @param descriptors - Registered descriptors in their shared order on main and workers.
+	 * @param factories - World-local overrides for registered resource factories.
 	 */
-	constructor(descriptors: readonly ResourceDescriptor[] = []) {
+	constructor(
+		descriptors: readonly ResourceDescriptor[] = [],
+		factories?: ReadonlyMap<ResourceDescriptor, ResourceFactoryOverride>
+	) {
 		for (const descriptor of descriptors) {
 			assert(descriptor instanceof ResourceDescriptor, 'Expected a resource descriptor');
 			assert(!this.#byDescriptor.has(descriptor), 'Resource is already registered');
@@ -134,6 +150,7 @@ export class ResourceStore implements Disposable {
 			const entry: ResourceEntry = {
 				id: this.#entries.length,
 				descriptor,
+				factory: factories?.get(descriptor),
 				status: ResourceStatus.Registered
 			};
 
@@ -369,7 +386,7 @@ export class ResourceStore implements Disposable {
 		}
 
 		const dependencies = resolveParams(descriptor.dependencies, world);
-		const value = descriptor.create(...dependencies);
+		const value = entry.factory ? entry.factory(...dependencies) : descriptor.create(...dependencies);
 		this.#store(entry, value);
 		onCreated(entry);
 	}

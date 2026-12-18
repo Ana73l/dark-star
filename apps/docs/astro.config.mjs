@@ -7,7 +7,7 @@ import { linkPackageDocs, packageDocs, prepareGuides, systemParameterPages, wrap
 
 const site = 'https://ana73l.github.io';
 const base = '/dark-star';
-const pluginPackages = ['transforms2', 'transforms3', 'kinematics2', 'kinematics3', 'render-components', 'input'];
+const pluginPackages = ['transforms2', 'transforms3', 'kinematics2', 'kinematics3', 'render-components', 'input', 'spatial'];
 
 const guide = [
 	{ label: 'Overview', slug: 'guides' },
