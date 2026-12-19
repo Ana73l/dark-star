@@ -3,7 +3,7 @@ import type { EntityId, ResourceChanges, ResourceLifecycle } from '@dark-star/ec
 import type { SpatialMaintenance } from '../spatial-maintenance';
 import type {
 	RayHit, RayResultBuffer, SpatialBatchResultBuffer, SpatialEntityColumn,
-	SpatialPairQuery, SpatialPairResultBuffer, SpatialResultBuffer
+	SpatialPageResultBuffer, SpatialPairQuery, SpatialPairResultBuffer, SpatialResultBuffer
 } from '../query-results';
 import type { SpatialQueryMasks } from '../spatial-category';
 import type { SpatialRows } from '../index-sources/spatial-source';
@@ -69,6 +69,38 @@ export interface SpatialQueries2 {
 	queryAabb(bounds: Bounds2, mask?: number, out?: SpatialResultBuffer): SpatialResultBuffer;
 
 	/**
+	 * Finds circle intersections grouped by their source ECS pages.
+	 *
+	 * @remarks Emit each matching page once. A whole-page result is valid only
+	 * when every active row satisfies the radius and category filter. Partial
+	 * results contain unique physical row indices at the published membership
+	 * revision. Requires a page-aware source.
+	 *
+	 * @param x - X coordinate of the circle's center.
+	 * @param y - Y coordinate of the circle's center.
+	 * @param radius - Nonnegative circle radius.
+	 * @param mask - Categories to include.
+	 * @param out - Optional independent destination for matching pages.
+	 * @returns The populated page result buffer.
+	 * @throws If the configured source does not expose page identities and membership revisions.
+	 */
+	queryRadiusPages(x: number, y: number, radius: number, mask?: number, out?: SpatialPageResultBuffer): SpatialPageResultBuffer;
+
+	/**
+	 * Finds overlapping rectangles grouped by their source ECS pages.
+	 *
+	 * @remarks Uses the same whole-page, partial-row and category semantics as
+	 * {@link SpatialQueries2.queryRadiusPages}. Requires a page-aware source.
+	 *
+	 * @param bounds - Query rectangle in world coordinates.
+	 * @param mask - Categories to include.
+	 * @param out - Optional independent destination for matching pages.
+	 * @returns The populated page result buffer.
+	 * @throws If the configured source does not expose page identities and membership revisions.
+	 */
+	queryAabbPages(bounds: Bounds2, mask?: number, out?: SpatialPageResultBuffer): SpatialPageResultBuffer;
+
+	/**
 	 * Resolves the nearest indexed entity for each search center in a batch.
 	 * @remarks The first `count` entries of each input column are active. Write
 	 * one full entity ID per query, using `NIL_ID` for misses. When no output
@@ -124,7 +156,7 @@ export interface SpatialQueries2 {
 	 * @param out - Optional independent destination for overlapping pairs.
 	 * @returns The populated pair result buffer.
 	 */
-	queryPairs(options?: SpatialPairQuery, out?: SpatialPairResultBuffer): SpatialPairResultBuffer;
+	queryOverlaps(options?: SpatialPairQuery, out?: SpatialPairResultBuffer): SpatialPairResultBuffer;
 
 	/**
 	 * Finds the closest intersection of a ray with indexed bounds.

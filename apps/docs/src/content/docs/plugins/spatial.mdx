@@ -90,11 +90,14 @@ The default resource descriptors resolve to the configured instance on each exec
 | `nearest()` | Find the closest entity within a search radius. |
 | `queryRadius()` | Find bounds intersecting a circle or sphere. |
 | `queryAabb()` | Find bounds overlapping the given rectangle or box. |
+| `queryRadiusPages()` | Find radius matches grouped by source ECS page. |
+| `queryAabbPages()` | Find bounds overlaps grouped by source ECS page. |
 | `nearestBatch()` | Find one nearest entity per search center, returning the entity ID column. |
 | `queryRadii()` | Find matches for multiple circles or spheres in one batch. |
 | `queryAabbs()` | Find matches for multiple axis-aligned bounds in one batch. |
-| `queryPairs()` | Enumerate unique pairs of overlapping bounds. |
+| `queryOverlaps()` | Enumerate unique pairs of overlapping bounds. |
 | `queryFrustum()` | Find bounds intersecting a viewing frustum (3D). |
+| `queryFrustumPages()` | Find frustum matches grouped by source ECS page (3D). |
 | `raycast()` | Find the nearest ray intersection. |
 | `raycastAll()` | Find all ray intersections. |
 
@@ -202,16 +205,117 @@ The result buffer is owned by the spatial structure. The placement system writes
 
 For a single proposed location, `spatial.queryAabb(proposedBounds, Categories.Building).count` gives the number of overlapping building bounds.
 
+### Page-oriented queries
+
+When a system needs to process the component columns of many matching entities, a page-oriented query returns table IDs, page IDs and matching physical rows. Use `queryRadiusPages()`, `queryAabbPages()`, or `queryFrustumPages()` (3D) on a structure with a page-aware source. The default ECS component sources expose page identities and membership revisions.
+
+Each method returns a reusable `SpatialPageResultBuffer` and accepts an optional independent destination. The buffer represents entirely matching pages with one entry, while partially matching pages store only the matching physical row indices. The category mask is included in determining whether a whole page matches.
+
+| Field | Description |
+| --- | --- |
+| `count` | Number of matching pages. |
+| `rowCount` | Total number of explicit row indices for partial pages. |
+| `revision` | Revision of the queried spatial index. |
+| `tableIds`, `pageIds` | IDs of the matching ECS pages. |
+| `membershipRevisions` | Published row membership revision for each page. |
+| `wholePages` | One when every active row matches, or zero for a partial page. |
+| `offsets` | Starting row offset per page, followed by the total explicit row count. |
+| `rows` | Contiguous physical row indices for partial pages. |
+
+For example, a buffer with `wholePages = [1, 0]`, `offsets = [0, 0, 3]` and `rows = [2, 18, 42]` represents two matching pages. The first page matches in full. The second matches rows 2, 18 and 42.
+
+#### Apply wind to bodies in an area
+
+A wind volume has world-space bounds and an acceleration. The system uses the spatial index to select affected pages and updates the bodies' `Velocity3` columns directly with the acceleration integrated over the tick. Declare the writable body selector alongside the spatial index so the ECS scheduler can account for its writes. This example uses the velocity component from [@dark-star/kinematics3](/dark-star/plugins/kinematics3/).
+
+```ts
+import { SystemLocal, Time, component, f32, query, read, write } from '@dark-star/ecs';
+import { Velocity3 } from '@dark-star/kinematics3';
+import { SpatialIndex3 } from '@dark-star/spatial';
+
+export const WindBounds = component({
+	minX: f32, minY: f32, minZ: f32,
+	maxX: f32, maxY: f32, maxZ: f32
+});
+export const WindAcceleration = component({ x: f32, y: f32, z: f32 });
+
+const bodies = query()
+	.with(Velocity3)
+	.select(write(Velocity3));
+
+export const applyWind = query()
+	.with(WindBounds, WindAcceleration)
+	.select(read(WindBounds), read(WindAcceleration))
+	.system([
+		read(SpatialIndex3),
+		bodies,
+		read(Time),
+		SystemLocal(() => ({
+			minX: 0, minY: 0, minZ: 0,
+			maxX: 0, maxY: 0, maxZ: 0
+		}))
+	], (volumes, spatial, bodies, time, bounds) => {
+		const dt = time.deltaSeconds;
+
+		for (const [count, boxes, acceleration] of volumes) {
+			for (let row = 0; row < count; row++) {
+				bounds.minX = boxes.minX[row];
+				bounds.minY = boxes.minY[row];
+				bounds.minZ = boxes.minZ[row];
+				bounds.maxX = boxes.maxX[row];
+				bounds.maxY = boxes.maxY[row];
+				bounds.maxZ = boxes.maxZ[row];
+
+				const dx = acceleration.x[row] * dt;
+				const dy = acceleration.y[row] * dt;
+				const dz = acceleration.z[row] * dt;
+				const { count: matches, tableIds, pageIds, membershipRevisions, wholePages, offsets, rows } =
+					spatial.queryAabbPages(bounds);
+
+				for (let i = 0; i < matches; i++) {
+					const page = bodies.getPage(tableIds[i], pageIds[i], membershipRevisions[i]);
+					if (!page) {
+						continue;
+					}
+
+					const [count, velocity] = page;
+					const { x, y, z } = velocity;
+
+					if (wholePages[i]) {
+						for (let target = 0; target < count; target++) {
+							x[target] += dx;
+							y[target] += dy;
+							z[target] += dz;
+						}
+					} else {
+						for (let j = offsets[i]; j < offsets[i + 1]; j++) {
+							const target = rows[j];
+							x[target] += dx;
+							y[target] += dy;
+							z[target] += dz;
+						}
+					}
+				}
+			}
+		}
+	})
+	.after(SpatialIndex3.rebuild);
+```
+
+Register the wind components and system alongside the configured spatial and kinematics plugins. Attach `SpatialBounds3` and `Velocity3` to bodies that participate in the index. Wind volumes use their own bounds component. The system processes every wind volume in one job because their affected bodies can overlap.
+
+The ECS query filters out pages without velocity columns and checks the published membership revision before binding each batch. The system consumes its result before querying the next volume. See [Access a specific page](/dark-star/guides/ecs/queries/#access-a-specific-page) for the corresponding ECS query API.
+
 ### Overlapping pairs
 
-Collision detection can enumerate overlapping bounds with a single `queryPairs()` call. The returned `SpatialPairResultBuffer` contains two aligned handle columns, `first` and `second`. Each pair appears once with the smaller handle first, and an entity cannot be paired with itself. By default, each pair has at least one moving entity. Pass `includeStaticPairs: true` to include overlaps between two stationary entities, for example when validating level geometry.
+Collision detection can enumerate overlapping bounds with a single `queryOverlaps()` call. The returned `SpatialPairResultBuffer` contains two aligned handle columns, `first` and `second`. Each pair appears once with the smaller handle first, and an entity cannot be paired with itself. By default, each pair has at least one moving entity. Pass `includeStaticPairs: true` to include overlaps between two stationary entities, for example when validating level geometry.
 
 ```ts
 import { read, system } from '@dark-star/ecs';
 import { SpatialIndex3 } from '@dark-star/spatial';
 
 const findCollisionCandidates = system([read(SpatialIndex3)], (spatial) => {
-	const pairs = spatial.queryPairs();
+	const pairs = spatial.queryOverlaps();
 	const { count, first, second } = pairs;
 	for (let row = 0; row < count; row++) {
 		const a = spatial.getEntity(first[row]);
@@ -247,7 +351,7 @@ const validationOptions = {
 };
 
 await world.execute([read(SpatialIndex3), write(ValidationPairs)], (spatial, validationPairs) => {
-	const overlaps = spatial.queryPairs(validationOptions, validationPairs);
+	const overlaps = spatial.queryOverlaps(validationOptions, validationPairs);
 	const { count, first, second } = overlaps;
 	for (let row = 0; row < count; row++) {
 		const a = spatial.getEntity(first[row]);
@@ -367,10 +471,11 @@ When a system needs to retain multiple results at the same time, pass an explici
 | --- | --- |
 | `SpatialResultBuffer` | `queryRadius()`, `queryAabb()`, `queryFrustum()` |
 | `SpatialBatchResultBuffer` | `queryRadii()`, `queryAabbs()` |
-| `SpatialPairResultBuffer` | `queryPairs()` |
+| `SpatialPageResultBuffer` | `queryRadiusPages()`, `queryAabbPages()`, `queryFrustumPages()` |
+| `SpatialPairResultBuffer` | `queryOverlaps()` |
 | `RayResultBuffer` | `raycastAll()` |
 
-Use the first `count` entries in the result columns and compare the buffer's `revision` with the index revision before resolving handles. For batch queries, use `queryCount` and the corresponding `offsets` entries. A buffer constructor can reserve an initial capacity, which is useful when the size of a repeated workload is known. Omit the capacity to let the buffer grow on demand.
+Use the first `count` entries in the result columns and compare the buffer's `revision` with the index revision before resolving handles. For batch queries, use `queryCount` and the corresponding `offsets` entries. For page queries, use `count` for the page columns and `rowCount` for explicit physical rows. A buffer constructor can reserve an initial capacity, which is useful when the size of a repeated workload is known. Omit the capacity to let the buffer grow on demand.
 
 For example, a system can keep the enemy matches while obtaining a second set of matches for buildings in the same bounds. Attach `OverlapSummary` to area volumes and give the volumes a category mask of `SpatialMask.None` so they are excluded from both searches.
 
@@ -483,7 +588,9 @@ class MySpatialStructure {
 
 Return the selected destination after populating its active entries. A caller-supplied result buffer takes precedence over the default. The provided buffers start with zero capacity and grow on demand. A backend can use `SpatialQueryBuffers.nearest(count)` to reserve its default nearest-entity output and overwrite each active entry. Dispose the owned `SpatialQueryBuffers` collection in the structure's resource disposal hook. This releases its retained capacity when the world shuts down.
 
-When implementing `queryPairs()`, use `options?.includeStaticPairs ?? false` to determine whether two entries from the stationary source are eligible to form a pair.
+For page-oriented queries, use `SpatialQueryBuffers.pages` and reset the selected destination to the current published index revision. Retain the source table and page IDs, physical row mapping, and membership revision as part of the index's published entry data. Reserve the page columns with `reservePages()` and explicit row storage with `reserveRows()`. Write each matching page once, using its whole-page flag for a complete match and its offset range for unique partial rows. Include category filtering when determining whole-page matches. Set `count`, `rowCount`, and the trailing offset to the active result lengths. Custom iterable sources that omit page metadata cannot provide page-oriented results.
+
+When implementing `queryOverlaps()`, use `options?.includeStaticPairs ?? false` to determine whether two entries from the stationary source are eligible to form a pair.
 
 ### Incremental updates
 

@@ -65,6 +65,42 @@ describe('QueryResult', () => {
 		});
 
 		expect(count).toBe(table.pages[0].count);
+		expect(shard.getPage(table.id, table.pages[0].id)?.[0]).toBe(table.pages[0].count);
+		expect(shard.getPage(table.id, table.pages[1].id)).toBeUndefined();
+	});
+
+	it('retrieves live typed columns for matching pages and refreshes newly matched tables', () => {
+		const registry = new Registry();
+		const world = { registry, queries: registry.queries, commands: new MainCommandBuffer(registry) };
+		const Position = component({ x: f32 });
+		const Velocity = component({ x: f32 });
+		registry.registerComponent(Position);
+		registry.registerComponent(Velocity);
+		const first = registry.createEntity([Position]);
+		const unrelated = registry.createEntity([Velocity]);
+		const firstTable = registry.getEntityTable(first)!;
+		const unrelatedTable = registry.getEntityTable(unrelated)!;
+		const result = query().with(Position).withAny(Position, Velocity)
+			.select(Entity, write(Position), read(Velocity)).resolve(world);
+
+		const batch = result.getPage(firstTable.id, firstTable.pages[0].id)!;
+		expect(batch[0]).toBe(1);
+		expect(batch[1][0]).toBe(first);
+		expect(batch[3]).toBeUndefined();
+		batch[2].x[0] = 12;
+		expect(registry.getComponent(first, Position)?.x).toBe(12);
+		expect(result.getPage(unrelatedTable.id, unrelatedTable.pages[0].id)).toBeUndefined();
+		expect(result.getPage(firstTable.id, 1000)).toBeUndefined();
+
+		const second = registry.createEntity([Position, Velocity]);
+		registry.setComponent(second, Velocity, { x: 7 });
+		const secondTable = registry.getEntityTable(second)!;
+		const secondBatch = result.getPage(secondTable.id, secondTable.pages[0].id)!;
+		expect(secondBatch).toBe(batch);
+		expect(secondBatch[1][0]).toBe(second);
+		expect(secondBatch[3]?.x[0]).toBe(7);
+		registry.destroyEntity(second);
+		expect(result.getPage(secondTable.id, secondTable.pages[0].id)).toBeUndefined();
 	});
 
 	it('yields undefined for optional components missing in a table', () => {

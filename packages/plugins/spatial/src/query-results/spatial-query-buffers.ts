@@ -3,6 +3,7 @@ import type { EntityId } from '@dark-star/ecs';
 
 import { SpatialResultBuffer } from './spatial-result-buffer';
 import { SpatialBatchResultBuffer } from './spatial-batch-result-buffer';
+import { SpatialPageResultBuffer } from './spatial-page-result-buffer';
 import { SpatialPairResultBuffer } from './spatial-pair-result-buffer';
 import { RayResultBuffer } from './ray-result-buffer';
 import type { RayHit } from './ray-result-buffer';
@@ -39,6 +40,8 @@ export class SpatialQueryBuffers implements Disposable {
 	public readonly matches = new SpatialResultBuffer();
 	/** Destination for batched radius and axis-aligned bounds queries. */
 	public readonly batch = new SpatialBatchResultBuffer();
+	/** Destination for radius, axis-aligned bounds and frustum queries grouped by ECS page. */
+	public readonly pages = new SpatialPageResultBuffer();
 	/** Destination for overlapping-pair queries. */
 	public readonly pairs = new SpatialPairResultBuffer();
 	/** Destination for raycasts returning all intersections. */
@@ -77,6 +80,7 @@ export class SpatialQueryBuffers implements Disposable {
 	public dispose(): void {
 		this.matches.dispose();
 		this.batch.dispose();
+		this.pages.dispose();
 		this.pairs.dispose();
 		this.rays.dispose();
 		this.hit.handle = 0;

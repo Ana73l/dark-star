@@ -3,6 +3,39 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { Entity, QueryBuilder, archetype, component, createWorld, f32, query, read, tag, write } from '@dark-star/ecs';
 
 describe('Page change filters', () => {
+	it('honors change filters and membership revisions when borrowing a page directly', async () => {
+		const Position = component({ x: f32 });
+		const Velocity = component({ x: f32 });
+		await using world = await createWorld().registerComponent(Position).registerComponent(Velocity).build();
+		const changed = query().withChanged(Position).select(read(Position)).resolve(world);
+		const writable = query().with(Position, Velocity).select(read(Position), write(Velocity)).resolve(world);
+		const entity = world.registry.createEntity([Position, Velocity]);
+		const table = world.registry.getEntityTable(entity)!;
+		const page = table.pages[0];
+		const positionColumn = world.registry.getComponentColumnIndex(world.registry.getComponentId(Position), table.id);
+		const velocityColumn = world.registry.getComponentColumnIndex(world.registry.getComponentId(Velocity), table.id);
+		const membership = page.getChangeRevision(0);
+
+		expect(changed.getPage(table.id, page.id, membership)?.[0]).toBe(1);
+		// Looking up one page does not consume an entire independent observation.
+		expect([...changed]).toHaveLength(1);
+		expect(changed.getPage(table.id, page.id)).toBeUndefined();
+		const positionRevision = page.getChangeRevision(positionColumn);
+		const velocityRevision = page.getChangeRevision(velocityColumn);
+		await world.tick();
+		const [count, , velocity] = writable.getPage(table.id, page.id, membership)!;
+		expect(count).toBe(1);
+		velocity.x[0] = 8;
+		expect(page.getChangeRevision(positionColumn)).toBe(positionRevision);
+		expect(page.getChangeRevision(velocityColumn)).toBeGreaterThan(velocityRevision);
+		expect(world.registry.getComponent(entity, Velocity)?.x).toBe(8);
+
+		world.registry.createEntity([Position, Velocity]);
+		expect(writable.getPage(table.id, page.id, membership)).toBeUndefined();
+		expect(writable.getPage(table.id, page.id)?.[0]).toBe(2);
+		expect(changed.getPage(table.id, page.id)?.[0]).toBe(2);
+	});
+
 	it('watches data without selecting it and distinguishes all, any, and unchanged', async () => {
 		const Position = component({ x: f32 });
 		const Velocity = component({ speed: f32 });

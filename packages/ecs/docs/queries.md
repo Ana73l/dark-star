@@ -74,6 +74,46 @@ const move = movement.system((rows) => {
 });
 ```
 
+## Access a specific page
+
+An application that already knows which ECS pages it needs can retrieve their selected component columns through `getPage()`. This is useful for spatial indexes, visibility queries, simulation regions, and other algorithms that produce page selections. Table IDs identify archetype tables within a world, and page IDs identify storage pages within a table. An entity's physical row index addresses every component column in that page.
+
+```ts
+const batch = rows.getPage(tableId, pageId);
+
+if (batch) {
+	const [count, positions, velocities] = batch;
+	const { x } = positions;
+	const { x: speed } = velocities;
+
+	for (let row = 0; row < count; row++) {
+		x[row] += speed[row];
+	}
+}
+```
+
+In this example, `rows` is the resolved movement selector from [Match component combinations](#match-component-combinations). The method returns a tuple with the same shape as normal batch iteration. The first entry is the active row count, followed by the selected columns in declaration order. The underlying columns refer directly to ECS storage, and the query reuses its tuple for successive lookups. Consume the tuple before performing another lookup on the same result or making structural changes.
+
+A spatial selection can also supply individual physical row indices for partially matching pages. Retrieve each page once and index its columns with the matching row indices. For entirely matching pages, iterate the active count as usual. See the [wind-volume example](/dark-star/plugins/spatial/#page-oriented-queries) for a complete system using this approach.
+
+### Page membership revisions
+
+When a cached selection stores physical row indices, additions, removals and entity relocation can change which entities those indices identify. A revision-tracked source can record the page's membership revision with its selection. Pass that revision as the optional third argument when retrieving the page.
+
+```ts
+const batch = rows.getPage(tableId, pageId, membershipRevision);
+```
+
+The method returns `undefined` if the table or page is missing, the page is empty, the filter excludes it, the page belongs to a different shard, or its membership revision differs from the supplied revision. Optional component columns can be `undefined` inside a successful batch. A membership revision is meaningful when revision tracking was enabled before the selection was captured. Keep page selections within their own world and consume them while their published membership remains current.
+
+### Access and scheduling
+
+`getPage()` uses the selector's declared read and write access, so the scheduler can account for the component columns it returns. Borrowing a writable page marks its selected writable columns as potentially changed, just as batch iteration does. Change-filtered results respect their current checkpoint, and a direct lookup leaves standalone observation completion to normal full iteration.
+
+Parallel query systems receive a cursor restricted to their assigned pages. Direct lookup through that cursor can retrieve only pages in its current shard. A writable secondary query can access pages beyond the primary query, so the scheduler applies the usual parallel-query access rules.
+
+Direct page lookup is available on regular component query results and their parallel cursors. Relationship queries use their row-range iteration and binding APIs.
+
 ## Iterate row views
 
 An editor can read the names and health of a handful of selected entities through `each()`. The callback runs once per matching entity and receives its views in selection order. The same property access works with both storage layouts, so this system can read an AoS name and SoA health together.

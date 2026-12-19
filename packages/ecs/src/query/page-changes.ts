@@ -123,6 +123,21 @@ export class PageChanges {
 	}
 
 	/**
+	 * Tests an individual page against the current consumer checkpoint.
+	 *
+	 * @remarks Direct page lookups may visit only part of the query. They do
+	 * not acknowledge a completed standalone observation.
+	 *
+	 * @param table - Table supplying the watched columns.
+	 * @param page - Page whose revisions are tested.
+	 * @returns Whether the page satisfies the change filter.
+	 */
+	public matches(table: ReadonlyTable, page: ReadonlyTablePage): boolean {
+		const checkpoint = this.#systemId < 0 ? this.#checkpoint : this.#world.revisions.checkpoint(this.#systemId);
+		return this.#matches(table, page, checkpoint);
+	}
+
+	/**
 	 * Seals the revision visible to a standalone query before it begins iteration.
 	 *
 	 * @returns The revision to acknowledge on completion, or zero for a system-bound query.

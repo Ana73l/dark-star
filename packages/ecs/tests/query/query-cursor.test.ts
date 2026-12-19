@@ -1,12 +1,37 @@
 import { describe, expect, it } from 'vitest';
 
 import { f32 } from '@dark-star/schema';
-import { Registry, component } from '@dark-star/entities';
+import { Registry, ReadonlyTable, component } from '@dark-star/entities';
 
 import { query } from '../../src/query/query-builder';
 import { MainCommandBuffer } from '../../src/commands/command-buffer';
 
 describe('QueryCursor', () => {
+	it('uses original page IDs and keeps direct page lookup within the cursor shard', () => {
+		const registry = new Registry();
+		const world = { registry, queries: registry.queries, commands: new MainCommandBuffer(registry) };
+		const Position = component({ x: f32 });
+		registry.registerComponent(Position);
+		const first = registry.createEntity([Position]);
+		const table = registry.getEntityTable(first)!;
+		registry.createEntity(table.pageCapacity, [Position]);
+		const cursor = query().with(Position).select(Position).resolve(world).createCursor();
+		const shard = new ReadonlyTable(table.id, table.type, table.columnLayout, table.pageCapacity, table.pageBufferSize);
+		shard.pages.push(table.pages[1]);
+		cursor.setTables([shard]);
+
+		expect(cursor.getPage(table.id, table.pages[0].id)).toBeUndefined();
+		const batch = cursor.getPage(table.id, table.pages[1].id)!;
+		expect(batch[0]).toBe(1);
+		batch[1].x[0] = 9;
+		expect(cursor.getPage(table.id, table.pages[1].id)).toBe(batch);
+
+		shard.pages[0] = table.pages[0];
+		cursor.setTables([shard]);
+		expect(cursor.getPage(table.id, table.pages[1].id)).toBeUndefined();
+		expect(cursor.getPage(table.id, table.pages[0].id)?.[0]).toBe(table.pageCapacity);
+	});
+
 	it('handles optional columns when rebinding full tables and page subsets', () => {
 		const registry = new Registry();
 		const world = { registry, queries: registry.queries, commands: new MainCommandBuffer(registry) };

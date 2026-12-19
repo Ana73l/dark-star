@@ -3,7 +3,7 @@ import type { EntityId, ResourceChanges, ResourceLifecycle } from '@dark-star/ec
 import type { SpatialMaintenance } from '../spatial-maintenance';
 import type {
 	RayHit, RayResultBuffer, SpatialBatchResultBuffer, SpatialEntityColumn,
-	SpatialPairQuery, SpatialPairResultBuffer, SpatialResultBuffer
+	SpatialPageResultBuffer, SpatialPairQuery, SpatialPairResultBuffer, SpatialResultBuffer
 } from '../query-results';
 import type { SpatialQueryMasks } from '../spatial-category';
 import type { SpatialRows } from '../index-sources/spatial-source';
@@ -71,6 +71,39 @@ export interface SpatialQueries3 {
 	queryAabb(bounds: Bounds3, mask?: number, out?: SpatialResultBuffer): SpatialResultBuffer;
 
 	/**
+	 * Finds sphere intersections grouped by their source ECS pages.
+	 *
+	 * @remarks Emit each matching page once. A whole-page result is valid only
+	 * when every active row satisfies the radius and category filter. Partial
+	 * results contain unique physical row indices at the published membership
+	 * revision. Requires a page-aware source.
+	 *
+	 * @param x - X coordinate of the sphere's center.
+	 * @param y - Y coordinate of the sphere's center.
+	 * @param z - Z coordinate of the sphere's center.
+	 * @param radius - Nonnegative sphere radius.
+	 * @param mask - Categories to include.
+	 * @param out - Optional independent destination for matching pages.
+	 * @returns The populated page result buffer.
+	 * @throws If the configured source does not expose page identities and membership revisions.
+	 */
+	queryRadiusPages(x: number, y: number, z: number, radius: number, mask?: number, out?: SpatialPageResultBuffer): SpatialPageResultBuffer;
+
+	/**
+	 * Finds overlapping boxes grouped by their source ECS pages.
+	 *
+	 * @remarks Uses the same whole-page, partial-row and category semantics as
+	 * {@link SpatialQueries3.queryRadiusPages}. Requires a page-aware source.
+	 *
+	 * @param bounds - Query box in world coordinates.
+	 * @param mask - Categories to include.
+	 * @param out - Optional independent destination for matching pages.
+	 * @returns The populated page result buffer.
+	 * @throws If the configured source does not expose page identities and membership revisions.
+	 */
+	queryAabbPages(bounds: Bounds3, mask?: number, out?: SpatialPageResultBuffer): SpatialPageResultBuffer;
+
+	/**
 	 * Resolves the nearest indexed entity for each search center in a batch.
 	 * @remarks The first `count` entries of each input column are active. Write
 	 * one full entity ID per query, using `NIL_ID` for misses. When no output
@@ -126,7 +159,7 @@ export interface SpatialQueries3 {
 	 * @param out - Optional independent destination for overlapping pairs.
 	 * @returns The populated pair result buffer.
 	 */
-	queryPairs(options?: SpatialPairQuery, out?: SpatialPairResultBuffer): SpatialPairResultBuffer;
+	queryOverlaps(options?: SpatialPairQuery, out?: SpatialPairResultBuffer): SpatialPairResultBuffer;
 
 	/**
 	 * Finds indexed bounds intersecting a convex viewing frustum.
@@ -140,6 +173,22 @@ export interface SpatialQueries3 {
 	 * @returns The populated result buffer.
 	 */
 	queryFrustum(planes: ArrayLike<number>, mask?: number, out?: SpatialResultBuffer): SpatialResultBuffer;
+
+	/**
+	 * Finds bounds intersecting a viewing frustum, grouped by source ECS page.
+	 *
+	 * @remarks Plane layout and half-space semantics match
+	 * {@link SpatialQueries3.queryFrustum}. Emit an entire page when every active
+	 * row satisfies the frustum and category mask, or its matching physical
+	 * row indices otherwise. Requires a page-aware source.
+	 *
+	 * @param planes - Six inward-facing world-space frustum planes.
+	 * @param mask - Categories to include.
+	 * @param out - Optional independent destination for matching pages.
+	 * @returns The populated page result buffer.
+	 * @throws If the configured source does not expose page identities and membership revisions.
+	 */
+	queryFrustumPages(planes: ArrayLike<number>, mask?: number, out?: SpatialPageResultBuffer): SpatialPageResultBuffer;
 
 	/**
 	 * Finds the closest intersection of a ray with indexed bounds.

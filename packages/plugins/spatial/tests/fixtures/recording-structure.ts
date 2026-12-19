@@ -4,14 +4,14 @@ import type { EntityId } from '@dark-star/ecs';
 import { SpatialMask, SpatialQueryBuffers } from '../../src';
 import type {
 	Bounds2, Bounds2Columns, Bounds3Columns, Ray2, RayHit, RayResultBuffer, Radius2Columns,
-	SpatialEntityColumn, SpatialPairQuery, SpatialQueryMasks, SpatialResultBuffer,
+	SpatialEntityColumn, SpatialPageResultBuffer, SpatialPairQuery, SpatialQueryMasks, SpatialResultBuffer,
 	SpatialRows, SpatialStructure2, SpatialStructure3
 } from '../../src';
 
 /**
  * Records the maintenance calls and row data supplied to a consumer implementation.
  */
-class RecordingStructure<TBounds extends Bounds2Columns> implements SpatialStructure2<number>, SpatialStructure3<number> {
+class RecordingStructure<TBounds extends Bounds2Columns> {
 	public readonly calls: string[] = [];
 	public readonly entries: { entity: EntityId; mask: number; stationary: boolean; minX: number }[] = [];
 	public revision = 0;
@@ -92,6 +92,15 @@ class RecordingStructure<TBounds extends Bounds2Columns> implements SpatialStruc
 		return out;
 	}
 
+	protected resetPageResults(out = this.#buffers.pages): SpatialPageResultBuffer {
+		out.reset(this.revision);
+		return out;
+	}
+
+	public queryAabbPages(_bounds: Bounds2, _mask?: number, out?: SpatialPageResultBuffer): SpatialPageResultBuffer {
+		return this.resetPageResults(out);
+	}
+
 	public nearestBatch(
 		count: number,
 		_searches: Radius2Columns,
@@ -116,7 +125,7 @@ class RecordingStructure<TBounds extends Bounds2Columns> implements SpatialStruc
 		return out;
 	}
 
-	public queryPairs(_options?: SpatialPairQuery, out = this.#buffers.pairs) {
+	public queryOverlaps(_options?: SpatialPairQuery, out = this.#buffers.pairs) {
 		out.reset(this.revision);
 		return out;
 	}
@@ -124,6 +133,10 @@ class RecordingStructure<TBounds extends Bounds2Columns> implements SpatialStruc
 	public queryFrustum(_planes: ArrayLike<number>, _mask?: number, out = this.#buffers.matches): SpatialResultBuffer {
 		out.reset(this.revision);
 		return out;
+	}
+
+	public queryFrustumPages(_planes: ArrayLike<number>, _mask?: number, out?: SpatialPageResultBuffer): SpatialPageResultBuffer {
+		return this.resetPageResults(out);
 	}
 
 	public raycast(): RayHit | undefined {
@@ -136,5 +149,18 @@ class RecordingStructure<TBounds extends Bounds2Columns> implements SpatialStruc
 	}
 }
 
-export class RecordingStructure2 extends RecordingStructure<Bounds2Columns> {}
-export class RecordingStructure3 extends RecordingStructure<Bounds3Columns> {}
+export class RecordingStructure2 extends RecordingStructure<Bounds2Columns> implements SpatialStructure2<number> {
+	public queryRadiusPages(
+		_x: number, _y: number, _radius: number, _mask?: number, out?: SpatialPageResultBuffer
+	): SpatialPageResultBuffer {
+		return this.resetPageResults(out);
+	}
+}
+
+export class RecordingStructure3 extends RecordingStructure<Bounds3Columns> implements SpatialStructure3<number> {
+	public queryRadiusPages(
+		_x: number, _y: number, _z: number, _radius: number, _mask?: number, out?: SpatialPageResultBuffer
+	): SpatialPageResultBuffer {
+		return this.resetPageResults(out);
+	}
+}

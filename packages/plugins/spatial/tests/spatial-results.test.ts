@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { createWorld, component, f32, NIL_ID, query, read, resource, u64, write } from '@dark-star/ecs';
+import { createWorld, component, f32, NIL_ID, query, read, resource, system, tag, u64, write } from '@dark-star/ecs';
 
 import {
-	RayResultBuffer, Spatial3, SpatialBatchResultBuffer, SpatialCategory, SpatialIndex3,
+	RayResultBuffer, Spatial3, SpatialBatchResultBuffer, SpatialBounds3, SpatialCategory, SpatialIndex3, SpatialPageResultBuffer,
 	SpatialPairResultBuffer, SpatialQueryBuffers, SpatialResultBuffer
 } from '../src';
+import type { Bounds3 } from '../src';
 import { RecordingStructure3 } from './fixtures/recording-structure';
 
 describe('Spatial result buffers', () => {
@@ -76,6 +77,55 @@ describe('Spatial result buffers', () => {
 		expect(results.revision).toBe(4);
 	});
 
+	it('retains whole-page and partial-row entries when page result storage grows', () => {
+		const results = new SpatialPageResultBuffer(2, 3);
+		results.reset(12);
+		results.count = 2;
+		results.rowCount = 3;
+		results.tableIds.set([7, 7]);
+		results.pageIds.set([0, 3]);
+		results.membershipRevisions.set([9, 10]);
+		results.wholePages.set([1, 0]);
+		results.offsets.set([0, 0, 3]);
+		results.rows.set([2, 18, 42]);
+		const pages = results.pageIds;
+		const rows = results.rows;
+		results.reservePages(2);
+		results.reserveRows(3);
+		expect(results.pageIds).toBe(pages);
+		expect(results.rows).toBe(rows);
+		results.reservePages(4);
+		results.reserveRows(6);
+		expect([...results.tableIds.subarray(0, 2)]).toEqual([7, 7]);
+		expect([...results.pageIds.subarray(0, 2)]).toEqual([0, 3]);
+		expect([...results.membershipRevisions.subarray(0, 2)]).toEqual([9, 10]);
+		expect([...results.wholePages.subarray(0, 2)]).toEqual([1, 0]);
+		expect([...results.offsets.subarray(0, 3)]).toEqual([0, 0, 3]);
+		expect([...results.rows.subarray(0, 3)]).toEqual([2, 18, 42]);
+		expect(results.count).toBe(2);
+		expect(results.rowCount).toBe(3);
+		expect(results.revision).toBe(12);
+
+		results.reset(13);
+		expect(results.count).toBe(0);
+		expect(results.rowCount).toBe(0);
+		expect(results.offsets[0]).toBe(0);
+		expect(results.revision).toBe(13);
+		expect(results.rows.length).toBeGreaterThanOrEqual(6);
+		results[Symbol.dispose]();
+		expect(results.tableIds.length).toBe(0);
+		expect(results.pageIds.length).toBe(0);
+		expect(results.membershipRevisions.length).toBe(0);
+		expect(results.wholePages.length).toBe(0);
+		expect([...results.offsets]).toEqual([0]);
+		expect(results.rows.length).toBe(0);
+		expect(results.revision).toBe(0);
+		results.reservePages(1);
+		results.reserveRows(1);
+		expect(results.offsets.length).toBe(2);
+		expect(results.rows.length).toBe(1);
+	});
+
 	it('allocates nearest-entity storage on demand and retains its capacity', () => {
 		const buffers = new SpatialQueryBuffers();
 		const initial = buffers.nearest(3);
@@ -137,6 +187,8 @@ describe('Spatial result buffers', () => {
 		buffers.matches.reserve(32);
 		buffers.batch.reset(5, 32);
 		buffers.batch.reserve(64);
+		buffers.pages.reservePages(16);
+		buffers.pages.reserveRows(64);
 		buffers.pairs.reserve(32);
 		buffers.rays.reserve(32);
 		buffers.nearest(32);
@@ -148,6 +200,9 @@ describe('Spatial result buffers', () => {
 		expect(buffers.matches.handles.length).toBe(0);
 		expect(buffers.batch.handles.length).toBe(0);
 		expect([...buffers.batch.offsets]).toEqual([0]);
+		expect(buffers.pages.tableIds.length).toBe(0);
+		expect(buffers.pages.rows.length).toBe(0);
+		expect([...buffers.pages.offsets]).toEqual([0]);
 		expect(buffers.pairs.first.length).toBe(0);
 		expect(buffers.pairs.second.length).toBe(0);
 		expect(buffers.rays.handles.length).toBe(0);
@@ -214,17 +269,25 @@ describe('Spatial result buffers', () => {
 		expect(matches.queryCount).toBe(2);
 		expect(independent.queryCount).toBe(1);
 
-		const pairs = index.queryPairs();
+		const pairs = index.queryOverlaps();
 		expect(pairs).toBeInstanceOf(SpatialPairResultBuffer);
-		expect(index.queryPairs({ includeStaticPairs: true })).toBe(pairs);
+		expect(index.queryOverlaps({ includeStaticPairs: true })).toBe(pairs);
 		const independentPairs = new SpatialPairResultBuffer();
-		expect(index.queryPairs(undefined, independentPairs)).toBe(independentPairs);
-		expect(other.queryPairs()).not.toBe(pairs);
+		expect(index.queryOverlaps(undefined, independentPairs)).toBe(independentPairs);
+		expect(other.queryOverlaps()).not.toBe(pairs);
 
 		const box = { minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 };
 		const single = index.queryAabb(box);
 		expect(single).toBeInstanceOf(SpatialResultBuffer);
 		expect(index.queryFrustum(new Float32Array(24))).toBe(single);
+		const pages = index.queryAabbPages(box);
+		expect(pages).toBeInstanceOf(SpatialPageResultBuffer);
+		expect(pages.revision).toBe(index.revision);
+		expect(index.queryRadiusPages(0, 0, 0, 10)).toBe(pages);
+		expect(index.queryFrustumPages(new Float32Array(24))).toBe(pages);
+		expect(other.queryAabbPages(box)).not.toBe(pages);
+		const independentPages = new SpatialPageResultBuffer();
+		expect(index.queryAabbPages(box, undefined, independentPages)).toBe(independentPages);
 		const ray = { originX: 0, originY: 0, originZ: 0, directionX: 1, directionY: 0, directionZ: 0, maxDistance: 1 };
 		expect(index.raycast(ray)).toBeUndefined();
 		expect(index.raycastAll(ray)).toBeInstanceOf(RayResultBuffer);
@@ -259,5 +322,88 @@ describe('Spatial result buffers', () => {
 		world.registry.setComponent(entity, Target, { entity: 42n });
 		await world.tick();
 		expect(world.registry.getComponent(entity, Target)?.entity).toBe(NIL_ID);
+	});
+
+	it('processes entire matching pages and partial rows through the declared ECS query', async () => {
+		class PageStructure extends RecordingStructure3 {
+			public override prepare(): void {
+				// Activate membership revisions before the source is collected.
+				void this.rows.moving.pages;
+				super.prepare();
+			}
+
+			// A linear page scan is sufficient for exercising the result contract.
+			public override queryAabbPages(bounds: Bounds3, _mask?: number, out = this.resetPageResults()): SpatialPageResultBuffer {
+				out.reset(this.revision);
+				for (const page of this.rows.moving.pages!) {
+					const start = out.rowCount;
+					for (let row = 0; row < page.count; row++) {
+						const source = page.bounds;
+						if (source.minX[row] <= bounds.maxX && source.maxX[row] >= bounds.minX &&
+							source.minY[row] <= bounds.maxY && source.maxY[row] >= bounds.minY &&
+							source.minZ[row] <= bounds.maxZ && source.maxZ[row] >= bounds.minZ) {
+							out.reserveRows(out.rowCount + 1);
+							out.rows[out.rowCount++] = row;
+						}
+					}
+					const count = out.rowCount - start;
+					if (count === 0) {
+						continue;
+					}
+
+					out.reservePages(out.count + 1);
+					const entry = out.count++;
+					out.tableIds[entry] = page.tableId;
+					out.pageIds[entry] = page.pageId;
+					out.membershipRevisions[entry] = page.membershipRevision;
+					out.wholePages[entry] = Number(count === page.count);
+					if (count === page.count) {
+						out.rowCount = start;
+					}
+					out.offsets[entry + 1] = out.rowCount;
+				}
+				return out;
+			}
+		}
+
+		const Velocity = component({ x: f32 });
+		const WholeGroup = tag();
+		const bodies = query().with(Velocity).select(write(Velocity));
+		const apply = system([read(SpatialIndex3), bodies], (spatial, bodies) => {
+			const matches = spatial.queryAabbPages({ minX: 0, minY: 0, minZ: 0, maxX: 10, maxY: 10, maxZ: 10 });
+			for (let i = 0; i < matches.count; i++) {
+				const batch = bodies.getPage(matches.tableIds[i], matches.pageIds[i], matches.membershipRevisions[i]);
+				if (!batch) {
+					continue;
+				}
+				const [count, velocity] = batch;
+				const x = velocity.x;
+				if (matches.wholePages[i]) {
+					for (let row = 0; row < count; row++) {
+						x[row] += 5;
+					}
+				} else {
+					for (let j = matches.offsets[i]; j < matches.offsets[i + 1]; j++) {
+						x[matches.rows[j]] += 5;
+					}
+				}
+			}
+		}).after(SpatialIndex3.rebuild);
+		await using world = await createWorld()
+			.addPlugin(Spatial3(PageStructure))
+			.registerComponent(Velocity)
+			.registerComponent(WholeGroup)
+			.registerSystem(apply)
+			.build();
+		const partial = world.registry.createEntity([SpatialBounds3, Velocity]);
+		const excluded = world.registry.createEntity([SpatialBounds3, Velocity]);
+		const whole = world.registry.createEntity([SpatialBounds3, Velocity, WholeGroup]);
+		world.registry.createEntity([SpatialBounds3]);
+		world.registry.setComponent(excluded, SpatialBounds3, { minX: 20, maxX: 21 });
+		await world.tick();
+
+		expect(world.registry.getComponent(partial, Velocity)?.x).toBe(5);
+		expect(world.registry.getComponent(excluded, Velocity)?.x).toBe(0);
+		expect(world.registry.getComponent(whole, Velocity)?.x).toBe(5);
 	});
 });
