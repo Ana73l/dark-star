@@ -88,11 +88,68 @@ The default resource descriptors resolve to the configured instance on each exec
 | `nearest()` | Find the closest entity within a search radius. |
 | `queryRadius()` | Find bounds intersecting a circle or sphere. |
 | `queryAabb()` | Find bounds overlapping the given rectangle or box. |
+| `nearestBatch()` | Find one nearest entity per search center, writing entity IDs into a supplied buffer. |
+| `queryRadii()` | Find matches for multiple circles or spheres in one batch. |
+| `queryAabbs()` | Find matches for multiple axis-aligned bounds in one batch. |
+| `queryPairs()` | Enumerate unique pairs of overlapping bounds. |
 | `queryFrustum()` | Find bounds intersecting a viewing frustum (3D). |
 | `raycast()` | Find the nearest ray intersection. |
 | `raycastAll()` | Find all ray intersections. |
 
 Multi-result operations write to reusable `SpatialResults` or `RayResults` buffers. Use the first `count` entries and resolve their handles while the result revision matches the index revision.
+
+### Batch queries
+
+Systems that search around many entities can pass raw component columns directly to the spatial index. `nearestBatch()` writes one entity ID per input row to a `BigUint64Array`, using `NIL_ID` when a search has no match. `queryRadii()` and `queryAabbs()` use `SpatialBatchResults`, which stores all matching handles in a contiguous buffer. The matches for query `i` occupy the range from `offsets[i]` up to `offsets[i + 1]`. An empty result has two equal offsets.
+
+Each operation accepts an optional category mask for the whole batch or an array of masks aligned with the input rows. The caller supplies the active count, so spare capacity in the input columns is ignored.
+
+```ts
+import { query, read } from '@dark-star/ecs';
+import { SpatialBatchResults, SpatialBounds3, SpatialIndex3 } from '@dark-star/spatial';
+
+const matches = new SpatialBatchResults(256, 4096);
+const findOverlaps = query()
+	.with(SpatialBounds3)
+	.select(read(SpatialBounds3))
+	.system([read(SpatialIndex3)], (rows, spatial) => {
+		for (const [count, bounds] of rows) {
+			spatial.queryAabbs(count, bounds, matches);
+			const { offsets, handles } = matches;
+			for (let row = 0; row < count; row++) {
+				for (let hit = offsets[row]; hit < offsets[row + 1]; hit++) {
+					const entity = spatial.getEntity(handles[hit]);
+					// Process the matching entity for this row.
+				}
+			}
+		}
+	})
+	.after(SpatialIndex3.rebuild);
+```
+
+### Overlapping pairs
+
+Collision detection can enumerate overlapping bounds with a single `queryPairs()` call. The `SpatialPairResults` buffer contains two aligned handle columns, `first` and `second`. Each pair appears once with the smaller handle first, and an entity cannot be paired with itself. Pass `includeStaticPairs: false` to exclude overlaps between two stationary entities when only moving interactions matter.
+
+```ts
+import { read, system } from '@dark-star/ecs';
+import { SpatialIndex3, SpatialPairResults } from '@dark-star/spatial';
+
+const pairs = new SpatialPairResults(4096);
+const options = { includeStaticPairs: false };
+const findCollisionCandidates = system([read(SpatialIndex3)], (spatial) => {
+	spatial.queryPairs(pairs, options);
+	const { count, first, second } = pairs;
+	for (let row = 0; row < count; row++) {
+		const a = spatial.getEntity(first[row]);
+		const b = spatial.getEntity(second[row]);
+		// Test the actual collider shapes of the candidate pair.
+	}
+})
+	.after(SpatialIndex3.rebuild);
+```
+
+The pair options also accept `mask`, `startHandle`, and `endHandle`. The half-open handle interval applies to the smaller handle of each pair, so independent workers can enumerate disjoint ranges using separate output buffers without returning duplicate pairs. The results describe broad-phase AABB overlaps. Shape-specific collision detection belongs to the consuming system.
 
 ### Multiple indexes
 
@@ -138,6 +195,18 @@ const findNearby = system([read(SpatialIndex3)], (index) => {
 ## Implement a spatial structure
 
 Implement `SpatialStructure2` or `SpatialStructure3` with a constructor accepting the source rows and configuration. Implementations control their storage and maintenance partitions, and use the [resource lifecycle](/dark-star/guides/ecs/resources/) and change hooks to initialize and distribute shared memory. The plugin schedules the maintenance stages in dependency order and supports both single-threaded and multithreaded worlds.
+
+### Incremental updates
+
+The default query sources and custom whole-page query selectors expose an optional `pages` collection on `moving` and `stationary`. Every active page provides its `tableId`, `pageId`, row count, entity IDs, raw bounds and category columns, and `membershipRevision`, `boundsRevision`, and `categoryRevision` values. A missing category column has no category revision.
+
+Accessing a page collection on the main thread activates revision tracking for the world. Read the collection during initialization or preparation before distributing revision-based work to workers. The first collection establishes the backend's revision baseline. Subsequent observations can detect writes recorded since activation. Raw batch iteration alone does not activate revision tracking.
+
+A backend can cache its last completed revisions for each page and collect only pages whose membership or relevant component revisions have changed. A membership revision can change even when the row count stays the same, for example when one entity is removed and another takes its place. Enumerate the page collection to detect new and removed pages. Workers can retrieve a page directly with `pages.get(tableId, pageId)` using the IDs assigned during preparation. The page views refer to live ECS data, so copy the revision numbers when recording a completed update.
+
+Custom iterable sources can supply their own page collection. A source without page metadata can still be processed through its existing raw batch iterator.
+
+When no entries require collection or construction, expose an empty partition collection for that stage. The ECS executes no partition callbacks for empty collections and runs a single-job stage locally. Multiple independent jobs can execute concurrently using the available workers. The prepare, merge, and finish hooks continue to run in order, and the backend can retain its published revision while its index remains valid.
 
 ## API reference
 

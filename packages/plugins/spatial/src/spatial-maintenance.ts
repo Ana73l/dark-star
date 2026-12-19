@@ -8,7 +8,7 @@ import type { ResourcePartitions } from '@dark-star/ecs';
  */
 export interface SpatialCollectPartition {
 	/** Collects or updates the indexed entries belonging to this region. */
-	collect(): void;
+	collect(): void | Promise<void>;
 }
 
 /**
@@ -19,7 +19,7 @@ export interface SpatialCollectPartition {
  */
 export interface SpatialBuildPartition {
 	/** Builds or updates the index data belonging to this region. */
-	build(): void;
+	build(): void | Promise<void>;
 }
 
 /**
@@ -30,7 +30,8 @@ export interface SpatialBuildPartition {
  * merge, and finish run on main. Collection and build distribute resource
  * partitions across the available threads. Single-threaded worlds execute the
  * same stages locally. Implementations choose their own storage and partition
- * layout and must publish changes to worker-local views through their resource
+ * layout. An empty partition collection produces no invocations. Implementations
+ * must publish changes to worker-local views through their resource
  * change hooks whenever shared storage or partition mappings change.
  */
 export interface SpatialMaintenance {
@@ -53,14 +54,14 @@ export interface SpatialMaintenance {
 	 * Prepares collection work on main. Account for changes to source membership,
 	 * bounds, shared storage, and world-local source views.
 	 */
-	prepare(): void;
+	prepare(): void | Promise<void>;
 	/**
 	 * Combines completed collection work and prepares the build partitions on main.
 	 */
-	merge(): void;
+	merge(): void | Promise<void>;
 	/**
 	 * Publishes the completed index on main after all build work finishes.
 	 * Update its revision and any resource changes needed by worker readers.
 	 */
-	finish(): void;
+	finish(): void | Promise<void>;
 }

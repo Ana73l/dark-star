@@ -7,8 +7,9 @@
 export * from './spatial-category.component';
 export * from './spatial-category';
 export * from './spatial-static.component';
-export * from './spatial-results';
-export * from './spatial-source';
+export * from './query-results';
+export * from './index-sources/spatial-source';
+export { withSpatialPages } from './index-sources/query-spatial-pages';
 export * from './spatial-maintenance';
 export * from './spatial-index';
 

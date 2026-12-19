@@ -23,7 +23,12 @@ import type { SpatialStructureClass2 } from './spatial-structure2';
  */
 export function Spatial2<TOptions, TChanges>(
 	Structure: SpatialStructureClass2<TOptions, TChanges>,
-	options?: TOptions
+	options: NoInfer<TOptions>
+): Plugin;
+/** Installs a structure whose constructor accepts no configuration. */
+export function Spatial2<TChanges>(
+	Structure: SpatialStructureClass2<undefined, TChanges>,
+	options?: undefined
 ): Plugin;
 /**
  * Installs multiple independently configured 2D spatial indexes.
@@ -42,7 +47,7 @@ export function Spatial2<TOptions, TChanges>(
 		let indexes: readonly SpatialIndexDescriptor2[];
 		if (typeof structureOrIndexes === 'function') {
 			builder.registerResource(SpatialIndex2, (moving, stationary) =>
-				new structureOrIndexes({ moving, stationary }, options)
+				new structureOrIndexes({ moving, stationary }, options as TOptions)
 			);
 			indexes = [SpatialIndex2];
 		} else {

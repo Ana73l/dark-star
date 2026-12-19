@@ -85,9 +85,15 @@ Both factories also accept a custom source containing worker-resolvable paramete
 
 Index resources expose a common interface for nearest-entity, radius, axis-aligned bounds, and ray queries. The 3D interface additionally supports frustum queries. `SpatialResults` and `RayResults` provide reusable typed-array buffers for multi-hit queries. Resolve the returned index-local handles with `getEntity()` while the result revision is current.
 
+Bulk queries accept raw column data and an active count. `nearestBatch()` writes full entity IDs to a `BigUint64Array`, while `queryRadii()` and `queryAabbs()` write compressed results to a `SpatialBatchResults` buffer. Use `offsets[i]` and `offsets[i + 1]` to locate the matches for input query `i`. `queryPairs()` writes unique overlapping handle pairs to a `SpatialPairResults` buffer. Category masks, stationary-pair filtering, and disjoint handle ranges support broad-phase collision workloads.
+
 ## Spatial structure implementations
 
 A structure receives its thread-local source views and configuration in its constructor. The spatial plugin runs its prepare, collect, merge, build, and finish stages through ECS systems. Collection and build use resource partitions to distribute work across ECS workers. Implementations publish shared storage and partition changes through the resource change hooks and manage their storage through the resource lifecycle.
+
+Whole-page query sources expose `rows.moving.pages` and `rows.stationary.pages`. Each active page has stable table and page IDs, raw column views, and separate revisions for membership, bounds, and categories. Accessing the page collection on main activates revision tracking. Access it during initialization or preparation before collecting changed pages on workers. Backends can cache completed revisions to collect only changed pages, and workers can retrieve pages directly with `pages.get(tableId, pageId)`. Custom iterable sources may omit page metadata.
+
+The ECS schedules active collection and build partitions automatically, skipping empty collections and executing single-job stages locally. Backends can retain the published revision while the index remains valid. Query consumers should order their systems after the index's `rebuild` system.
 
 ## License
 

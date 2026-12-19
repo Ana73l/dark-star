@@ -1,7 +1,7 @@
 import { assert } from '@dark-star/ecs';
 
 import { SpatialIndexDescriptor } from '../spatial-index';
-import type { SpatialSource } from '../spatial-source';
+import type { SpatialSource } from '../index-sources/spatial-source';
 
 import type { Bounds3Columns } from './bounds3';
 import { DefaultSpatialSource3 } from './spatial-source3';
@@ -41,11 +41,21 @@ export const SpatialIndex3: SpatialIndexDescriptor3 = new SpatialIndexDescriptor
  * @param source - Worker-resolvable parameters selecting the indexed rows.
  * @returns A resource descriptor for the configured index.
  */
-export const spatialIndex3 = <TOptions, TChanges>(
+export function spatialIndex3<TOptions, TChanges>(
+	Structure: SpatialStructureClass3<TOptions, TChanges>,
+	options: NoInfer<TOptions>,
+	source?: SpatialSource<Bounds3Columns>
+): SpatialIndexDescriptor3;
+/** Declares an index whose constructor accepts no configuration. */
+export function spatialIndex3<TChanges>(
+	Structure: SpatialStructureClass3<undefined, TChanges>,
+	options?: undefined,
+	source?: SpatialSource<Bounds3Columns>
+): SpatialIndexDescriptor3;
+export function spatialIndex3<TOptions, TChanges>(
 	Structure: SpatialStructureClass3<TOptions, TChanges>,
 	options?: TOptions,
 	source: SpatialSource<Bounds3Columns> = DefaultSpatialSource3
-): SpatialIndexDescriptor3 => new SpatialIndexDescriptor(
-	source,
-	(moving, stationary) => new Structure({ moving, stationary }, options)
-);
+): SpatialIndexDescriptor3 {
+	return new SpatialIndexDescriptor(source, (moving, stationary) => new Structure({ moving, stationary }, options as TOptions));
+}

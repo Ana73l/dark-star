@@ -1,7 +1,7 @@
 import { Entity, query, read } from '@dark-star/ecs';
 
 import { SpatialCategory } from '../spatial-category.component';
-import type { SpatialSource } from '../spatial-source';
+import type { SpatialSource } from '../index-sources/spatial-source';
 import { SpatialStatic } from '../spatial-static.component';
 
 import type { Bounds2Columns } from './bounds2';

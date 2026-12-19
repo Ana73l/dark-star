@@ -23,7 +23,12 @@ import type { SpatialStructureClass3 } from './spatial-structure3';
  */
 export function Spatial3<TOptions, TChanges>(
 	Structure: SpatialStructureClass3<TOptions, TChanges>,
-	options?: TOptions
+	options: NoInfer<TOptions>
+): Plugin;
+/** Installs a structure whose constructor accepts no configuration. */
+export function Spatial3<TChanges>(
+	Structure: SpatialStructureClass3<undefined, TChanges>,
+	options?: undefined
 ): Plugin;
 /**
  * Installs multiple independently configured 3D spatial indexes.
@@ -42,7 +47,7 @@ export function Spatial3<TOptions, TChanges>(
 		let indexes: readonly SpatialIndexDescriptor3[];
 		if (typeof structureOrIndexes === 'function') {
 			builder.registerResource(SpatialIndex3, (moving, stationary) =>
-				new structureOrIndexes({ moving, stationary }, options)
+				new structureOrIndexes({ moving, stationary }, options as TOptions)
 			);
 			indexes = [SpatialIndex3];
 		} else {

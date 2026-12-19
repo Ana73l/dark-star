@@ -31,3 +31,10 @@ export interface Bounds2Columns {
 	/** Maximum Y coordinates. */
 	readonly maxY: { readonly [index: number]: number };
 }
+
+/** Centers and search radii for a batch of 2D proximity queries. */
+export interface Radius2Columns {
+	readonly x: ArrayLike<number>;
+	readonly y: ArrayLike<number>;
+	readonly radius: ArrayLike<number>;
+}

@@ -2,7 +2,8 @@ import { ResourceDescriptor, system, write } from '@dark-star/ecs';
 import type { System } from '@dark-star/ecs';
 
 import type { SpatialMaintenance } from './spatial-maintenance';
-import type { SpatialBatches, SpatialSource } from './spatial-source';
+import { withSpatialPages } from './index-sources/query-spatial-pages';
+import type { SpatialBatches, SpatialSource } from './index-sources/spatial-source';
 
 /**
  * Resource descriptor and maintenance systems for one spatial index.
@@ -37,7 +38,7 @@ export class SpatialIndexDescriptor<TBounds, TStructure extends SpatialMaintenan
 		source: SpatialSource<TBounds>,
 		create: (moving: SpatialBatches<TBounds>, stationary: SpatialBatches<TBounds>) => TStructure
 	) {
-		super(source, create, {
+		super([withSpatialPages(source[0]), withSpatialPages(source[1])], create, {
 			mainThreadOnly: false,
 			conflictsWith: (other) => source[0].conflictsWith(other) || source[1].conflictsWith(other)
 		});

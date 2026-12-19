@@ -1,10 +1,10 @@
 import type { EntityId, ResourceChanges, ResourceLifecycle } from '@dark-star/ecs';
 
 import type { SpatialMaintenance } from '../spatial-maintenance';
-import type { RayHit, RayResults, SpatialResults } from '../spatial-results';
-import type { SpatialRows } from '../spatial-source';
+import type { RayHit, RayResults, SpatialBatchResults, SpatialPairQuery, SpatialPairResults, SpatialResults } from '../query-results';
+import type { SpatialRows } from '../index-sources/spatial-source';
 
-import type { Bounds2, Bounds2Columns } from './bounds2';
+import type { Bounds2, Bounds2Columns, Radius2Columns } from './bounds2';
 import type { Ray2 } from './ray2';
 
 /**
@@ -62,6 +62,42 @@ export interface SpatialQueries2 {
 	queryAabb(bounds: Bounds2, out: SpatialResults, mask?: number): number;
 
 	/**
+	 * Resolves the nearest indexed entity for each search center in a batch.
+	 * @remarks The first `count` entries of each input column are active. Write
+	 * one full entity ID per query to the caller's buffer, using `NIL_ID` for
+	 * misses. A scalar mask applies to all queries, and a column supplies
+	 * independent masks. Omitted masks include all categories.
+	 */
+	nearestBatch(count: number, searches: Radius2Columns, out: BigUint64Array, masks?: number | ArrayLike<number>): void;
+
+	/**
+	 * Queries multiple search radii in a single operation.
+	 * @remarks Write the matches into the reusable compressed result buffer,
+	 * preserving the input query order. Each query matches a handle at most
+	 * once. A scalar mask applies to all queries, and a column supplies masks
+	 * per query. Returns the total number of matching handles.
+	 */
+	queryRadii(count: number, searches: Radius2Columns, out: SpatialBatchResults, masks?: number | ArrayLike<number>): number;
+
+	/**
+	 * Queries multiple axis-aligned bounds using contiguous input columns.
+	 * @remarks Write results in input query order using the same compressed
+	 * layout and mask rules as `queryRadii`. Backends may share traversal or
+	 * lookup work across several queries. Returns the total match count.
+	 */
+	queryAabbs(count: number, bounds: Bounds2Columns, out: SpatialBatchResults, masks?: number | ArrayLike<number>): number;
+
+	/**
+	 * Enumerates unique unordered pairs whose published bounds overlap.
+	 * @remarks Write each pair once, with the smaller handle first, and exclude
+	 * self-pairs. The handle range in the options applies only to the smaller
+	 * handle so concurrent queries over disjoint ranges cannot duplicate a
+	 * pair. Category and stationary-pair filters are applied during enumeration.
+	 * Returns the number of overlapping pairs written.
+	 */
+	queryPairs(out: SpatialPairResults, options?: SpatialPairQuery): number;
+
+	/**
 	 * Finds the closest intersection of a ray with indexed bounds.
 	 *
 	 * @param ray - Origin, normalized direction, and maximum distance.
@@ -105,9 +141,9 @@ export interface SpatialStructure2<TChanges = unknown>
  * @typeParam TOptions - Implementation-specific configuration.
  * @typeParam TChanges - Resource synchronization payload.
  * @param rows - Thread-local moving and stationary bounds sources.
- * @param options - Optional configuration supplied by the index factory.
+ * @param options - Configuration supplied by the index factory.
  */
 export type SpatialStructureClass2<TOptions, TChanges> = new (
 	rows: SpatialRows<Bounds2Columns>,
-	options?: TOptions
+	options: TOptions
 ) => SpatialStructure2<TChanges>;

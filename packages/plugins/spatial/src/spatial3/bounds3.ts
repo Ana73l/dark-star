@@ -1,4 +1,4 @@
-import type { Bounds2, Bounds2Columns } from '../spatial2/bounds2';
+import type { Bounds2, Bounds2Columns, Radius2Columns } from '../spatial2/bounds2';
 
 /**
  * Axis-aligned box in the coordinate system of a 3D spatial index.
@@ -20,4 +20,9 @@ export interface Bounds3Columns extends Bounds2Columns {
 	readonly minZ: { readonly [index: number]: number };
 	/** Maximum Z coordinates. */
 	readonly maxZ: { readonly [index: number]: number };
+}
+
+/** Centers and search radii for a batch of 3D proximity queries. */
+export interface Radius3Columns extends Radius2Columns {
+	readonly z: ArrayLike<number>;
 }
