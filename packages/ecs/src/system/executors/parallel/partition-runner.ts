@@ -14,6 +14,7 @@ import { resolveParams } from '../../resolve-params';
 import type { ResolveParamsOptions } from '../../resolve-params';
 import { QuerySystem } from '../../system';
 import type { System } from '../../system';
+import type { SystemParameterBindings } from '../../system-parameter-bindings';
 import { parametersConflict } from '../../system-schedule';
 
 /**
@@ -29,6 +30,7 @@ import { parametersConflict } from '../../system-schedule';
  * @param world - Main or worker world used to resolve local instances.
  * @param options - Parameter validation used by the calling executor.
  * @param systemId - Registration index used to bind shared change-query checkpoints.
+ * @param bindings - System-owned local values and schema state bindings.
  * @returns Resolved arguments, change-query participation, and an optional partition runner.
  * @throws If sources are mixed, the parent resource is unregistered, or another
  * parameter would access writable storage outside the region.
@@ -37,7 +39,8 @@ export const resolveSystem = (
 	system: System,
 	world: WorldContext,
 	options?: ResolveParamsOptions<WorldContext>,
-	systemId = -1
+	systemId = -1,
+	bindings?: SystemParameterBindings
 ) => {
     let partition: ResourcePartition | undefined;
     let partitionIndex = -1;
@@ -73,7 +76,11 @@ export const resolveSystem = (
         }
     }
 
-	const params = resolveParams(system.params, world, partition ? { ...options, skipIndex: partitionIndex } : options);
+	const params = resolveParams(system.params, world, {
+		...options,
+		skipIndex: partition ? partitionIndex : options?.skipIndex,
+		system: bindings ? { bindings, id: systemId } : undefined
+	});
 	let observesChanges = false;
 	if (systemId >= 0) {
 		for (const param of params) {

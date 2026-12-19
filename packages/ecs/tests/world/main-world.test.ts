@@ -3,7 +3,7 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { f32 } from '@dark-star/schema';
 import { component, singleton } from '@dark-star/entities';
 
-import { Time } from '../../src';
+import { SystemLocal, SystemState, Time, u8, u64 } from '../../src';
 import { event } from '../../src/event/event';
 import { EntityCommands } from '../../src/commands';
 import { system } from '../../src/system/system';
@@ -842,5 +842,51 @@ describe('MainWorld', () => {
 		await worker.executor.runSystem(0);
 		expect(ticks.at(0)).toEqual([0, 0, 0]);
 		expect(ticks.at(-1)).toEqual([0.125, 0.125, 1]);
+	});
+
+	it('shares system state with worker executors and binds independent locals', async () => {
+		const observations: Array<[number, bigint, number]> = [];
+		const disposed = vi.fn();
+		const Scratch = SystemLocal(() => ({ count: 0, dispose: disposed }));
+		const mainOnly = system([SystemState({ flag: u8 }), Scratch], () => {}).forceOnMainThread();
+		const step = system([
+			SystemState({ count: u8, total: u64 }, { count: 2, total: 10n }),
+			Scratch
+		], (state, local) => {
+			state.count++;
+			state.total += 5n;
+			observations.push([state.count, state.total, ++local.count]);
+		}).after(mainOnly);
+		const prepare = () => createWorkerWorld().registerSystem(mainOnly).registerSystem(step);
+
+		await using world = await createWorld()
+			.useThreads(2, 'worker-bootstrap.js')
+			.registerSystem(mainOnly)
+			.registerSystem(step)
+			.build();
+		const payload: WorkerInitPayload = lastPool.all.mock.calls.find((call: unknown[]) => call[0] === 'init')[1](0)[0];
+		expect(payload.systemStateBuffer).toBeInstanceOf(SharedArrayBuffer);
+		using first = await prepare().build();
+		using second = await prepare().build();
+		for (const worker of [first, second]) {
+			worker.syncComponentIds(payload.componentIds);
+			worker.initializePageChanges(payload.revisionBuffer);
+			worker.initializeResources(payload.sync.resourceChanges, payload.systemStateBuffer);
+		}
+
+		// The main executor's prebound state and both worker views refer to one row.
+		await first.executor.runSystem(1);
+		await second.executor.runSystem(1);
+		await first.executor.runSystem(1);
+		await second.executor.runSystem(1);
+		await world.tick();
+		await first.executor.runSystem(1);
+		expect(observations).toEqual([[3, 15n, 1], [4, 20n, 1], [5, 25n, 2], [6, 30n, 2], [7, 35n, 1], [8, 40n, 3]]);
+
+		first.dispose();
+		second.dispose();
+		expect(disposed).toHaveBeenCalledTimes(2);
+		await world.dispose();
+		expect(disposed).toHaveBeenCalledTimes(4);
 	});
 });

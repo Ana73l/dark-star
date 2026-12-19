@@ -142,6 +142,7 @@ const move = query()
 Splitting a query works when each job can complete its updates without changing data another job needs. An input that breaks this isolation can keep the whole system in one job.
 
 - **Shared settings.** Every job can read the same value, such as a speed limit. If the system writes to a singleton, such as a shared score, the ECS runs the whole system as one job.
+- **System state.** A writable [SystemState](systems/parameters/system-state.md) row is shared across the system's workers, so its updates stay together in one job. Each job can read the same readonly state. Use [SystemLocal](systems/parameters/system-local.md) for private scratch values that can be used independently on each thread.
 - **Extra queries and lookups.** A writable extra query or entity lookup can reach entities assigned to other jobs. The ECS keeps that system in one job. An extra read can also prevent splitting if another job could write the data it reads.
 
 ### Parallel relationship queries

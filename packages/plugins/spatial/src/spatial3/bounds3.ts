@@ -24,5 +24,6 @@ export interface Bounds3Columns extends Bounds2Columns {
 
 /** Centers and search radii for a batch of 3D proximity queries. */
 export interface Radius3Columns extends Radius2Columns {
-	readonly z: ArrayLike<number>;
+	/** Z coordinates of the search centers. */
+	readonly z: { readonly [index: number]: number };
 }

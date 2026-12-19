@@ -15,6 +15,8 @@ export const systemParameterPages = [
 	'query-selectors',
 	'entity-lookup',
 	'singletons',
+	'system-state',
+	'system-local',
 	'resources',
 	'resource-partitions',
 	'event-streams',

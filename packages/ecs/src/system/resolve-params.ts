@@ -1,7 +1,10 @@
 import { assert } from '@dark-star/misc';
 
-import { isAccess } from '../access';
+import { AccessType, isAccess } from '../access';
 import { isSystemParameter } from './system-parameter';
+import { SystemLocalParameter } from './system-local';
+import { SystemStateParameter } from './system-state';
+import type { SystemParameterBindings } from './system-parameter-bindings';
 
 /**
  * @internal
@@ -28,6 +31,10 @@ export type ResolveParamsOptions<TWorld> = {
 	 * Index of the argument slot that the partition runner fills for each invocation.
 	 */
 	skipIndex?: number;
+	/**
+	 * Owning system binding for state and local parameter slots.
+	 */
+	system?: { bindings: SystemParameterBindings; id: number };
 };
 
 /**
@@ -56,19 +63,20 @@ export const resolveParams = <TWorld>(
 
 		const param = params[i];
 
-		if (isAccess(param)) {
-			if (validateAccessTarget) {
-				validateAccessTarget(param.target, world);
-			}
-			resolved[i] = param.resolve(world as never);
+		const accessor = isAccess(param);
+		const target = accessor ? param.target : param;
+		if (accessor) {
+			validateAccessTarget?.(target, world);
+		} else {
+			validateParam?.(target, world);
+		}
+		if (target instanceof SystemLocalParameter || target instanceof SystemStateParameter) {
+			const system = options.system;
+			assert(system, 'SystemLocal and SystemState require a registered system');
+			resolved[i] = system.bindings.resolve(target, system.id, i, accessor ? param.access : AccessType.Write);
 			continue;
 		}
-
-		if (validateParam) {
-			validateParam(param, world);
-		}
-
-		if (isSystemParameter(param)) {
+		if (accessor || isSystemParameter(param)) {
 			resolved[i] = param.resolve(world as never);
 			continue;
 		}

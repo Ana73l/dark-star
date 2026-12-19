@@ -181,6 +181,8 @@ export type WorkerInitPayload = {
 	 * Main world's shared clock and system checkpoints in registration order.
 	 */
 	revisionBuffer: ArrayBufferLike;
+	/** Shared schema-backed system state, when any system declares it. */
+	systemStateBuffer?: ArrayBufferLike;
 	/**
 	 * URL of the bootstrap module shared by the main world and its workers.
 	 */

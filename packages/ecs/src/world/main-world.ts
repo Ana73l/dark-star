@@ -13,6 +13,7 @@ import { ThreadRegistry } from '../threads';
 import type { Executor, ExecutorClass, System } from '../system';
 import type { ParametersOf, SystemFunction, ValidSystemParameters } from '../system/system';
 import type { SystemParameters } from '../system/system-parameter';
+import { SystemParameterBindings } from '../system/system-parameter-bindings';
 import { PooledExecutor } from '../system/executors/pooled-executor';
 import { LocalExecutor } from '../system/executors/local-executor';
 import type { WorkerInitPayload, WorkerOutput } from '../worker/protocol/payloads';
@@ -139,6 +140,8 @@ export class MainWorld implements World {
 		world.#sync = pooledSync ?? new LocalWorldSync(world, world.#resources);
 
 		try {
+			const systemBindings = SystemParameterBindings.allocate(systems, useSharedBuffer);
+			world.#systemBindings = systemBindings;
 			MainWorld.#registerComponents(world, components);
 			world.#timeId = world.#registry.resolveComponentId(Time);
 			if (singletons) {
@@ -178,6 +181,7 @@ export class MainWorld implements World {
 					bootstrapPath: bootstrapPath!,
 					componentIds,
 					revisionBuffer: world.#revisions.buffer,
+					...(systemBindings.buffer ? { systemStateBuffer: systemBindings.buffer } : {}),
 					systemCount: systems.length,
 					eventCount: events.length,
 					sharedEventCounts,
@@ -251,6 +255,8 @@ export class MainWorld implements World {
 	 * Executor bound to this world's registered systems.
 	 */
 	#executor!: Executor;
+	/** System-specific state and local instances owned by this world. */
+	#systemBindings?: SystemParameterBindings;
 	/**
 	 * @private
 	 *
@@ -353,6 +359,11 @@ export class MainWorld implements World {
 	 */
 	public get revisions(): WorldRevisions {
 		return this.#revisions;
+	}
+
+	/** @internal Bindings supplied to the system executor. */
+	public get systemBindings(): SystemParameterBindings | undefined {
+		return this.#systemBindings;
 	}
 
 	/**
@@ -648,7 +659,11 @@ export class MainWorld implements World {
 				}
 			}
 
-			this.#executor?.dispose();
+			try {
+				this.#executor?.dispose();
+			} catch (error) {
+				errors.push(error);
+			}
 			this.#sync.dispose();
 			const pool = this.#threads.ecs;
 			if (pool && !pool.isTerminated) {
@@ -657,6 +672,11 @@ export class MainWorld implements World {
 		} catch (error) {
 			errors.push(error);
 		} finally {
+			try {
+				this.#systemBindings?.dispose();
+			} catch (error) {
+				errors.push(error);
+			}
 			try {
 				this.#resources.dispose();
 			} catch (error) {

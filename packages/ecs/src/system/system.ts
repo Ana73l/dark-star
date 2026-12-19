@@ -12,6 +12,7 @@ import { isComponentAccess } from './component-access';
 import type { SharedParameter, SystemParameter, SystemParameters } from './system-parameter';
 import { isSystemParameter } from './system-parameter';
 import { parametersConflict } from './system-schedule';
+import { isWritableSystemState } from './system-state';
 
 /**
  * @internal
@@ -276,12 +277,13 @@ export class System<T extends SystemParameters = SystemParameters> {
 	 * @remarks
 	 * The resource supplies the active regions and the executor distributes them. The
 	 * parameter's position only determines the argument slot. Other resource inputs
-	 * in a worker-capable system declare stable read access.
+	 * in a worker-capable system declare stable read access. Writable system state
+	 * keeps region invocations together to protect the system's shared state row.
 	 *
 	 * @returns This system for chaining with scheduling options.
 	 */
 	public parallel(): this {
-		this.#parallel = this.params.some(resourcePartitionOf);
+		this.#parallel = this.params.some(resourcePartitionOf) && !this.params.some(isWritableSystemState);
 
 		return this;
 	}
@@ -433,7 +435,8 @@ export class QuerySystem<
 	 * @remarks
 	 * The executor computes page boundaries internally. The system retains full-query
 	 * execution when thread placement, the query shape, or additional parameter accesses
-	 * prevent disjoint shards.
+	 * prevent disjoint shards. Writable system state prevents concurrent shards,
+	 * while readonly state and thread-local values can be used by every job.
 	 *
 	 * @returns This system for chaining with scheduling options.
 	 */
@@ -447,6 +450,10 @@ export class QuerySystem<
 		this.#parallel = !this.params.some((param, index) => {
 			if (index === 0) {
 				return false;
+			}
+
+			if (isWritableSystemState(param)) {
+				return true;
 			}
 
 			const accessor = isAccess(param);

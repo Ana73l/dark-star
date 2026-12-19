@@ -8,6 +8,7 @@ import type { PartitionRunner } from '../system/executors/parallel/partition-run
 import { ShardRunner } from '../system/executors/parallel/shard-tables';
 import type { GetShardTable, ShardTableCache } from '../system/executors/parallel/shard-tables';
 import { isSystemParameter } from '../system/system-parameter';
+import { SystemParameterBindings } from '../system/system-parameter-bindings';
 
 import type { JobQueuePayload, ShardBatchPayload } from './protocol/payloads';
 import type { WorkerWorld } from './worker-world';
@@ -103,6 +104,8 @@ export class WorkerExecutor implements Disposable {
 	 * Worker world that supplies the published revision for each invocation.
 	 */
 	readonly #world: WorkerWorld;
+	/** Owns system-specific state views and worker-local values. */
+	readonly #bindings: SystemParameterBindings;
 
 	/**
 	 * Resolves worker-capable systems and retains their world registration IDs.
@@ -117,18 +120,28 @@ export class WorkerExecutor implements Disposable {
 		this.#systemIndexById = new Uint16Array(systems.length);
 		this.#systemIndexById.fill(INVALID_SYSTEM_INDEX);
 
-		for (let i = 0; i < systems.length; i++) {
-			const system = systems[i];
-			if (!system.canRunInWorker) {
-				continue;
-			}
+		this.#bindings = world.systemBindings ?? SystemParameterBindings.allocate(systems, false);
+		try {
+			for (let i = 0; i < systems.length; i++) {
+				const system = systems[i];
+				if (!system.canRunInWorker) {
+					continue;
+				}
 
-			this.#systemIndexById[i] = this.#systems.length;
-			const fn = system.fn;
-			const { params, partitions } = resolveSystem(system, world, { validateParam: assertWorkerSupportedParameter }, i);
-			const query = params[0];
-			const shards = !partitions && isShardableQuery(query) ? new ShardRunner(fn, params, query) : null;
-			this.#systems.push({ fn, params, shards, partitions });
+				this.#systemIndexById[i] = this.#systems.length;
+				const fn = system.fn;
+				const { params, partitions } = resolveSystem(system, world, { validateParam: assertWorkerSupportedParameter }, i, this.#bindings);
+				const query = params[0];
+				const shards = !partitions && isShardableQuery(query) ? new ShardRunner(fn, params, query) : null;
+				this.#systems.push({ fn, params, shards, partitions });
+			}
+		} catch (error) {
+			try {
+				this.#bindings.dispose();
+			} catch (disposeError) {
+				throw new AggregateError([error, disposeError], 'Worker system binding and disposal failed');
+			}
+			throw error;
 		}
 	}
 
@@ -256,6 +269,7 @@ export class WorkerExecutor implements Disposable {
 		this.#tablePool.length = 0;
 		this.#shardCache.shardTables.clear();
 		this.#systemIndexById = new Uint16Array(0);
+		this.#bindings.dispose();
 	}
 
 	/**

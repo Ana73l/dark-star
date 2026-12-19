@@ -105,7 +105,7 @@ function createWorkerApi() {
 			applyStorageChanges(worker, payload.sync);
 			producer = payload.eventProducer;
 			worker.initializeEvents(producer, payload.sync.eventChanges, payload.sharedEventCounts);
-			worker.initializeResources(payload.sync.resourceChanges);
+			worker.initializeResources(payload.sync.resourceChanges, payload.systemStateBuffer);
 
 			return collectOutput(worker);
 		},

@@ -34,7 +34,10 @@ export interface Bounds2Columns {
 
 /** Centers and search radii for a batch of 2D proximity queries. */
 export interface Radius2Columns {
-	readonly x: ArrayLike<number>;
-	readonly y: ArrayLike<number>;
-	readonly radius: ArrayLike<number>;
+	/** X coordinates of the search centers. */
+	readonly x: { readonly [index: number]: number };
+	/** Y coordinates of the search centers. */
+	readonly y: { readonly [index: number]: number };
+	/** Search radius in world units for each row. */
+	readonly radius: { readonly [index: number]: number };
 }

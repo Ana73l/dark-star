@@ -223,6 +223,13 @@ export class PooledExecutor extends Executor {
 		this.#rebuildStages();
 	}
 
+	/** Releases cached query shard arguments and system parameter bindings. */
+	public override dispose(): void {
+		this.#shardCaches.clear();
+		this.#jobQueue = null;
+		super.dispose();
+	}
+
 	/**
 	 * Runs eligible stages, publishes worker-visible changes, and commits deferred commands at tick
 	 * boundaries.

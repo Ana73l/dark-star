@@ -28,6 +28,8 @@ Startup callbacks, `world.execute()`, and disposal callbacks also accept paramet
 | [Query selector](parameters/query-selectors.md) | Iterate entities matching a filter and read or update their components. |
 | [Entity lookup](parameters/entity-lookup.md) | Access components of an entity whose ID is already known. |
 | [Singleton](parameters/singletons.md) | Read or update one set of schema-backed fields shared by the world. |
+| [System state](parameters/system-state.md) | Retain schema-backed values private to one system and shared across its executing threads. |
+| [System local](parameters/system-local.md) | Reuse a value owned by one system on each executing thread. |
 | [Resource](parameters/resources.md) | Use an application object such as a spatial index, cache, or renderer. |
 | [Resource partition](parameters/resource-partitions.md) | Process one region of a resource per system invocation. |
 | [Event stream](parameters/event-streams.md) | Send or read records about something that happened in the world. |
@@ -40,7 +42,7 @@ Startup callbacks, `world.execute()`, and disposal callbacks also accept paramet
 
 Use `read()` for data the system only observes and `write()` for data it may change. The scheduler uses these declarations to decide which systems can run together. A read and a write to the same score, for example, require separate execution. If the reader needs the updated score on the same tick, specify the [system order](../systems.md#ordering) with `.after()` or `.before()`.
 
-For regular entity components, declare access inside a selector or an entity lookup, such as `.select(write(Position))` or `entityLookup(read(Health))`. Wrap a singleton, resource, or event directly when passing it to a system. A bare resource, resource partition, or event descriptor declares write access.
+For regular entity components, declare access inside a selector or an entity lookup, such as `.select(write(Position))` or `entityLookup(read(Health))`. Wrap a singleton, system state, resource, or event directly when passing it to a system. A bare system state, resource, resource partition, or event descriptor declares write access. Pass `SystemLocal()` directly to a registered system to give it exclusive access to its thread-local value.
 
 ## Thread placement
 

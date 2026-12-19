@@ -83,13 +83,38 @@ Both factories also accept a custom source containing worker-resolvable paramete
 
 ## Spatial queries
 
-Index resources expose a common interface for nearest-entity, radius, axis-aligned bounds, and ray queries. The 3D interface additionally supports frustum queries. `SpatialResults` and `RayResults` provide reusable typed-array buffers for multi-hit queries. Resolve the returned index-local handles with `getEntity()` while the result revision is current.
+Index resources expose a common interface for nearest-entity, radius, axis-aligned bounds, and ray queries. The 3D interface additionally supports frustum queries. Each spatial structure maintains reusable result buffers on its executing ECS thread and grows them as needed. Radius, box, and frustum queries return a `SpatialResultBuffer`, and raycasts that find all intersections return a `RayResultBuffer`.
 
-Bulk queries accept raw column data and an active count. `nearestBatch()` writes full entity IDs to a `BigUint64Array`, while `queryRadii()` and `queryAabbs()` write compressed results to a `SpatialBatchResults` buffer. Use `offsets[i]` and `offsets[i + 1]` to locate the matches for input query `i`. `queryPairs()` writes unique overlapping handle pairs to a `SpatialPairResults` buffer. Category masks, stationary-pair filtering, and disjoint handle ranges support broad-phase collision workloads.
+Bulk queries accept raw column data and an active count. `nearestBatch()` returns one entity ID per input row, while `queryRadii()` and `queryAabbs()` return compressed results in a `SpatialBatchResultBuffer`. Use `offsets[i]` and `offsets[i + 1]` to locate the matches for input query `i`. `queryPairs()` returns unique overlapping handle pairs in a `SpatialPairResultBuffer`, excluding pairs of two stationary entries by default. Category masks and disjoint handle ranges support broad-phase collision workloads.
+
+```ts
+// Inside a system with the resolved spatial index and bounds columns.
+const matches = spatial.queryAabbs(count, bounds);
+const pairs = spatial.queryPairs();
+```
+
+Pass `{ includeStaticPairs: true }` to include overlaps between stationary entries when needed, such as for level validation.
+
+### Result lifetime
+
+Consume the returned results before another query on the same index instance can reuse their buffer. Resolve handles with `getEntity()` while the result revision matches the index revision. To retain independent results, supply a reusable output buffer as the final query argument. Create private reusable buffers with the `SystemLocal()` system parameter. Initial capacities are optional. The buffer grows geometrically and retains its capacity for later queries.
+
+```ts
+import { SystemLocal } from '@dark-star/ecs';
+import { SpatialBatchResultBuffer } from '@dark-star/spatial';
+
+const RetainedBatch = SystemLocal(() => new SpatialBatchResultBuffer(256, 4096));
+```
+
+Include `RetainedBatch` in the system's parameter list. Pass the resolved buffer to `spatial.queryAabbs(count, bounds, undefined, retained)`. The factory reserves room for 256 input queries and 4,096 total matches per system on each executing thread. Both capacities can grow automatically. Use a resource factory for buffers needed by several systems or one-off world callbacks.
+
+Result buffers implement `Disposable` and release retained capacity during world disposal when created as local parameters or registered as resources. Standalone buffers can be disposed explicitly with `dispose()` or the disposable protocol.
 
 ## Spatial structure implementations
 
 A structure receives its thread-local source views and configuration in its constructor. The spatial plugin runs its prepare, collect, merge, build, and finish stages through ECS systems. Collection and build use resource partitions to distribute work across ECS workers. Implementations publish shared storage and partition changes through the resource change hooks and manage their storage through the resource lifecycle.
+
+Use `SpatialQueryBuffers` on each structure instance to manage reusable default destinations for queries. An explicit output argument takes precedence over the structure's default buffer. Reset the selected buffer to the current index revision before writing results and return that buffer. Dispose the owned buffer collection in the structure's disposal hook.
 
 Whole-page query sources expose `rows.moving.pages` and `rows.stationary.pages`. Each active page has stable table and page IDs, raw column views, and separate revisions for membership, bounds, and categories. Accessing the page collection on main activates revision tracking. Access it during initialization or preparation before collecting changed pages on workers. Backends can cache completed revisions to collect only changed pages, and workers can retrieve pages directly with `pages.get(tableId, pageId)`. Custom iterable sources may omit page metadata.
 

@@ -9,6 +9,7 @@ import type { ResourceDescriptor } from '../resource';
 import { ResourceStore } from '../resource/resource-store';
 import type { ResourceDelta, ResourceFactoryOverride } from '../resource/resource-store';
 import type { System } from '../system';
+import { SystemParameterBindings } from '../system/system-parameter-bindings';
 import type { WorldContext } from '../world/world';
 import { WorldRevisions } from '../world/world-revisions';
 import { WorkerCommandBuffer } from '../commands/command-buffer';
@@ -89,6 +90,8 @@ export class WorkerWorld implements WorldContext, Disposable {
 	 * Worker executor created on demand after required initialization.
 	 */
 	#executor: WorkerExecutor | null = null;
+	/** Shared state and local parameter bindings for this worker. */
+	#systemBindings?: SystemParameterBindings;
 
 	/**
 	 * Initializes worker-local services and records descriptors in bootstrap order.
@@ -127,7 +130,16 @@ export class WorkerWorld implements WorldContext, Disposable {
 	public get executor(): WorkerExecutor {
 		assert(this.#componentsReady && this.#resourcesReady, 'Worker executor is not initialized');
 
-		return this.#executor ??= new WorkerExecutor(this);
+		if (!this.#executor) {
+			this.#systemBindings ??= SystemParameterBindings.allocate(this.systemOrder, false);
+			this.#executor = new WorkerExecutor(this);
+		}
+		return this.#executor;
+	}
+
+	/** @internal Bindings supplied to the worker executor. */
+	public get systemBindings(): SystemParameterBindings | undefined {
+		return this.#systemBindings;
 	}
 
 	/**
@@ -186,13 +198,17 @@ export class WorkerWorld implements WorldContext, Disposable {
 	}
 
 	/**
-	 * Creates shared resource instances and applies the initial published deltas.
+	 * Creates shared resource instances, applies initial deltas, and binds systems
+	 * to the main world's state storage.
 	 *
 	 * @param changes - Startup state received from the main world.
+	 * @param systemStateBuffer - Shared state allocated by the main world.
 	 */
-	public initializeResources(changes: readonly ResourceDelta[] = []): void {
+	public initializeResources(changes: readonly ResourceDelta[] = [], systemStateBuffer?: ArrayBufferLike): void {
 		assert(this.#componentsReady, 'Worker components are not initialized');
 
+		assert(!this.#executor || !systemStateBuffer, 'Worker system state is already initialized');
+		this.#systemBindings ??= SystemParameterBindings.attach(this.systemOrder, systemStateBuffer);
 		this.#resources.initializeShared(this, changes);
 		this.#resourcesReady = true;
 		this.#executor ??= new WorkerExecutor(this);
@@ -287,16 +303,25 @@ export class WorkerWorld implements WorldContext, Disposable {
 	 * Disposes worker services and discards the replica's local views.
 	 */
 	public dispose(): void {
-		if (this.#executor) {
-			this.#executor.dispose();
-			this.#executor = null;
+		const errors: unknown[] = [];
+		try {
+			this.#executor?.dispose();
+		} catch (error) {
+			errors.push(error);
 		}
-
+		this.#executor = null;
 		this.#componentsReady = false;
 		this.#resourcesReady = false;
 
 		try {
+			this.#systemBindings?.dispose();
+		} catch (error) {
+			errors.push(error);
+		}
+		try {
 			this.#resources.dispose();
+		} catch (error) {
+			errors.push(error);
 		} finally {
 			this.systems.length = 0;
 			this.systemOrder.length = 0;
@@ -307,6 +332,12 @@ export class WorkerWorld implements WorldContext, Disposable {
 			this.tables.dispose();
 			this.components.dispose();
 			this.registry.dispose();
+		}
+		if (errors.length === 1) {
+			throw errors[0];
+		}
+		if (errors.length > 1) {
+			throw new AggregateError(errors, 'Worker world disposal failed');
 		}
 	}
 

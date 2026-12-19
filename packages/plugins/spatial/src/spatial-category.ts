@@ -23,6 +23,14 @@ export const SpatialMask = {
 } as const;
 
 /**
+ * Category filter for a batch of spatial queries.
+ *
+ * @remarks A numeric mask applies to every input row. An indexed column
+ * supplies a separate mask for each row, using the query's active count.
+ */
+export type SpatialQueryMasks = number | { readonly [index: number]: number };
+
+/**
  * Defines a set of named spatial categories with independent unsigned 32-bit masks.
  *
  * @remarks

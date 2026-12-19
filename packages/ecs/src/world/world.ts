@@ -8,6 +8,7 @@ import type { MainParameter, SystemParameters } from '../system/system-parameter
 import type { ThreadRegistry } from '../threads';
 import type { EntityCommandBuffer, MainCommandBuffer } from '../commands';
 import type { ResourceStore } from '../resource';
+import type { SystemParameterBindings } from '../system/system-parameter-bindings';
 
 import type { WorldSync } from './world-sync';
 import type { WorldRevisions } from './world-revisions';
@@ -42,6 +43,8 @@ export interface WorldContext {
 	 * Resource descriptors or instances registered with this world.
 	 */
 	readonly resources: Pick<ResourceStore, 'get'>;
+	/** @internal System-owned parameter bindings for this world. */
+	readonly systemBindings?: SystemParameterBindings;
 }
 
 /**

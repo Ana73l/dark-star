@@ -3,6 +3,7 @@ import { assert } from '@dark-star/misc';
 import type { World } from '../../world/world';
 
 import type { System } from '../system';
+import { SystemParameterBindings } from '../system-parameter-bindings';
 import { resolveSystem } from './parallel/partition-runner';
 import type { PartitionRunner } from './parallel/partition-runner';
 
@@ -52,6 +53,8 @@ export abstract class Executor implements Disposable {
 	 * Partition runners for systems whose arguments include a resource region.
 	 */
 	readonly #partitions: (PartitionRunner | undefined)[];
+	/** Owns system-specific state and local values. */
+	readonly #bindings: SystemParameterBindings;
     /**
      * @private
      *
@@ -124,14 +127,24 @@ export abstract class Executor implements Disposable {
 		}
 
 		this.#revisions = world.revisions;
-		for (let i = 0; i < this.#systemList.length; i++) {
-			const system = this.#systemList[i];
-			const { params, partitions, observesChanges } = resolveSystem(system, world, undefined, i);
-			if (observesChanges) {
-				(this.#changeConsumers ??= new Set()).add(i);
+		this.#bindings = world.systemBindings ?? SystemParameterBindings.allocate(this.#systemList, !!world.threads?.ecs);
+		try {
+			for (let i = 0; i < this.#systemList.length; i++) {
+				const system = this.#systemList[i];
+				const { params, partitions, observesChanges } = resolveSystem(system, world, undefined, i, this.#bindings);
+				if (observesChanges) {
+					(this.#changeConsumers ??= new Set()).add(i);
+				}
+				this.#params[i] = params;
+				this.#partitions[i] = partitions;
 			}
-			this.#params[i] = params;
-			this.#partitions[i] = partitions;
+		} catch (error) {
+			try {
+				this.#bindings.dispose();
+			} catch (disposeError) {
+				throw new AggregateError([error, disposeError], 'System binding and disposal failed');
+			}
+			throw error;
 		}
 	}
 
@@ -312,9 +325,14 @@ export abstract class Executor implements Disposable {
 	}
 
 	/**
-	 * Base disposal hook that executors can override to release owned state.
+	 * Releases resolved arguments and system-owned local instances.
+	 * Overrides must call this method to release the base executor's bindings.
 	 */
-	public dispose(): void {}
+	public dispose(): void {
+		this.#params.length = 0;
+		this.#partitions.length = 0;
+		this.#bindings.dispose();
+	}
 
 	/**
 	 * Calls the executor's disposal hook through the disposable protocol.

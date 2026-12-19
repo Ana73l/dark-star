@@ -27,6 +27,8 @@ const world = await createWorld()
 
 Use the exported default resource descriptor to access the index in a system. The spatial structure class is defined by the application or another library.
 
+The examples that use `Position2` or `Position3` assume the corresponding [2D transforms](/dark-star/plugins/transforms2/) or [3D transforms](/dark-star/plugins/transforms3/) plugin is installed and registered.
+
 ## Components
 
 | Component | Type | Fields |
@@ -74,7 +76,7 @@ const updateTargetability = query()
 	.before(SpatialIndex3.prepare);
 ```
 
-Register `Health` and `updateTargetability` in the world builder alongside the spatial plugin. Query masks match any of their set category bits. Precompute masks for filters that include several categories, such as `addCategory(Categories.Enemy, Categories.Building)`.
+Register `Health` and `updateTargetability` in the world builder alongside the spatial plugin. Keep the shared `Categories` declaration in `categories.ts` so all of the following systems use the same category mapping. Query masks match any of their set category bits. Precompute masks for filters that include several categories, such as `addCategory(Categories.Enemy, Categories.Building)`.
 
 ## Resources
 
@@ -88,7 +90,7 @@ The default resource descriptors resolve to the configured instance on each exec
 | `nearest()` | Find the closest entity within a search radius. |
 | `queryRadius()` | Find bounds intersecting a circle or sphere. |
 | `queryAabb()` | Find bounds overlapping the given rectangle or box. |
-| `nearestBatch()` | Find one nearest entity per search center, writing entity IDs into a supplied buffer. |
+| `nearestBatch()` | Find one nearest entity per search center, returning the entity ID column. |
 | `queryRadii()` | Find matches for multiple circles or spheres in one batch. |
 | `queryAabbs()` | Find matches for multiple axis-aligned bounds in one batch. |
 | `queryPairs()` | Enumerate unique pairs of overlapping bounds. |
@@ -96,49 +98,120 @@ The default resource descriptors resolve to the configured instance on each exec
 | `raycast()` | Find the nearest ray intersection. |
 | `raycastAll()` | Find all ray intersections. |
 
-Multi-result operations write to reusable `SpatialResults` or `RayResults` buffers. Use the first `count` entries and resolve their handles while the result revision matches the index revision.
+Queries return their results directly. The spatial structure owns reusable result buffers on each executing ECS thread. Buffers grow geometrically when additional capacity is needed and retain that capacity across queries and ticks.
+
+### Target acquisition
+
+A tower or another searching entity can keep its search radius, category filter, and selected target in components. The spatial index can resolve one nearest entity per input row with a single `nearestBatch()` call. Supply the target component's writable ID column as the output to write results directly into ECS storage.
+
+```ts
+import { component, f32, u32, u64, query, read, write } from '@dark-star/ecs';
+import { Position3 } from '@dark-star/transforms3';
+import { SpatialIndex3 } from '@dark-star/spatial';
+
+export const TargetSearch = component({ radius: f32, mask: u32 });
+export const Target = component({ entity: u64 });
+
+export const acquireTargets = query()
+	.with(Position3, TargetSearch, Target)
+	.select(read(Position3), read(TargetSearch), write(Target))
+	.system([read(SpatialIndex3)], (rows, spatial) => {
+		for (const [count, positions, searches, targets] of rows) {
+			const { x, y, z } = positions;
+			const { radius, mask } = searches;
+
+			spatial.nearestBatch(count, { x, y, z, radius }, mask, targets.entity);
+		}
+	})
+	.parallel()
+	.after(SpatialIndex3.rebuild);
+```
+
+Keep these targeting declarations in `targeting.ts`. Register `Position3` through the transforms plugin, and register `TargetSearch`, `Target` and `acquireTargets` in the bootstrap. Set a tower's `TargetSearch.mask` to `Categories.Enemy` to find enemies within its own configured range. Give the indexed entities explicit `SpatialCategory` masks so the search distinguishes enemies from buildings. Unmatched searches write `NIL_ID` to `Target.entity`.
+
+For isolated searches, such as selecting a target for a single tower, use `nearest(x, y, z, radius, mask)` and store the returned entity ID directly.
 
 ### Batch queries
 
-Systems that search around many entities can pass raw component columns directly to the spatial index. `nearestBatch()` writes one entity ID per input row to a `BigUint64Array`, using `NIL_ID` when a search has no match. `queryRadii()` and `queryAabbs()` use `SpatialBatchResults`, which stores all matching handles in a contiguous buffer. The matches for query `i` occupy the range from `offsets[i]` up to `offsets[i + 1]`. An empty result has two equal offsets.
+Systems that search around many entities can pass raw component columns directly to the spatial index. `nearestBatch()` returns one entity ID per input row, using `NIL_ID` when a search has no match. Its default destination is a reusable `BigUint64Array`. The first `count` entries are the active results. `queryRadii()` and `queryAabbs()` return a `SpatialBatchResultBuffer`, which stores all matching handles in a contiguous buffer. The matches for query `i` occupy the range from `offsets[i]` up to `offsets[i + 1]`. An empty result has two equal offsets.
 
 Each operation accepts an optional category mask for the whole batch or an array of masks aligned with the input rows. The caller supplies the active count, so spare capacity in the input columns is ignored.
 
-```ts
-import { query, read } from '@dark-star/ecs';
-import { SpatialBatchResults, SpatialBounds3, SpatialIndex3 } from '@dark-star/spatial';
+#### Count nearby targets with a preallocated batch buffer
 
-const matches = new SpatialBatchResults(256, 4096);
-const findOverlaps = query()
-	.with(SpatialBounds3)
-	.select(read(SpatialBounds3))
-	.system([read(SpatialIndex3)], (rows, spatial) => {
-		for (const [count, bounds] of rows) {
-			spatial.queryAabbs(count, bounds, matches);
-			const { offsets, handles } = matches;
+A threat-assessment system can count the entities within each tower's range using the `TargetSearch` component from the previous example. When typical batch sizes are known, create a preallocated `SpatialBatchResultBuffer` with `SystemLocal()`. The first constructor argument reserves capacity for queries, and the second reserves space for the total matching handles across those queries. In this example, the buffer initially holds 256 searches and 4,096 matches. Larger batches grow the buffers automatically.
+
+```ts
+import { SystemLocal, component, u32, query, read, write } from '@dark-star/ecs';
+import { Position3 } from '@dark-star/transforms3';
+import { SpatialBatchResultBuffer, SpatialIndex3 } from '@dark-star/spatial';
+import { TargetSearch } from './targeting';
+
+export const NearbyTargets = component({ count: u32 });
+export const countNearbyTargets = query()
+	.with(Position3, TargetSearch, NearbyTargets)
+	.select(read(Position3), read(TargetSearch), write(NearbyTargets))
+	.system([read(SpatialIndex3), SystemLocal(() => new SpatialBatchResultBuffer(256, 4096))], (rows, spatial, batch) => {
+		for (const [count, positions, searches, nearby] of rows) {
+			const { x, y, z } = positions;
+			const { radius, mask } = searches;
+			const matches = spatial.queryRadii(count, { x, y, z, radius }, mask, batch);
+			const { offsets } = matches;
+			const nearbyCount = nearby.count;
+
 			for (let row = 0; row < count; row++) {
-				for (let hit = offsets[row]; hit < offsets[row + 1]; hit++) {
-					const entity = spatial.getEntity(handles[hit]);
-					// Process the matching entity for this row.
-				}
+				nearbyCount[row] = offsets[row + 1] - offsets[row];
+			}
+		}
+	})
+	.parallel()
+	.after(SpatialIndex3.rebuild);
+```
+
+Register `NearbyTargets` and `countNearbyTargets` with the world builder. The local factory creates a separate reusable buffer for this system on each executing thread. The output component stores the number of matching targets per entity. Systems that need the individual entities can iterate each range in `matches.handles` and resolve the handles using `spatial.getEntity()`.
+
+#### Validate building placement
+
+Placement previews can test their proposed bounds against indexed buildings and store whether each location is blocked. A preview with `SpatialBounds3` should have an explicit category mask that excludes it from building searches, such as `SpatialMask.None`.
+
+```ts
+import { component, u8, query, read, write } from '@dark-star/ecs';
+import { SpatialBounds3, SpatialIndex3 } from '@dark-star/spatial';
+import { Categories } from './categories';
+
+export const PlacementPreview = component({ blocked: u8 });
+
+export const validatePlacement = query()
+	.with(SpatialBounds3, PlacementPreview)
+	.select(read(SpatialBounds3), write(PlacementPreview))
+	.system([read(SpatialIndex3)], (rows, spatial) => {
+		for (const [count, bounds, previews] of rows) {
+			const matches = spatial.queryAabbs(count, bounds, Categories.Building);
+			const { offsets } = matches;
+			const { blocked } = previews;
+
+			for (let row = 0; row < count; row++) {
+				blocked[row] = offsets[row] === offsets[row + 1] ? 0 : 1;
 			}
 		}
 	})
 	.after(SpatialIndex3.rebuild);
 ```
 
+The result buffer is owned by the spatial structure. The placement system writes only the resulting blocked flag, which a placement confirmation system or renderer can subsequently read. Register the preview component and system alongside the spatial plugin, and order the confirmation system after `validatePlacement`.
+
+For a single proposed location, `spatial.queryAabb(proposedBounds, Categories.Building).count` gives the number of overlapping building bounds.
+
 ### Overlapping pairs
 
-Collision detection can enumerate overlapping bounds with a single `queryPairs()` call. The `SpatialPairResults` buffer contains two aligned handle columns, `first` and `second`. Each pair appears once with the smaller handle first, and an entity cannot be paired with itself. Pass `includeStaticPairs: false` to exclude overlaps between two stationary entities when only moving interactions matter.
+Collision detection can enumerate overlapping bounds with a single `queryPairs()` call. The returned `SpatialPairResultBuffer` contains two aligned handle columns, `first` and `second`. Each pair appears once with the smaller handle first, and an entity cannot be paired with itself. By default, each pair has at least one moving entity. Pass `includeStaticPairs: true` to include overlaps between two stationary entities, for example when validating level geometry.
 
 ```ts
 import { read, system } from '@dark-star/ecs';
-import { SpatialIndex3, SpatialPairResults } from '@dark-star/spatial';
+import { SpatialIndex3 } from '@dark-star/spatial';
 
-const pairs = new SpatialPairResults(4096);
-const options = { includeStaticPairs: false };
 const findCollisionCandidates = system([read(SpatialIndex3)], (spatial) => {
-	spatial.queryPairs(pairs, options);
+	const pairs = spatial.queryPairs();
 	const { count, first, second } = pairs;
 	for (let row = 0; row < count; row++) {
 		const a = spatial.getEntity(first[row]);
@@ -149,7 +222,189 @@ const findCollisionCandidates = system([read(SpatialIndex3)], (spatial) => {
 	.after(SpatialIndex3.rebuild);
 ```
 
-The pair options also accept `mask`, `startHandle`, and `endHandle`. The half-open handle interval applies to the smaller handle of each pair, so independent workers can enumerate disjoint ranges using separate output buffers without returning duplicate pairs. The results describe broad-phase AABB overlaps. Shape-specific collision detection belongs to the consuming system.
+The optional pair query settings are:
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `mask` | `SpatialMask.All` | Both entries must share a category bit with the mask. |
+| `includeStaticPairs` | `false` | Includes overlaps between two stationary entries when enabled. |
+| `startHandle` | `0` | Inclusive lower bound on the smaller handle of each pair. |
+| `endHandle` | `2 ** 32` | Exclusive upper bound on the smaller handle of each pair. |
+
+The half-open handle interval applies to the smaller handle of each pair, so independent workers can enumerate disjoint ranges using separate output buffers without returning duplicate pairs. The results describe broad-phase AABB overlaps. Shape-specific collision detection belongs to the consuming system.
+
+For a level validation tool, include stationary building overlaps explicitly. A preallocated pair buffer can retain its capacity between validation passes. Run the validation against the published index after the world's spatial rebuild.
+
+```ts
+import { read, resource, write } from '@dark-star/ecs';
+import { SpatialIndex3, SpatialPairResultBuffer } from '@dark-star/spatial';
+import { Categories } from './categories';
+
+export const ValidationPairs = resource(() => new SpatialPairResultBuffer(4096));
+const validationOptions = {
+	mask: Categories.Building,
+	includeStaticPairs: true
+};
+
+await world.execute([read(SpatialIndex3), write(ValidationPairs)], (spatial, validationPairs) => {
+	const overlaps = spatial.queryPairs(validationOptions, validationPairs);
+	const { count, first, second } = overlaps;
+	for (let row = 0; row < count; row++) {
+		const a = spatial.getEntity(first[row]);
+		const b = spatial.getEntity(second[row]);
+		console.warn('Overlapping building bounds:', a, b);
+	}
+});
+```
+
+Register `ValidationPairs` before building the world. The editor operation runs on main and reuses the buffer belonging to that world.
+
+### Raycasts
+
+An editor or strategy game can use a world-space pointer ray to select the closest building. A camera or input system updates the ray origin and normalized direction before the picking system runs. The selected entity is stored in a singleton so other systems can use it for inspection or commands.
+
+```ts
+import { f32, u64, NIL_ID, read, singleton, system, write } from '@dark-star/ecs';
+import { SpatialIndex3 } from '@dark-star/spatial';
+import { Categories } from './categories';
+
+export const PointerRay = singleton({
+	originX: f32, originY: f32, originZ: f32,
+	directionX: f32, directionY: f32, directionZ: f32,
+	maxDistance: f32
+});
+export const SelectedEntity = singleton({ entity: u64 });
+
+export const pickBuilding = system([read(PointerRay), read(SpatialIndex3), write(SelectedEntity)], (ray, spatial, selected) => {
+	const hit = spatial.raycast(ray, Categories.Building);
+	selected.entity = hit ? spatial.getEntity(hit.handle) : NIL_ID;
+})
+	.after(SpatialIndex3.rebuild);
+```
+
+Keep the picking declarations in `picking.ts`. Register both singletons and the picking system in the bootstrap. Initialize the selected entity to `NIL_ID` and arrange for the camera or input system to update the ray before picking.
+
+For an editor inspection tool that needs every intersected bound along the pointer ray, use `raycastAll()`. The returned handles and distances are aligned by row. Intersection results may be unordered, and the distances describe bounds intersections. A reusable explicit buffer also works for repeated inspections.
+
+```ts
+import { read, resource, write } from '@dark-star/ecs';
+import { SpatialIndex3, RayResultBuffer } from '@dark-star/spatial';
+import { Categories } from './categories';
+import { PointerRay } from './picking';
+
+export const InspectedHits = resource(() => new RayResultBuffer(64));
+
+await world.execute([read(PointerRay), read(SpatialIndex3), write(InspectedHits)], (ray, spatial, inspectedHits) => {
+	const hits = spatial.raycastAll(ray, Categories.Building, inspectedHits);
+	const { count, handles, distances } = hits;
+	for (let row = 0; row < count; row++) {
+		const entity = spatial.getEntity(handles[row]);
+		console.log('Building under pointer:', entity, distances[row]);
+	}
+});
+```
+
+Register `InspectedHits` in the bootstrap to give each editor world its own reusable raycast buffer.
+
+### Visibility queries
+
+A renderer can use `queryFrustum()` to retrieve handles of bounds intersecting a camera's viewing frustum. The camera system provides six inward-facing world-space planes as 24 consecutive numbers in `(nx, ny, nz, d)` order. Category filters can restrict the search to the entries relevant to the visibility pass. This example uses application-defined `CameraFrustum` and `RenderQueue` resources, where the former resolves to the current plane array and the latter accepts entity IDs for rendering.
+
+```ts
+import { read, system, write } from '@dark-star/ecs';
+import { SpatialIndex3 } from '@dark-star/spatial';
+import { CameraFrustum, RenderQueue, updateCameraFrustum } from './rendering';
+
+const collectVisible = system([read(CameraFrustum), read(SpatialIndex3), write(RenderQueue)], (planes, spatial, queue) => {
+	const visible = spatial.queryFrustum(planes);
+	const { count, handles } = visible;
+	for (let row = 0; row < count; row++) {
+		queue.enqueue(spatial.getEntity(handles[row]));
+	}
+})
+	.after(SpatialIndex3.rebuild, updateCameraFrustum);
+```
+
+### 2D proximity queries
+
+The 2D index uses the same query and result-buffer conventions. For example, a trigger system can count enemies within the configured range of each sensor. Register the 2D spatial plugin and the transforms plugin alongside the sensor components and system.
+
+```ts
+import { component, f32, u32, query, read, write } from '@dark-star/ecs';
+import { Position2 } from '@dark-star/transforms2';
+import { SpatialIndex2 } from '@dark-star/spatial';
+import { Categories } from './categories';
+
+const ProximitySensor = component({ radius: f32 });
+const EnemyCount = component({ value: u32 });
+
+const detectEnemies = query()
+	.with(Position2, ProximitySensor, EnemyCount)
+	.select(read(Position2), read(ProximitySensor), write(EnemyCount))
+	.system([read(SpatialIndex2)], (rows, spatial) => {
+		for (const [count, positions, sensors, enemies] of rows) {
+			const { x, y } = positions;
+			const { radius } = sensors;
+			const { value } = enemies;
+
+			for (let row = 0; row < count; row++) {
+				const matches = spatial.queryRadius(x[row], y[row], radius[row], Categories.Enemy);
+				value[row] = matches.count;
+			}
+		}
+	})
+	.parallel()
+	.after(SpatialIndex2.rebuild);
+```
+
+### Result buffers
+
+The default buffers are local to the resolved spatial structure instance. Each ECS thread has its own instance, so workers can query independently. Process the returned results before another query on the same instance reuses its buffer, including queries from other systems while an asynchronous callback is suspended. The returned object and its backing arrays may be reused or resized by subsequent queries. Copy individual values when they must survive a later query, and resolve or retain entity IDs before a rebuild invalidates their spatial handles.
+
+When a system needs to retain multiple results at the same time, pass an explicit buffer as the final query argument. The query fills and returns that buffer. Use the [SystemLocal system parameter](/dark-star/guides/ecs/systems/parameters/system-local/) to allocate private reusable buffers for a registered system on each executing thread. Use a resource factory for a buffer shared across systems or needed in a one-off world callback. Each concurrent operation should have its own explicit destination.
+
+| Buffer | Queries |
+| --- | --- |
+| `SpatialResultBuffer` | `queryRadius()`, `queryAabb()`, `queryFrustum()` |
+| `SpatialBatchResultBuffer` | `queryRadii()`, `queryAabbs()` |
+| `SpatialPairResultBuffer` | `queryPairs()` |
+| `RayResultBuffer` | `raycastAll()` |
+
+Use the first `count` entries in the result columns and compare the buffer's `revision` with the index revision before resolving handles. For batch queries, use `queryCount` and the corresponding `offsets` entries. A buffer constructor can reserve an initial capacity, which is useful when the size of a repeated workload is known. Omit the capacity to let the buffer grow on demand.
+
+For example, a system can keep the enemy matches while obtaining a second set of matches for buildings in the same bounds. Attach `OverlapSummary` to area volumes and give the volumes a category mask of `SpatialMask.None` so they are excluded from both searches.
+
+```ts
+import { SystemLocal, component, u32, query, read, write } from '@dark-star/ecs';
+import { SpatialBounds3, SpatialIndex3, SpatialBatchResultBuffer } from '@dark-star/spatial';
+import { Categories } from './categories';
+
+const OverlapSummary = component({ enemies: u32, buildings: u32 });
+const findOverlaps = query()
+	.with(SpatialBounds3, OverlapSummary)
+	.select(read(SpatialBounds3), write(OverlapSummary))
+	.system([read(SpatialIndex3), SystemLocal(() => new SpatialBatchResultBuffer())], (rows, spatial, retained) => {
+		for (const [count, bounds, summary] of rows) {
+			const enemies = spatial.queryAabbs(count, bounds, Categories.Enemy, retained);
+			const buildings = spatial.queryAabbs(count, bounds, Categories.Building);
+			const enemyOffsets = enemies.offsets;
+			const buildingOffsets = buildings.offsets;
+			const { enemies: enemyCount, buildings: buildingCount } = summary;
+
+			for (let row = 0; row < count; row++) {
+				enemyCount[row] = enemyOffsets[row + 1] - enemyOffsets[row];
+				buildingCount[row] = buildingOffsets[row + 1] - buildingOffsets[row];
+			}
+		}
+	})
+	.after(SpatialIndex3.rebuild);
+```
+
+Each built world and worker keeps its own result capacity in this system's local buffer.
+
+All result-buffer classes implement `Disposable`. Call `dispose()` or use the disposable protocol to release their retained capacity when they are owned outside a world. Buffers created as local parameters or registered as resources participate in world disposal automatically. Disposal releases the buffer's references to its backing arrays, so previously borrowed arrays can still be retained by other references.
+
+`nearestBatch()` accepts a writable entity ID column, while `raycast()` accepts an independent hit object as its final argument. These explicit destinations follow the same ownership rules as the result buffers.
 
 ### Multiple indexes
 
@@ -195,6 +450,40 @@ const findNearby = system([read(SpatialIndex3)], (index) => {
 ## Implement a spatial structure
 
 Implement `SpatialStructure2` or `SpatialStructure3` with a constructor accepting the source rows and configuration. Implementations control their storage and maintenance partitions, and use the [resource lifecycle](/dark-star/guides/ecs/resources/) and change hooks to initialize and distribute shared memory. The plugin schedules the maintenance stages in dependency order and supports both single-threaded and multithreaded worlds.
+
+### Query output ownership
+
+Retain a `SpatialQueryBuffers` instance in the structure to provide reusable default destinations. For example, a backend can select its batch destination with a default parameter.
+
+```ts
+import { SpatialQueryBuffers } from '@dark-star/spatial';
+import type { Bounds3Columns, SpatialBatchResultBuffer, SpatialQueryMasks } from '@dark-star/spatial';
+
+// Excerpt of a spatial structure implementation.
+class MySpatialStructure {
+	readonly #buffers = new SpatialQueryBuffers();
+	public revision = 0;
+
+	public queryAabbs(
+		count: number,
+		bounds: Bounds3Columns,
+		masks?: SpatialQueryMasks,
+		out = this.#buffers.batch
+	): SpatialBatchResultBuffer {
+		out.reset(this.revision, count);
+		// Collect matches into out.handles and write all active offsets.
+		return out;
+	}
+
+	public dispose(): void {
+		this.#buffers.dispose();
+	}
+}
+```
+
+Return the selected destination after populating its active entries. A caller-supplied result buffer takes precedence over the default. The provided buffers start with zero capacity and grow on demand. A backend can use `SpatialQueryBuffers.nearest(count)` to reserve its default nearest-entity output and overwrite each active entry. Dispose the owned `SpatialQueryBuffers` collection in the structure's resource disposal hook. This releases its retained capacity when the world shuts down.
+
+When implementing `queryPairs()`, use `options?.includeStaticPairs ?? false` to determine whether two entries from the stationary source are eligible to form a pair.
 
 ### Incremental updates
 

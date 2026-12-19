@@ -2,8 +2,10 @@ import { assert } from '@dark-star/misc';
 
 import type { ComponentData, EntityComponent, SingletonComponent } from '@dark-star/entities';
 import { Entity, isSingletonComponent } from '@dark-star/entities';
+import type { DataFromSchema } from '@dark-star/schema';
 
 import type { SharedParameter } from './system/system-parameter';
+import type { SystemStateParameter } from './system/system-state';
 import type { World, WorldContext } from './world/world';
 
 /**
@@ -36,18 +38,20 @@ type WritableTarget<T> = T & Exclude<T, EntityComponent>;
 /**
  * @internal
  *
- * Infers the result of read access to a singleton or system parameter.
+ * Infers the result of read access to a singleton, system state, or other system parameter.
  *
  * @typeParam TTarget - Target descriptor or relationship endpoint type.
  */
 type AccessTargetRead<TTarget> =
-	TTarget extends SingletonComponent<any>
-		? Readonly<ComponentData<TTarget>>
-        : TTarget extends { resolveAccess(access: typeof AccessType.Read, world: World): infer TRead }
-          ? TRead
-          : TTarget extends { resolve(world: World): infer TResolved }
-            ? TResolved
-            : never;
+    TTarget extends SingletonComponent<any>
+        ? Readonly<ComponentData<TTarget>>
+        : TTarget extends SystemStateParameter<infer TSchema>
+          ? Readonly<DataFromSchema<TSchema>>
+          : TTarget extends { resolveAccess(access: typeof AccessType.Read, world: World): infer TRead }
+            ? TRead
+            : TTarget extends { resolve(world: World): infer TResolved }
+              ? TResolved
+              : never;
 
 /**
  * @internal

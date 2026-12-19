@@ -1,15 +1,19 @@
 import { assert } from '@dark-star/ecs';
 
 /**
- * Reusable result storage for queries that can match multiple indexed entities.
+ * Reusable buffer for queries that can match multiple indexed entities.
  *
  * @remarks
  * Handles are numeric references local to a spatial index and its published
  * revision. Resolve them through that index's `getEntity()` method before a
  * subsequent rebuild changes the revision. The first `count` elements are
- * valid results. Each thread or concurrent caller owns its own result storage.
+ * valid results. Spatial structures reuse a thread-local buffer by default.
+ * Supply your own buffer to a query when its results must remain available
+ * across subsequent queries. Reusing the same buffer overwrites its active
+ * results, and growing it may replace its backing array. Dispose the buffer
+ * when its retained capacity is no longer needed.
  */
-export class SpatialResults {
+export class SpatialResultBuffer implements Disposable {
 	/** Number of valid entries in the result buffers. */
 	public count = 0;
 	/** Revision of the index against which the query was performed. */
@@ -53,5 +57,24 @@ export class SpatialResults {
 		const handles = new Uint32Array(Math.max(capacity, this.handles.length * 2));
 		handles.set(this.handles.subarray(0, this.count));
 		this.handles = handles;
+	}
+
+	/**
+	 * Releases the retained handle storage and clears the active result.
+	 *
+	 * @remarks Previously borrowed arrays remain valid while other references
+	 * retain them. Subsequent queries may reserve storage again.
+	 */
+	public dispose(): void {
+		this.count = 0;
+		this.revision = 0;
+		this.handles = new Uint32Array(0);
+	}
+
+	/**
+	 * Releases the buffer through the disposable protocol.
+	 */
+	public [Symbol.dispose](): void {
+		this.dispose();
 	}
 }

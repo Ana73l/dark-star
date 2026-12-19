@@ -1,7 +1,11 @@
 import type { EntityId, ResourceChanges, ResourceLifecycle } from '@dark-star/ecs';
 
 import type { SpatialMaintenance } from '../spatial-maintenance';
-import type { RayHit, RayResults, SpatialBatchResults, SpatialPairQuery, SpatialPairResults, SpatialResults } from '../query-results';
+import type {
+	RayHit, RayResultBuffer, SpatialBatchResultBuffer, SpatialEntityColumn,
+	SpatialPairQuery, SpatialPairResultBuffer, SpatialResultBuffer
+} from '../query-results';
+import type { SpatialQueryMasks } from '../spatial-category';
 import type { SpatialRows } from '../index-sources/spatial-source';
 
 import type { Bounds2, Bounds2Columns, Radius2Columns } from './bounds2';
@@ -11,10 +15,13 @@ import type { Ray2 } from './ray2';
  * Read interface common to all 2D spatial structures.
  *
  * @remarks Queries test the published, world-space bounds. Category masks are
- * optional and default to all categories. Multi-result queries reset the
- * supplied result storage to the current revision, append each matching
- * handle once, and return the resulting count. Results are unordered unless
- * the implementation documents a stronger ordering guarantee.
+ * optional and default to all categories. Queries that return a result buffer
+ * reset it to the current index revision and return the populated buffer.
+ * Each structure instance owns reusable default buffers that grow on demand.
+ * Consume the active results before another query on the same instance can
+ * overwrite them. Supply an explicit output buffer to retain independent
+ * results, and resolve handles while their index revision is current.
+ * Results are unordered unless the implementation documents a stronger guarantee.
  */
 export interface SpatialQueries2 {
 	/** Number of entities in the published index. */
@@ -45,77 +52,99 @@ export interface SpatialQueries2 {
 	 * @param x - X coordinate of the circle's center.
 	 * @param y - Y coordinate of the circle's center.
 	 * @param radius - Nonnegative circle radius.
-	 * @param out - Reusable destination for matching handles.
 	 * @param mask - Categories to include.
-	 * @returns The number of matching handles.
+	 * @param out - Optional independent destination for matching handles.
+	 * @returns The populated result buffer.
 	 */
-	queryRadius(x: number, y: number, radius: number, out: SpatialResults, mask?: number): number;
+	queryRadius(x: number, y: number, radius: number, mask?: number, out?: SpatialResultBuffer): SpatialResultBuffer;
 
 	/**
 	 * Finds all indexed bounds overlapping the supplied rectangle.
 	 *
 	 * @param bounds - Query rectangle in world coordinates.
-	 * @param out - Reusable destination for matching handles.
 	 * @param mask - Categories to include.
-	 * @returns The number of matching handles.
+	 * @param out - Optional independent destination for matching handles.
+	 * @returns The populated result buffer.
 	 */
-	queryAabb(bounds: Bounds2, out: SpatialResults, mask?: number): number;
+	queryAabb(bounds: Bounds2, mask?: number, out?: SpatialResultBuffer): SpatialResultBuffer;
 
 	/**
 	 * Resolves the nearest indexed entity for each search center in a batch.
 	 * @remarks The first `count` entries of each input column are active. Write
-	 * one full entity ID per query to the caller's buffer, using `NIL_ID` for
-	 * misses. A scalar mask applies to all queries, and a column supplies
-	 * independent masks. Omitted masks include all categories.
+	 * one full entity ID per query, using `NIL_ID` for misses. When no output
+	 * is supplied, the structure reuses a BigUint64Array with at least
+	 * `count` entries. The first `count` entries are the active results.
+	 * A supplied output column receives the IDs directly.
+	 *
+	 * @param count - Number of active input rows.
+	 * @param searches - Search centers and radii in input row order.
+	 * @param masks - Optional scalar mask or per-row category masks.
+	 * @param out - Optional writable column with room for all requested IDs.
+	 * @returns The populated entity ID column.
 	 */
-	nearestBatch(count: number, searches: Radius2Columns, out: BigUint64Array, masks?: number | ArrayLike<number>): void;
+	nearestBatch(count: number, searches: Radius2Columns, masks?: SpatialQueryMasks, out?: SpatialEntityColumn): SpatialEntityColumn;
 
 	/**
 	 * Queries multiple search radii in a single operation.
-	 * @remarks Write the matches into the reusable compressed result buffer,
-	 * preserving the input query order. Each query matches a handle at most
-	 * once. A scalar mask applies to all queries, and a column supplies masks
-	 * per query. Returns the total number of matching handles.
+	 * @remarks Matches occupy the compressed result buffer in input query
+	 * order. Each query matches a handle at most once.
+	 *
+	 * @param count - Number of active input rows.
+	 * @param searches - Search centers and radii in input row order.
+	 * @param masks - Optional scalar mask or per-row category masks.
+	 * @param out - Optional independent destination for the batch results.
+	 * @returns The populated batch result buffer.
 	 */
-	queryRadii(count: number, searches: Radius2Columns, out: SpatialBatchResults, masks?: number | ArrayLike<number>): number;
+	queryRadii(count: number, searches: Radius2Columns, masks?: SpatialQueryMasks, out?: SpatialBatchResultBuffer): SpatialBatchResultBuffer;
 
 	/**
 	 * Queries multiple axis-aligned bounds using contiguous input columns.
 	 * @remarks Write results in input query order using the same compressed
 	 * layout and mask rules as `queryRadii`. Backends may share traversal or
-	 * lookup work across several queries. Returns the total match count.
+	 * lookup work across several queries.
+	 *
+	 * @param count - Number of active input rows.
+	 * @param bounds - Query bounds in input row order.
+	 * @param masks - Optional scalar mask or per-row category masks.
+	 * @param out - Optional independent destination for the batch results.
+	 * @returns The populated batch result buffer.
 	 */
-	queryAabbs(count: number, bounds: Bounds2Columns, out: SpatialBatchResults, masks?: number | ArrayLike<number>): number;
+	queryAabbs(count: number, bounds: Bounds2Columns, masks?: SpatialQueryMasks, out?: SpatialBatchResultBuffer): SpatialBatchResultBuffer;
 
 	/**
 	 * Enumerates unique unordered pairs whose published bounds overlap.
 	 * @remarks Write each pair once, with the smaller handle first, and exclude
 	 * self-pairs. The handle range in the options applies only to the smaller
 	 * handle so concurrent queries over disjoint ranges cannot duplicate a
-	 * pair. Category and stationary-pair filters are applied during enumeration.
-	 * Returns the number of overlapping pairs written.
+	 * pair. By default, each pair has at least one moving entry. Set
+	 * `includeStaticPairs` to true to include overlapping stationary pairs.
+	 * Category and handle-range filters are applied during enumeration.
+	 *
+	 * @param options - Optional category, stationary-pair, and handle-range filters.
+	 * @param out - Optional independent destination for overlapping pairs.
+	 * @returns The populated pair result buffer.
 	 */
-	queryPairs(out: SpatialPairResults, options?: SpatialPairQuery): number;
+	queryPairs(options?: SpatialPairQuery, out?: SpatialPairResultBuffer): SpatialPairResultBuffer;
 
 	/**
 	 * Finds the closest intersection of a ray with indexed bounds.
 	 *
 	 * @param ray - Origin, normalized direction, and maximum distance.
-	 * @param out - Destination for the closest handle and intersection distance.
 	 * @param mask - Categories to include.
-	 * @returns True if an intersection was found.
+	 * @param out - Optional independent destination for the closest intersection.
+	 * @returns The closest hit, or undefined when no intersection was found.
 	 */
-	raycast(ray: Ray2, out: RayHit, mask?: number): boolean;
+	raycast(ray: Ray2, mask?: number, out?: RayHit): RayHit | undefined;
 
 	/**
 	 * Finds all indexed bounds intersected by a ray.
 	 *
 	 * @param ray - Origin, normalized direction, and maximum distance.
-	 * @param out - Reusable destination for handles and intersection distances.
 	 * @param mask - Categories to include.
-	 * @returns The number of intersections.
+	 * @param out - Optional independent destination for handles and distances.
+	 * @returns The populated ray result buffer.
 	 */
-	raycastAll(ray: Ray2, out: RayResults, mask?: number): number;
+	raycastAll(ray: Ray2, mask?: number, out?: RayResultBuffer): RayResultBuffer;
 }
 
 /**
@@ -129,7 +158,9 @@ export type SpatialRuntime2 = SpatialQueries2 & SpatialMaintenance;
  * @remarks Each ECS thread constructs its own instance. Shared memory may
  * be allocated during main-world initialization, then distributed through
  * the resource change hooks. Queries and maintenance operate on the current
- * thread's views.
+ * thread's views. Use a thread-local collection of reusable query buffers,
+ * such as `SpatialQueryBuffers`, for outputs omitted by the caller. Release
+ * the owned buffers in the resource's disposal hook.
  * @typeParam TChanges - Payload used to synchronize the structure between threads.
  */
 export interface SpatialStructure2<TChanges = unknown>

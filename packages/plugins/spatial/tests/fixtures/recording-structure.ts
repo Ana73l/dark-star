@@ -1,8 +1,12 @@
 import { NIL_ID } from '@dark-star/ecs';
 import type { EntityId } from '@dark-star/ecs';
 
-import { SpatialMask } from '../../src';
-import type { Bounds2Columns, Bounds3Columns, SpatialRows, SpatialStructure2, SpatialStructure3 } from '../../src';
+import { SpatialMask, SpatialQueryBuffers } from '../../src';
+import type {
+	Bounds2, Bounds2Columns, Bounds3Columns, Ray2, RayHit, RayResultBuffer, Radius2Columns,
+	SpatialEntityColumn, SpatialPairQuery, SpatialQueryMasks, SpatialResultBuffer,
+	SpatialRows, SpatialStructure2, SpatialStructure3
+} from '../../src';
 
 /**
  * Records the maintenance calls and row data supplied to a consumer implementation.
@@ -13,6 +17,7 @@ class RecordingStructure<TBounds extends Bounds2Columns> implements SpatialStruc
 	public revision = 0;
 	public collectPartitions: { collect(): void }[] = [];
 	public buildPartitions: { build(): void }[] = [];
+	readonly #buffers = new SpatialQueryBuffers();
 
 	constructor(public readonly rows: SpatialRows<TBounds>, public readonly options?: { label: string }) {}
 
@@ -22,6 +27,10 @@ class RecordingStructure<TBounds extends Bounds2Columns> implements SpatialStruc
 
 	public init(): void {
 		this.calls.push('init');
+	}
+
+	public dispose(): void {
+		this.#buffers.dispose();
 	}
 
 	public prepare(): void {
@@ -73,36 +82,57 @@ class RecordingStructure<TBounds extends Bounds2Columns> implements SpatialStruc
 		throw new Error('Unimplemented test query');
 	}
 
-	public queryRadius(): number {
+	public queryRadius(): SpatialResultBuffer {
 		throw new Error('Unimplemented test query');
 	}
 
-	public queryAabb(): number {
-		throw new Error('Unimplemented test query');
-	}
-	public nearestBatch(): void {
-		throw new Error('Unimplemented test query');
-	}
-	public queryRadii(): number {
-		throw new Error('Unimplemented test query');
-	}
-	public queryAabbs(): number {
-		throw new Error('Unimplemented test query');
-	}
-	public queryPairs(): number {
-		throw new Error('Unimplemented test query');
+	/** Returns an empty result for buffer ownership tests. */
+	public queryAabb(_bounds: Bounds2, _mask?: number, out = this.#buffers.matches): SpatialResultBuffer {
+		out.reset(this.revision);
+		return out;
 	}
 
-	public queryFrustum(): number {
-		throw new Error('Unimplemented test query');
+	public nearestBatch(
+		count: number,
+		_searches: Radius2Columns,
+		_masks?: SpatialQueryMasks,
+		out: SpatialEntityColumn = this.#buffers.nearest(count)
+	): SpatialEntityColumn {
+		for (let row = 0; row < count; row++) {
+			out[row] = NIL_ID;
+		}
+		return out;
 	}
 
-	public raycast(): boolean {
-		throw new Error('Unimplemented test query');
+	public queryRadii(count: number, _searches: Radius2Columns, _masks?: SpatialQueryMasks, out = this.#buffers.batch) {
+		out.reset(this.revision, count);
+		out.offsets.fill(0, 0, count + 1);
+		return out;
 	}
 
-	public raycastAll(): number {
-		throw new Error('Unimplemented test query');
+	public queryAabbs(count: number, _bounds: Bounds2Columns, _masks?: SpatialQueryMasks, out = this.#buffers.batch) {
+		out.reset(this.revision, count);
+		out.offsets.fill(0, 0, count + 1);
+		return out;
+	}
+
+	public queryPairs(_options?: SpatialPairQuery, out = this.#buffers.pairs) {
+		out.reset(this.revision);
+		return out;
+	}
+
+	public queryFrustum(_planes: ArrayLike<number>, _mask?: number, out = this.#buffers.matches): SpatialResultBuffer {
+		out.reset(this.revision);
+		return out;
+	}
+
+	public raycast(): RayHit | undefined {
+		return undefined;
+	}
+
+	public raycastAll(_ray: Ray2, _mask?: number, out = this.#buffers.rays): RayResultBuffer {
+		out.reset(this.revision);
+		return out;
 	}
 }
 
