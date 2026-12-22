@@ -5,40 +5,74 @@ description: Spatial indexing components, query contracts, and parallel maintena
 
 import InstallTabs from '../../../components/InstallTabs.astro';
 
-`@dark-star/spatial` provides the shared ECS integration for 2D and 3D spatial structures. Systems can use the same index interface for proximity searches, collision detection, visibility, and raycasts. Supply a spatial structure implementing the package's contract when installing the plugin.
+`@dark-star/spatial` provides shared ECS integration for 2D and 3D spatial structures. Systems can use the same index interface for proximity searches, collision detection, visibility, and raycasts. Choose the built-in `PackedGrid3` backend for 3D queries or supply a spatial structure implementing the package's contract.
 
 ## Install
 
-<InstallTabs packages="@dark-star/spatial" />
+The package exports both dimensions and uses the geometry and transform packages as peers. Install them alongside `@dark-star/ecs`.
+
+<InstallTabs packages="@dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3" />
 
 ## Usage
 
-Configure a default index with `Spatial2` or `Spatial3`. The plugin registers the spatial components, index resource, and maintenance systems.
+Register [Geometry3](/dark-star/plugins/geometry3/) for the default 3D source and [Transforms3](/dark-star/plugins/transforms3/) for positioned shapes. `Spatial3` installs the chosen index, its maintenance systems, `SpatialStatic` and `SpatialCategory`. For a 2D world, register [Geometry2](/dark-star/plugins/geometry2/), [Transforms2](/dark-star/plugins/transforms2/) and `Spatial2` with a 2D backend.
 
 ```ts
 import { createWorld } from '@dark-star/ecs';
-import { Spatial3 } from '@dark-star/spatial';
-import { MySpatialStructure3 } from './my-spatial-structure';
+import { Geometry3 } from '@dark-star/geometry3';
+import { PackedGrid3, Spatial3 } from '@dark-star/spatial';
+import { Transforms3 } from '@dark-star/transforms3';
 
 const world = await createWorld()
-	.addPlugin(Spatial3(MySpatialStructure3, { cellSize: 16 }))
+	.addPlugin(Transforms3)
+	.addPlugin(Geometry3)
+	.addPlugin(Spatial3(PackedGrid3, {
+		cellSize: 16,
+		bounds: { minX: -512, minY: -64, minZ: -512, maxX: 512, maxY: 64, maxZ: 512 }
+	}))
 	.build();
 ```
 
-Use the exported default resource descriptor to access the index in a system. The spatial structure class is defined by the application or another library.
+### Indexed shapes
 
-The examples that use `Position2` or `Position3` assume the corresponding [2D transforms](/dark-star/plugins/transforms2/) or [3D transforms](/dark-star/plugins/transforms3/) plugin is installed and registered.
+A moving crate can keep its dimensions in `Box3` while movement updates `Position3`. The index computes the crate's world-space bounds during collection, so movement has no extra bounds component to maintain.
+
+| Shape | 2D components | 3D components | Indexed bounds |
+| --- | --- | --- | --- |
+| Point | `Point2` and `Position2` | `Point3` and `Position3` | Both corners equal the position. |
+| Box | `Box2` and `Position2` | `Box3` and `Position3` | The smallest axis-aligned box enclosing the transformed corners. |
+| Circle or sphere | `Circle2` and `Position2` | `Sphere3` and `Position3` | Center plus or minus the scaled radius on each axis. |
+| Explicit bounds | `Aabb2` | `Aabb3` | The minimum and maximum world coordinates supplied by the application. |
+
+Choose one local shape per entity. A local shape enters the index once its position is present. A position alone leaves the entity outside the index. Explicit bounds take precedence over local shapes and transforms, which lets a level editor specify a fixed region or override a shape's bounds. The application owns updates to explicit bounds.
+
+Scale and rotation are optional. Boxes use the absolute scale along each local axis before rotation. Circles and spheres use the largest absolute scale factor so their bounds enclose the shape even with nonuniform scale. Queries test these axis-aligned bounds, so a candidate near a corner can still fall outside the exact shape.
+
+Order movement and shape updates before `SpatialIndex3.prepare` and query consumers after `SpatialIndex3.rebuild` to see the new bounds on the same tick. The equivalent 2D systems belong to `SpatialIndex2`.
+
+### PackedGrid3
+
+`PackedGrid3` is a bounded three-dimensional uniform grid that stores entity handles in contiguous typed-array ranges. Its cell addresses are computed directly from coordinates, making it suited to dense worlds with frequent proximity and overlap queries.
+
+| Option | Type | Description |
+| --- | --- | --- |
+| `cellSize` | `number` | Positive, finite side length of a cell in world units. |
+| `bounds` | `Bounds3` | Finite world-space box defining the grid region. |
+
+A smaller cell size reduces the candidates examined by local searches, while larger cells reduce the number of cells occupied by a large bounding box. Choose a size based on the typical entity dimensions and search distances in the simulation. The region is rounded to whole cells, including the cell containing the maximum coordinate on each axis. Cell counts and packing offsets grow with the volume of that region and the number of active worker partitions, so keep the grid close to the area where most entities move.
+
+The grid maintains moving and stationary entries independently using page revisions. Collection and packing run across independent ECS worker partitions, and their cell memberships are reused when bounds remain in the same cells. Bounds spanning more than 64 cells or extending outside the region use a separate packed list. These entries remain available to every query, although large populations outside the grid increase the cost of spatial searches. Multi-cell entries appear once per search, and each returned overlap pair is unique.
+
+For `Point3`, the default source shares the position columns between both corners. When every batch in a layer shares all three axes this way, the grid stores three coordinates per row. The first box with independent bounds expands that layer to six columns for the rest of its lifetime. A custom source can use the same point representation by passing the same coordinate column for both ends of each axis.
 
 ## Components
 
 | Component | Type | Fields |
 | --- | --- | --- |
-| `SpatialBounds2` | SoA | `minX`, `minY`, `maxX`, `maxY` (`f32`) |
-| `SpatialBounds3` | SoA | `minX`, `minY`, `minZ`, `maxX`, `maxY`, `maxZ` (`f32`) |
 | `SpatialCategory` | SoA | `mask` (`u32`) |
 | `SpatialStatic` | Tag | — |
 
-Bounds are axis-aligned and expressed in world coordinates. The default source includes entities with the corresponding bounds component, interprets missing category masks as `SpatialMask.All`, and separates rows tagged with `SpatialStatic`.
+The default source treats a missing category mask as `SpatialMask.All`. Adding `SpatialStatic` moves an entity into the stationary layer. Edits to its geometry or transforms still refresh its bounds.
 
 ### Spatial categories
 
@@ -175,18 +209,19 @@ Register `NearbyTargets` and `countNearbyTargets` with the world builder. The lo
 
 #### Validate building placement
 
-Placement previews can test their proposed bounds against indexed buildings and store whether each location is blocked. A preview with `SpatialBounds3` should have an explicit category mask that excludes it from building searches, such as `SpatialMask.None`.
+Placement previews can test their proposed bounds against indexed buildings and store whether each location is blocked. A preview with `Aabb3` should have an explicit category mask that excludes it from building searches, such as `SpatialMask.None`.
 
 ```ts
 import { component, u8, query, read, write } from '@dark-star/ecs';
-import { SpatialBounds3, SpatialIndex3 } from '@dark-star/spatial';
+import { Aabb3 } from '@dark-star/geometry3';
+import { SpatialIndex3 } from '@dark-star/spatial';
 import { Categories } from './categories';
 
 export const PlacementPreview = component({ blocked: u8 });
 
 export const validatePlacement = query()
-	.with(SpatialBounds3, PlacementPreview)
-	.select(read(SpatialBounds3), write(PlacementPreview))
+	.with(Aabb3, PlacementPreview)
+	.select(read(Aabb3), write(PlacementPreview))
 	.system([read(SpatialIndex3)], (rows, spatial) => {
 		for (const [count, bounds, previews] of rows) {
 			const matches = spatial.queryAabbs(count, bounds, Categories.Building);
@@ -223,6 +258,18 @@ Each method returns a reusable `SpatialPageResultBuffer` and accepts an optional
 | `rows` | Contiguous physical row indices for partial pages. |
 
 For example, a buffer with `wholePages = [1, 0]`, `offsets = [0, 0, 3]` and `rows = [2, 18, 42]` represents two matching pages. The first page matches in full. The second matches rows 2, 18 and 42.
+
+A renderer may visit mesh pages in a different order from the index. Allocate the buffer once with `new FrustumPages3(index)`, then call `query(planes, padding)` for each view. Padding expands the six normalized planes by a world-space distance so that a mesh can intersect the view even when its indexed origin lies outside it.
+
+Call `findPage(tableId, pageId, count, membershipRevision, radius)` with the current page identity and the largest sphere radius on that page.
+
+| Result | How to process the page |
+| --- | --- |
+| A nonnegative index | Read the matching entry in `wholePages` and `offsets`. Test candidates against the original planes. |
+| `-1` | Skip the page because every eligible row was tested and the whole page missed. |
+| `undefined` | Test the page directly. The index may cover only some rows, the page may have changed, or the radius may exceed the query padding. |
+
+`PackedGrid3` reports coverage from its published page summaries. A custom backend can support the same lookup by calling `out.coverPage?.(tableId, pageId, count, membershipRevision)` immediately before testing each fully indexed page in `queryFrustumPages()`, including pages that miss. Skip this call if a category filter excludes any row.
 
 #### Apply wind to bodies in an area
 
@@ -302,7 +349,7 @@ export const applyWind = query()
 	.after(SpatialIndex3.rebuild);
 ```
 
-Register the wind components and system alongside the configured spatial and kinematics plugins. Attach `SpatialBounds3` and `Velocity3` to bodies that participate in the index. Wind volumes use their own bounds component. The system processes every wind volume in one job because their affected bodies can overlap.
+Register the wind components and system alongside the configured spatial and kinematics plugins. Attach `Aabb3` and `Velocity3` to bodies that participate in the index. Wind volumes use their own bounds component. The system processes every wind volume in one job because their affected bodies can overlap.
 
 The ECS query filters out pages without velocity columns and checks the published membership revision before binding each batch. The system consumes its result before querying the next volume. See [Access a specific page](/dark-star/guides/ecs/queries/#access-a-specific-page) for the corresponding ECS query API.
 
@@ -429,6 +476,51 @@ const collectVisible = system([read(CameraFrustum), read(SpatialIndex3), write(R
 	.after(SpatialIndex3.rebuild, updateCameraFrustum);
 ```
 
+#### Query several views in parallel
+
+A split-screen game can update the main camera every tick while a minimap stays fixed. A `FrustumQueryBatch3` stores a separate page result for each view. Each input supplies `planes` and can also specify a category `mask` and a nonnegative `padding` in world units. Keep views in a stable order so each slot can reuse its previous visibility.
+
+`CameraViews` supplies the current array of views. Register `Visibility` and the three systems in the shared world bootstrap so workers can read the published index and write their assigned ranges.
+
+```ts
+import { read, resource, system, write } from '@dark-star/ecs';
+import { FrustumQueryBatch3, SpatialIndex3 } from '@dark-star/spatial';
+import { CameraViews, updateCameraViews } from './rendering';
+
+const Visibility = resource(() => new FrustumQueryBatch3(), {
+	mainThreadOnly: false
+});
+const ranges = Visibility.partition((batch) => batch.partitions);
+
+const prepareVisibility = system(
+	[read(SpatialIndex3), read(CameraViews), write(Visibility)],
+	(index, views, batch) => {
+		batch.prepare(index, views);
+	}
+)
+	.forceOnMainThread()
+	.after(SpatialIndex3.rebuild, updateCameraViews);
+
+const queryVisibility = system(
+	[write(ranges), read(SpatialIndex3)],
+	(range, index) => {
+		range.query(index);
+	}
+)
+	.parallel()
+	.after(prepareVisibility);
+
+const finishVisibility = system([write(Visibility)], (batch) => {
+	batch.finish();
+})
+	.forceOnMainThread()
+	.after(queryVisibility);
+```
+
+Order consumers after `finishVisibility` and pass `read(Visibility)` to a main-thread system. Its `batch.result(i)` returns the page results for view `i` until the next `prepare()`. Keep the spatial publication stable throughout the batch.
+
+`PackedGrid3` distributes large cell queries across disjoint row ranges. Smaller queries run locally. A fixed view can reuse the stationary layer while moving entities change. If both layers are unchanged, that view schedules no work. Other backends use their synchronous `queryFrustumPages()` implementation.
+
 ### 2D proximity queries
 
 The 2D index uses the same query and result-buffer conventions. For example, a trigger system can count enemies within the configured range of each sensor. Register the 2D spatial plugin and the transforms plugin alongside the sensor components and system.
@@ -481,13 +573,14 @@ For example, a system can keep the enemy matches while obtaining a second set of
 
 ```ts
 import { SystemLocal, component, u32, query, read, write } from '@dark-star/ecs';
-import { SpatialBounds3, SpatialIndex3, SpatialBatchResultBuffer } from '@dark-star/spatial';
+import { Aabb3 } from '@dark-star/geometry3';
+import { SpatialIndex3, SpatialBatchResultBuffer } from '@dark-star/spatial';
 import { Categories } from './categories';
 
 const OverlapSummary = component({ enemies: u32, buildings: u32 });
 const findOverlaps = query()
-	.with(SpatialBounds3, OverlapSummary)
-	.select(read(SpatialBounds3), write(OverlapSummary))
+	.with(Aabb3, OverlapSummary)
+	.select(read(Aabb3), write(OverlapSummary))
 	.system([read(SpatialIndex3), SystemLocal(() => new SpatialBatchResultBuffer())], (rows, spatial, retained) => {
 		for (const [count, bounds, summary] of rows) {
 			const enemies = spatial.queryAabbs(count, bounds, Categories.Enemy, retained);
@@ -517,13 +610,20 @@ Declare named descriptors with `spatialIndex2()` or `spatialIndex3()`. The optio
 
 ```ts
 import { createWorld } from '@dark-star/ecs';
-import { Spatial3, spatialIndex3 } from '@dark-star/spatial';
-import { PhysicsGrid, VisibilityTree } from './spatial-structures';
+import { Geometry3 } from '@dark-star/geometry3';
+import { PackedGrid3, Spatial3, spatialIndex3 } from '@dark-star/spatial';
+import { Transforms3 } from '@dark-star/transforms3';
+import { VisibilityTree } from './spatial-structures';
 
-export const PhysicsSpatial = spatialIndex3(PhysicsGrid, { cellSize: 8 });
+export const PhysicsSpatial = spatialIndex3(PackedGrid3, {
+	cellSize: 8,
+	bounds: { minX: -512, minY: -64, minZ: -512, maxX: 512, maxY: 64, maxZ: 512 }
+});
 export const VisibilitySpatial = spatialIndex3(VisibilityTree);
 
 export default () => createWorld()
+	.addPlugin(Transforms3)
+	.addPlugin(Geometry3)
 	.addPlugin(Spatial3([PhysicsSpatial, VisibilitySpatial]));
 ```
 
@@ -598,11 +698,11 @@ The default query sources and custom whole-page query selectors expose an option
 
 Accessing a page collection on the main thread activates revision tracking for the world. Read the collection during initialization or preparation before distributing revision-based work to workers. The first collection establishes the backend's revision baseline. Subsequent observations can detect writes recorded since activation. Raw batch iteration alone does not activate revision tracking.
 
-A backend can cache its last completed revisions for each page and collect only pages whose membership or relevant component revisions have changed. A membership revision can change even when the row count stays the same, for example when one entity is removed and another takes its place. Enumerate the page collection to detect new and removed pages. Workers can retrieve a page directly with `pages.get(tableId, pageId)` using the IDs assigned during preparation. The page views refer to live ECS data, so copy the revision numbers when recording a completed update.
+A backend can cache its last completed revisions for each page and collect only pages whose membership or relevant component revisions have changed. A membership revision can change even when the row count stays the same, for example when one entity is removed and another takes its place. The optional `pages.layoutRevision` changes when populated pages or their row counts change, so backends can reuse the existing page and partition layout while it is stable. Sources without this revision can enumerate the page collection to detect new and removed pages. Workers can retrieve a page directly with `pages.get(tableId, pageId)` using the IDs assigned during preparation. The page views refer to live ECS data, so copy the revision numbers when recording a completed update.
 
 Custom iterable sources can supply their own page collection. A source without page metadata can still be processed through its existing raw batch iterator.
 
-When no entries require collection or construction, expose an empty partition collection for that stage. The ECS executes no partition callbacks for empty collections and runs a single-job stage locally. Multiple independent jobs can execute concurrently using the available workers. The prepare, merge, and finish hooks continue to run in order, and the backend can retain its published revision while its index remains valid.
+When no entries require collection or construction, expose an empty partition collection for that stage. The ECS executes no partition callbacks for empty collections and runs a single-job stage locally. The `prepare(workers)` hook receives the number of available ECS execution threads so the backend can size its partitions to the world. Multiple independent jobs can execute concurrently using the available workers. The prepare, merge, and finish hooks continue to run in order, and the backend can retain its published revision while its index remains valid.
 
 ## API reference
 

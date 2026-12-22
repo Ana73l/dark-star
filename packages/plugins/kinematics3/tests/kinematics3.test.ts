@@ -40,8 +40,9 @@ describe('Kinematics3', () => {
 		});
 	});
 
-	it('integrates velocity with just the plugin and the supplied tick deltas', async () => {
+	it('integrates velocity with an explicitly registered position and the supplied tick deltas', async () => {
 		await using world = await createWorld()
+			.registerComponent(Position3)
 			.addPlugin(Kinematics3)
 			.build();
 

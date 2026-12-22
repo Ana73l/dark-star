@@ -1,0 +1,79 @@
+---
+title: '@dark-star/geometry2'
+description: Describe 2D shapes with point tags, rectangles, circles, and axis-aligned bounding boxes.
+---
+
+import InstallTabs from '../../../components/InstallTabs.astro';
+
+`@dark-star/geometry2` provides shape components for 2D games and simulations. A level editor can change the radius of a circular capture zone while the game and the minimap read the same value to decide where the zone ends.
+
+## Install
+
+<InstallTabs packages="@dark-star/geometry2" />
+
+## Usage
+
+Add `Geometry2` to register all four components. The plugin stores shape data, while application systems decide how to draw, move, or test each shape.
+
+```js
+import { createWorld } from '@dark-star/ecs';
+import { Geometry2 } from '@dark-star/geometry2';
+
+const world = await createWorld()
+	.addPlugin(Geometry2)
+	.build();
+```
+
+For shapes centered on an entity, register a position component separately. The [2D transforms plugin](/dark-star/plugins/transforms2/) provides `Position2`, `Rotation2`, and `Scale2`. Geometry also works with a custom coordinate component.
+
+## Components
+
+### `Point2`
+
+**Component type** · [Tag](/dark-star/guides/ecs/components/#tags)
+
+Marks an entity as a single point with no width or height. A route planner can query entities with both `Point2` and [`Position2`](/dark-star/plugins/transforms2/#position2) to find waypoints. The tag has no fields, so the waypoint's coordinates come from its position.
+
+### `Box2`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+Describes a rectangle by the distance from its center to each pair of opposite edges. These distances are called **half-extents**. A platform 12 units wide and 2 units high has a `halfWidth` of `6` and a `halfHeight` of `1`.
+
+The dimensions follow the rectangle's local axes. Rotating the platform changes which way those axes point, while the two half-extents stay the same. Use nonnegative values in the same units as the position.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `halfWidth` | `f32` | Distance from the center to either edge along the local X axis. |
+| `halfHeight` | `f32` | Distance from the center to either edge along the local Y axis. |
+
+### `Circle2`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+Describes a circle around a center supplied by the entity's position. For a capture zone 20 units across, set `radius` to `10`. A system can test whether a player is inside the zone by comparing the squared distance to the center with the squared radius.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `radius` | `f32` | Nonnegative distance from the center to the circumference. |
+
+### `Aabb2`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+An **axis-aligned bounding box** (AABB) describes a rectangle by its minimum and maximum world coordinates. For a tile region that runs from `(-8, 2)` to `(4, 7)`, the corners already specify its location and size. A separate position is unnecessary.
+
+Keep each minimum less than or equal to its maximum. Equal values give the region zero extent on that axis. If the rectangle encloses a moving or rotating shape, update the corners whenever its world bounds change.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `minX` | `f32` | Smallest X coordinate in the region. |
+| `minY` | `f32` | Smallest Y coordinate in the region. |
+| `maxX` | `f32` | Largest X coordinate in the region. |
+| `maxY` | `f32` | Largest Y coordinate in the region. |
+
+The [spatial plugin](/dark-star/plugins/spatial/#indexed-shapes) indexes `Aabb2` directly. For a moving shape, attach a single local shape and `Position2` so the index can derive its bounds. When both are present, `Aabb2` takes precedence.
+
+## API reference
+
+[`@dark-star/geometry2` API reference](/dark-star/api/dark-star/geometry2/)

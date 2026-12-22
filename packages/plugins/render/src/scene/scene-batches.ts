@@ -1,5 +1,11 @@
 import type { AssetStore } from '@dark-star/assets';
 import type { World } from '@dark-star/ecs';
+import {
+	classifyFrustumBounds,
+	filterFrustumSpheres,
+	sphereInFrustum,
+	type FrustumPages3
+} from '@dark-star/spatial';
 
 import {
 	createBatch,
@@ -9,11 +15,10 @@ import {
 	markInstanceRange,
 	type ModelBatch
 } from '../graphics/frame';
-import { classifyBounds, OUTSIDE_FRUSTUM, sphereVisible } from '../matrix';
+import { ALL_PLANES, OUTSIDE_FRUSTUM } from '../matrix';
 import type { ModelAsset } from '../model';
 import type { ModelLods } from '../model-lods';
 import type { MeshRows } from '../renderer.resource';
-import { MIN_GROUPED_ROWS, SpatialGroups } from './spatial-groups';
 
 type Table = MeshRows['query']['tables'][number];
 type Page = Table['pages'][number];
@@ -69,6 +74,7 @@ export interface LodProjection {
 }
 
 interface SceneView {
+	candidates?: FrustumPages3;
 	readonly planes: Float32Array;
 	readonly layers: number;
 	readonly eye?: Float32Array;
@@ -86,15 +92,19 @@ interface ScenePage {
 	readonly hasAttributes: boolean;
 	readonly layers?: Column;
 	readonly slots: Int32Array;
+	readonly occupied: Uint32Array;
 	readonly batches: (SceneBatch | undefined)[];
 	assets: Set<number>;
 	assetsDirty: boolean;
 	lods?: (ReadyLod | undefined)[];
-	spatial?: SpatialGroups;
+	readonly tableId: number;
+	readonly pageId: number;
 	readonly revisions: Float64Array;
 	readonly bounds: Float64Array;
+	boundsDirty: boolean;
 	planeMask: number;
 	maxRadius: number;
+	uniformRadius: boolean;
 	count: number;
 	seen: number;
 }
@@ -119,6 +129,9 @@ export class SceneBatches {
 	readonly #byAssetId = new Map<number, SceneAsset>();
 	readonly #byModel = new Map<ModelAsset, SceneBatch>();
 	readonly #readyLods = new Map<number, ReadyLod | null>();
+	#padding = 0;
+	#removed = new Uint32Array(0);
+	#rows = new Uint32Array(0);
 	#assetRevision = -1;
 	#batchRevision = 0;
 	#uploadRevision = 0;
@@ -131,7 +144,8 @@ export class SceneBatches {
 		public readonly assets: AssetStore<ModelAsset>,
 		public readonly registry: World['registry'],
 		public readonly lods?: ModelLods,
-		public readonly modelReady?: (model: ModelAsset) => boolean
+		public readonly modelReady?: (model: ModelAsset) => boolean,
+		private readonly frustum?: FrustumPages3
 	) {}
 
 	/** Revision of draw batches, independent of changes to their transforms. */
@@ -187,11 +201,13 @@ export class SceneBatches {
 			layers,
 			eye,
 			projection,
+			candidates: undefined,
 			changed: viewChanged,
 			layersChanged
 		};
 		const scan = ++this.#scan;
 		let seenPages = 0;
+		let maxRadius = 0;
 		let changed = viewChanged || layersChanged;
 
 		if (assetsChanged) {
@@ -218,7 +234,7 @@ export class SceneBatches {
 				let entry = this.#pages.get(page);
 
 				if (entry === undefined) {
-					entry = this.#createPage(page, layout, table.pageCapacity);
+					entry = this.#createPage(page, layout, table);
 					this.#pages.set(page, entry);
 				}
 
@@ -257,8 +273,11 @@ export class SceneBatches {
 					this.#updatePage(entry, page.count, dirty, view);
 					changed = true;
 				}
+				maxRadius = Math.max(maxRadius, entry.maxRadius);
 			}
 		}
+
+		this.#padding = maxRadius;
 
 		if (seenPages !== this.#pages.size) {
 			for (const [page, entry] of this.#pages) {
@@ -291,6 +310,7 @@ export class SceneBatches {
 	}
 
 	public clear(): void {
+		this.#padding = 0;
 		this.#pages.clear();
 		this.#byAssetId.clear();
 		this.#byModel.clear();
@@ -300,8 +320,10 @@ export class SceneBatches {
 		this.blended.clear();
 	}
 
-	#createPage(page: Page, columns: readonly number[], capacity: number): ScenePage {
+	#createPage(page: Page, columns: readonly number[], table: Table): ScenePage {
 		return {
+			tableId: table.id,
+			pageId: page.id,
 			ids: readPageColumn<{ asset: Column }>(page, columns[MeshColumn.Asset])!.asset,
 			position: readPageColumn<VectorColumns>(page, columns[MeshColumn.Position])!,
 			rotation: readPageColumn<ScenePage['rotation']>(page, columns[MeshColumn.Rotation]),
@@ -312,14 +334,17 @@ export class SceneBatches {
 				columns[MeshColumn.Scale] >= 0 ||
 				columns[MeshColumn.Tint] >= 0,
 			layers: readPageColumn<{ mask: Column }>(page, columns[MeshColumn.Layers])?.mask,
-			slots: new Int32Array(capacity).fill(NO_SLOT),
+			slots: new Int32Array(table.pageCapacity).fill(NO_SLOT),
+			occupied: new Uint32Array(Math.ceil(table.pageCapacity / 32)),
 			batches: [],
 			assets: new Set(),
 			assetsDirty: false,
 			revisions: new Float64Array(columns.length),
 			bounds: new Float64Array(6),
+			boundsDirty: true,
 			planeMask: OUTSIDE_FRUSTUM,
 			maxRadius: 0,
+			uniformRadius: false,
 			count: 0,
 			seen: 0
 		};
@@ -402,7 +427,6 @@ export class SceneBatches {
 			this.#removePage(entry);
 			entry.batches.length = count;
 			entry.count = count;
-			entry.spatial = undefined;
 			dirty = ALL_TRANSFORM_CHANGES;
 		}
 
@@ -434,10 +458,11 @@ export class SceneBatches {
 			}
 		}
 
-		let boundsChanged = !!(dirty & Change.Position);
+		entry.boundsDirty ||= !!(dirty & Change.Position);
 
 		if (dirty & (Change.Asset | Change.Scale)) {
 			let radius = 0;
+			let smallest = Infinity;
 			const scale = entry.scale;
 
 			for (let row = 0; row < count; row++) {
@@ -445,15 +470,30 @@ export class SceneBatches {
 
 				if (batch) {
 					const modelRadius = entry.lods?.[row]?.radius ?? batch.radius;
-					radius = Math.max(radius, modelRadius * this.#scaleRadius(scale, row));
+					const scaled = modelRadius * this.#scaleRadius(scale, row);
+					radius = Math.max(radius, scaled);
+					smallest = Math.min(smallest, scaled);
 				}
 			}
 
-			boundsChanged ||= radius !== entry.maxRadius;
+			entry.boundsDirty ||= radius !== entry.maxRadius;
 			entry.maxRadius = radius;
+			entry.uniformRadius = smallest === radius;
 		}
 
 		const previous = entry.planeMask;
+		const lodChanged =
+			entry.lods !== undefined &&
+			(view.changed || !!(dirty & (Change.Asset | Change.Position | Change.Scale)));
+
+		// A moving boundary page can use the index or test the six planes
+		// directly, avoiding a second scan just to recompute its box.
+		if (this.frustum && entry.boundsDirty && previous > 0) {
+			entry.planeMask = ALL_PLANES;
+			this.#updateBoundary(entry, view, dirty, lodChanged);
+			return;
+		}
+
 		const packedPositions =
 			previous === 0 &&
 			dirty === Change.Position &&
@@ -461,12 +501,11 @@ export class SceneBatches {
 			!view.layersChanged &&
 			entry.lods === undefined;
 
-		if (boundsChanged) {
+		if (entry.boundsDirty) {
 			this.#updateBounds(entry, packedPositions);
-			entry.spatial?.invalidate();
 		}
 
-		const planeMask = classifyBounds(view.planes, entry.bounds);
+		const planeMask = classifyFrustumBounds(view.planes, entry.bounds);
 		entry.planeMask = planeMask;
 
 		if (packedPositions && planeMask === 0) {
@@ -478,70 +517,19 @@ export class SceneBatches {
 				this.#removePage(entry);
 			}
 
-			if (entry.spatial) {
-				entry.spatial.active = false;
-			}
-
 			return;
 		}
 
-		const lodChanged =
-			entry.lods !== undefined &&
-			(view.changed || !!(dirty & (Change.Asset | Change.Position | Change.Scale)));
 		const cullingChanged = view.changed || !!(dirty & (Change.Position | Change.Scale));
 		const visibilityStable = !view.layersChanged && !(dirty & (Change.Asset | Change.Layers));
 
-		if (planeMask !== 0 && count >= MIN_GROUPED_ROWS) {
-			const spatial = (entry.spatial ??= new SpatialGroups(
-				entry.position,
-				count,
-				entry.maxRadius
-			));
-			spatial.refit(entry.position, entry.maxRadius);
-
-			for (const group of spatial.groups) {
-				const mask = classifyBounds(view.planes, group.bounds);
-
-				if (mask === OUTSIDE_FRUSTUM) {
-					if (!spatial.active || group.planeMask !== OUTSIDE_FRUSTUM) {
-						this.#removeRange(entry, group.start, group.end, spatial.order);
-					}
-				} else {
-					const stable =
-						spatial.active &&
-						visibilityStable &&
-						group.planeMask === mask &&
-						(mask === 0 || !cullingChanged);
-
-					if (!stable || lodChanged || dirty & ALL_TRANSFORMS) {
-						this.#updateRows(
-							entry,
-							dirty,
-							view,
-							mask,
-							stable,
-							lodChanged,
-							group.start,
-							group.end,
-							spatial.order
-						);
-					}
-				}
-
-				group.planeMask = mask;
-			}
-
-			spatial.active = true;
-
-			return;
-		}
-
-		if (entry.spatial) {
-			entry.spatial.active = false;
-		}
-
 		const stable =
 			visibilityStable && previous === planeMask && (planeMask === 0 || !cullingChanged);
+
+		if (planeMask !== 0 && !stable) {
+			this.#updateBoundary(entry, view, dirty, lodChanged);
+			return;
+		}
 
 		if (stable && !lodChanged) {
 			if (dirty === Change.Position) {
@@ -556,6 +544,49 @@ export class SceneBatches {
 		}
 
 		this.#updateRows(entry, dirty, view, planeMask, stable, lodChanged, 0, count);
+	}
+
+	/** Resolve boundary rows in page order, running at most one spatial query per view. */
+	#updateBoundary(entry: ScenePage, view: SceneView, dirty: number, lodChanged: boolean): void {
+		if (this.frustum) {
+			// A page larger than the query padding falls through to direct tests.
+			const hits = (view.candidates ??= this.frustum.query(
+				view.planes, Math.max(this.#padding, entry.maxRadius)
+			));
+			const match = hits.findPage(
+				entry.tableId,
+				entry.pageId,
+				entry.count,
+				entry.revisions[MeshColumn.Membership],
+				entry.maxRadius
+			);
+			if (match === -1) {
+				this.#removePage(entry);
+				entry.planeMask = OUTSIDE_FRUSTUM;
+				return;
+			}
+			if (match !== undefined && !hits.wholePages[match]) {
+				const start = hits.offsets[match];
+				const end = hits.offsets[match + 1];
+				this.#removeMissing(entry, hits.rows, start, end);
+				this.#updateRows(
+					entry, dirty, view, entry.planeMask, false, lodChanged, start, end, hits.rows
+				);
+				return;
+			}
+		}
+
+		if (this.#rows.length < entry.count) {
+			this.#rows = new Uint32Array(entry.slots.length);
+		}
+		const end = filterFrustumSpheres(
+			view.planes, entry.planeMask, entry.position, entry.maxRadius, entry.count, this.#rows
+		);
+		this.#removeMissing(entry, this.#rows, 0, end);
+		this.#updateRows(
+			entry, dirty, view, entry.uniformRadius ? 0 : entry.planeMask,
+			false, lodChanged, 0, end, this.#rows
+		);
 	}
 
 	#updateRows(
@@ -589,7 +620,7 @@ export class SceneBatches {
 				? slot !== NO_SLOT
 				: (!masks || (masks[row] & view.layers) !== 0) &&
 					(planeMask === 0 ||
-						sphereVisible(
+						sphereInFrustum(
 							view.planes,
 							planeMask,
 							x[row],
@@ -680,6 +711,7 @@ export class SceneBatches {
 	}
 
 	#updateBounds(entry: ScenePage, packPositions: boolean): void {
+		entry.boundsDirty = false;
 		const { x, y, z } = entry.position;
 		const { slots, batches } = entry;
 		const radius = entry.maxRadius;
@@ -939,6 +971,7 @@ export class SceneBatches {
 		batch.pages[slot] = page;
 		batch.rows[slot] = row;
 		page.slots[row] = slot;
+		page.occupied[row >>> 5] |= 1 << (row & 31);
 
 		return slot;
 	}
@@ -961,6 +994,7 @@ export class SceneBatches {
 			this.#transparentRevision++;
 		}
 		page.slots[row] = NO_SLOT;
+		page.occupied[row >>> 5] &= ~(1 << (row & 31));
 
 		if (slot !== last) {
 			// Move the tail into the hole and repair the source page's slot for that row.
@@ -1009,18 +1043,28 @@ export class SceneBatches {
 		}
 	}
 
-	#removePage(entry: ScenePage): void {
-		this.#removeRange(entry, 0, entry.count);
+	/** Subtract unordered candidates from the previous frame's occupied slots. */
+	#removeMissing(entry: ScenePage, rows: Uint32Array, start: number, end: number): void {
+		if (this.#removed.length < entry.occupied.length) {
+			this.#removed = new Uint32Array(entry.occupied.length);
+		}
+		const removed = this.#removed;
+		removed.set(entry.occupied);
+		for (let i = start; i < end; i++) {
+			const row = rows[i];
+			removed[row >>> 5] &= ~(1 << (row & 31));
+		}
+		this.#removePage(entry, removed);
 	}
 
-	#removeRange(entry: ScenePage, start: number, end: number, order?: Uint32Array): void {
-		const { slots, batches } = entry;
-
-		for (let index = start; index < end; index++) {
-			const row = order ? order[index] : index;
-
-			if (slots[row] !== NO_SLOT) {
-				this.#remove(batches[row]!, entry, row);
+	/** Visit only occupied rows, even when the camera sees very little of a page. */
+	#removePage(entry: ScenePage, mask = entry.occupied): void {
+		for (let i = 0; i < entry.occupied.length; i++) {
+			let word = mask[i];
+			while (word) {
+				const row = (i << 5) + 31 - Math.clz32(word & -word);
+				this.#remove(entry.batches[row]!, entry, row);
+				word &= word - 1;
 			}
 		}
 	}

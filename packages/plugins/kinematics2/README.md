@@ -16,14 +16,15 @@ pnpm add @dark-star/kinematics2
 
 ## Usage
 
-`Kinematics2` registers the shared `Position2` from `@dark-star/transforms2`, the motion components, and both movement systems.
+Add `Transforms2` to register `Position2`, or register `Position2` directly if the world only needs positions. `Kinematics2` registers `Velocity2`, `Acceleration2`, and both movement systems.
 
 ```js
 import { EntityCommands, createWorld } from '@dark-star/ecs';
 import { Acceleration2, Kinematics2, Velocity2 } from '@dark-star/kinematics2';
-import { Position2 } from '@dark-star/transforms2';
+import { Position2, Transforms2 } from '@dark-star/transforms2';
 
 const world = await createWorld()
+	.addPlugin(Transforms2)
 	.addPlugin(Kinematics2)
 	.build();
 

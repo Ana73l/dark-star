@@ -25,8 +25,17 @@ const model = (firstX = 0): ModelAsset => {
 	vertices[VERTEX_FLOATS] = 1;
 	vertices[2 * VERTEX_FLOATS + 1] = 1;
 	return {
-		buffers: [new Uint8Array(vertices.buffer), new Uint8Array(Uint16Array.of(0, 1, 2).buffer)]
-	} as ModelAsset;
+		buffers: [new Uint8Array(vertices.buffer), new Uint8Array(Uint16Array.of(0, 1, 2).buffer)],
+		roots: [],
+		nodes: [],
+		meshes: [{ primitives: [primitive] }],
+		materials: [],
+		materialSlots: Uint32Array.of(0),
+		textures: [],
+		skins: [],
+		clips: [],
+		bounds: primitive.bounds
+	};
 };
 
 const cache = () => {

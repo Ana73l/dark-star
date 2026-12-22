@@ -8,6 +8,7 @@ const graphics = (prepare: GraphicsBackend['prepare']): GraphicsBackend => ({
 	prepare,
 	draw: vi.fn(() => true),
 	release: vi.fn(),
+	releaseView: vi.fn(),
 	[Symbol.dispose]: vi.fn()
 });
 

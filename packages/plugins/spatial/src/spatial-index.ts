@@ -1,9 +1,16 @@
 import { ResourceDescriptor, system, write } from '@dark-star/ecs';
-import type { System } from '@dark-star/ecs';
+import type { MainParameter, System } from '@dark-star/ecs';
 
 import type { SpatialMaintenance } from './spatial-maintenance';
 import { withSpatialPages } from './index-sources/query-spatial-pages';
 import type { SpatialBatches, SpatialSource } from './index-sources/spatial-source';
+
+/** Number of workers available for distributing spatial maintenance jobs. */
+const spatialWorkers: MainParameter<number> = {
+	mainThreadOnly: true,
+	conflictsWith: () => false,
+	resolve: (world) => Math.max(1, world.threads.ecsCount)
+};
 
 /**
  * Resource descriptor and maintenance systems for one spatial index.
@@ -19,8 +26,10 @@ import type { SpatialBatches, SpatialSource } from './index-sources/spatial-sour
  * @typeParam TBounds - Layout of the bounds columns supplied by the source.
  * @typeParam TStructure - Public instance interface of the index.
  */
-export class SpatialIndexDescriptor<TBounds, TStructure extends SpatialMaintenance>
-	extends ResourceDescriptor<TStructure, SpatialSource<TBounds>, false> {
+export class SpatialIndexDescriptor<
+	TBounds,
+	TStructure extends SpatialMaintenance
+> extends ResourceDescriptor<TStructure, SpatialSource<TBounds>, false> {
 	/** First maintenance system, which prepares the collection work on main. */
 	public readonly prepare: System;
 	/** Last maintenance system, which publishes the rebuilt index on main. */
@@ -40,15 +49,18 @@ export class SpatialIndexDescriptor<TBounds, TStructure extends SpatialMaintenan
 	) {
 		super([withSpatialPages(source[0]), withSpatialPages(source[1])], create, {
 			mainThreadOnly: false,
-			conflictsWith: (other) => source[0].conflictsWith(other) || source[1].conflictsWith(other)
+			conflictsWith: (other) =>
+				source[0].conflictsWith(other) || source[1].conflictsWith(other)
 		});
 
-		const index: ResourceDescriptor<TStructure, SpatialSource<TBounds>, false> = this;
+		const writeIndex = write<ResourceDescriptor<TStructure, SpatialSource<TBounds>, false>>(this);
 		const collectPartitions = this.partition((spatial) => spatial.collectPartitions);
 		const buildPartitions = this.partition((spatial) => spatial.buildPartitions);
 
 		/** Prepares the active collection partitions and their shared storage. */
-		const prepare = system([write(index)], (spatial) => spatial.prepare())
+		const prepare = system([writeIndex, spatialWorkers], (spatial, workers) =>
+			spatial.prepare(workers)
+		)
 			.forceOnMainThread()
 			.meta({
 				name: '@dark-star/spatial/prepare',
@@ -67,7 +79,7 @@ export class SpatialIndexDescriptor<TBounds, TStructure extends SpatialMaintenan
 			});
 
 		/** Consolidates collected entries and prepares the build partitions. */
-		const merge = system([write(index)], (spatial) => spatial.merge())
+		const merge = system([writeIndex], (spatial) => spatial.merge())
 			.forceOnMainThread()
 			.after(collect)
 			.meta({
@@ -87,7 +99,7 @@ export class SpatialIndexDescriptor<TBounds, TStructure extends SpatialMaintenan
 			});
 
 		/** Publishes the completed index and its revision to query consumers. */
-		const rebuild = system([write(index)], (spatial) => spatial.finish())
+		const rebuild = system([writeIndex], (spatial) => spatial.finish())
 			.forceOnMainThread()
 			.after(build)
 			.meta({

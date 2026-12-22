@@ -129,10 +129,12 @@ const blue = Buffer.from(
 );
 
 const app = `
+import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
 import { createWorld, EntityCommands, query, read, resource, write } from '@dark-star/ecs';
-import {
-	ActiveCamera, Assets, Mesh, OrthographicCamera3, Position3, Render, RenderBackend, Rotation3, Scale3
-} from './src/index.ts';
+import { ActiveCamera, Mesh, OrthographicCamera3, RenderComponents } from '@dark-star/render-components';
+import { Position3, Rotation3, Scale3, Transforms3 } from '@dark-star/transforms3';
+
+import { Render, RenderBackend } from './src/index.ts';
 
 const backend = new URL(location.href).searchParams.get('backend');
 const canvas = document.querySelector('canvas');
@@ -255,6 +257,9 @@ if (backend === 'WebGPU') {
 
 try {
 	const world = await createWorld()
+		.addPlugin(AssetsPlugin)
+		.addPlugin(Transforms3)
+		.addPlugin(RenderComponents)
 		.addPlugin(Render({ canvas, backend: RenderBackend[backend] }))
 		.registerResource(Ids)
 		.onStartup([write(Assets), read(Ids), EntityCommands], async (assets, ids, commands) => {

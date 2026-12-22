@@ -11,6 +11,7 @@ import {
 	RenderLayers,
 	Tint
 } from '@dark-star/render-components';
+import { FrustumPages3, type SpatialRuntime3 } from '@dark-star/spatial';
 import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
 import { VIEW_FLOATS, ViewUniformOffset, type Frame } from './graphics/frame';
@@ -90,6 +91,7 @@ export class Renderer implements Disposable {
 	readonly #modelReady = (model: ModelAsset) => this.#uploads?.ready(model) === true;
 
 	#uploads?: ModelUploads;
+	#frustum?: FrustumPages3;
 
 	public constructor(
 		assets: AssetManager,
@@ -141,7 +143,8 @@ export class Renderer implements Disposable {
 	public draw(
 		cameraRows: Rows<typeof cameras>,
 		meshRows: Rows<typeof meshes>,
-		lightRows: Rows<typeof lights>
+		lightRows: Rows<typeof lights>,
+		index?: SpatialRuntime3
 	): void {
 		const uploads = this.#uploads;
 		const canvas = this.#canvas;
@@ -193,7 +196,8 @@ export class Renderer implements Disposable {
 						this.#models,
 						this.world.registry,
 						this.#lods,
-						this.#modelReady
+						this.#modelReady,
+						index && (this.#frustum ??= new FrustumPages3(index))
 					);
 					view = new CameraView(entity, scene, this.#opaqueDepthOrder);
 					this.#cameras.set(entity, view);
@@ -277,6 +281,7 @@ export class Renderer implements Disposable {
 			view.scene.clear();
 		}
 		this.#cameras.clear();
+		this.#frustum?.dispose();
 		this.#frame.views.length = 0;
 		uploads?.clear();
 		uploads?.backend[Symbol.dispose]();

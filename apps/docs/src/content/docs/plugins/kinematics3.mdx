@@ -15,13 +15,15 @@ Add the plugin to a project that already uses `@dark-star/ecs` and [`@dark-star/
 
 ## Usage
 
-Pass `Kinematics3` to `addPlugin()` before building the world. The plugin registers `Velocity3`, `Acceleration3`, and both movement systems. It also registers the shared [`Position3`](/dark-star/plugins/transforms3/#position3) component from `@dark-star/transforms3`.
+The movement system updates [`Position3`](/dark-star/plugins/transforms3/#position3) from `@dark-star/transforms3`. Add `Transforms3` to register the transform components, or call `registerComponent(Position3)` if the world only needs positions. `Kinematics3` registers `Velocity3`, `Acceleration3`, and both movement systems.
 
 ```js
 import { createWorld } from '@dark-star/ecs';
 import { Kinematics3 } from '@dark-star/kinematics3';
+import { Transforms3 } from '@dark-star/transforms3';
 
 const world = await createWorld()
+	.addPlugin(Transforms3)
 	.addPlugin(Kinematics3)
 	.build();
 ```

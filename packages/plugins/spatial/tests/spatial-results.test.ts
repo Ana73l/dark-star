@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { createWorld, component, f32, NIL_ID, query, read, resource, system, tag, u64, write } from '@dark-star/ecs';
+import { Aabb3, Geometry3 } from '@dark-star/geometry3';
 
 import {
-	RayResultBuffer, Spatial3, SpatialBatchResultBuffer, SpatialBounds3, SpatialCategory, SpatialIndex3, SpatialPageResultBuffer,
+	RayResultBuffer, Spatial3, SpatialBatchResultBuffer, SpatialCategory, SpatialIndex3, SpatialPageResultBuffer,
 	SpatialPairResultBuffer, SpatialQueryBuffers, SpatialResultBuffer
 } from '../src';
 import type { Bounds3 } from '../src';
@@ -217,6 +218,7 @@ describe('Spatial result buffers', () => {
 	it('releases explicit and structure-owned buffers during world disposal', async () => {
 		const ExplicitBatch = resource(() => new SpatialBatchResultBuffer(16, 64), { mainThreadOnly: false });
 		const world = await createWorld()
+			.addPlugin(Geometry3)
 			.addPlugin(Spatial3(RecordingStructure3))
 			.registerResource(ExplicitBatch)
 			.build();
@@ -243,8 +245,8 @@ describe('Spatial result buffers', () => {
 	});
 
 	it('returns internally managed result buffers and accepts independent destinations', async () => {
-		await using world = await createWorld().addPlugin(Spatial3(RecordingStructure3)).build();
-		await using otherWorld = await createWorld().addPlugin(Spatial3(RecordingStructure3)).build();
+		await using world = await createWorld().addPlugin(Geometry3).addPlugin(Spatial3(RecordingStructure3)).build();
+		await using otherWorld = await createWorld().addPlugin(Geometry3).addPlugin(Spatial3(RecordingStructure3)).build();
 		const index = world.resources.get(SpatialIndex3);
 		const other = otherWorld.resources.get(SpatialIndex3);
 		const bounds = {
@@ -313,6 +315,7 @@ describe('Spatial result buffers', () => {
 			})
 			.after(SpatialIndex3.rebuild);
 		await using world = await createWorld()
+			.addPlugin(Geometry3)
 			.addPlugin(Spatial3(RecordingStructure3))
 			.registerComponent(Search)
 			.registerComponent(Target)
@@ -390,16 +393,17 @@ describe('Spatial result buffers', () => {
 			}
 		}).after(SpatialIndex3.rebuild);
 		await using world = await createWorld()
+			.addPlugin(Geometry3)
 			.addPlugin(Spatial3(PageStructure))
 			.registerComponent(Velocity)
 			.registerComponent(WholeGroup)
 			.registerSystem(apply)
 			.build();
-		const partial = world.registry.createEntity([SpatialBounds3, Velocity]);
-		const excluded = world.registry.createEntity([SpatialBounds3, Velocity]);
-		const whole = world.registry.createEntity([SpatialBounds3, Velocity, WholeGroup]);
-		world.registry.createEntity([SpatialBounds3]);
-		world.registry.setComponent(excluded, SpatialBounds3, { minX: 20, maxX: 21 });
+		const partial = world.registry.createEntity([Aabb3, Velocity]);
+		const excluded = world.registry.createEntity([Aabb3, Velocity]);
+		const whole = world.registry.createEntity([Aabb3, Velocity, WholeGroup]);
+		world.registry.createEntity([Aabb3]);
+		world.registry.setComponent(excluded, Aabb3, { minX: 20, maxX: 21 });
 		await world.tick();
 
 		expect(world.registry.getComponent(partial, Velocity)?.x).toBe(5);

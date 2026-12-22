@@ -17,17 +17,19 @@ export interface SpatialCategoryColumns {
  * Each batch supplies the active row count, entity IDs, bounds columns, and
  * optional category columns. Every column uses the same row index; a missing
  * category column represents {@link SpatialMask.All} for every row in the batch.
- * The views refer to source storage and are read-only. Iterate again after
- * structural changes to obtain the current batches.
+ * Treat the columns as read-only. A source may project shapes into reusable
+ * bounds columns. Iterate again after edits to obtain the current bounds.
  *
  * @typeParam TBounds - Layout of the bounds columns.
  */
-export interface SpatialBatches<TBounds> extends Iterable<readonly [
-	count: number,
-	entities: ArrayLike<EntityId>,
-	bounds: TBounds,
-	category?: SpatialCategoryColumns
-]> {
+export interface SpatialBatches<TBounds> extends Iterable<
+	readonly [
+		count: number,
+		entities: ArrayLike<EntityId>,
+		bounds: TBounds,
+		category?: SpatialCategoryColumns
+	]
+> {
 	/**
 	 * Page identities and change revisions, available for whole-page query sources.
 	 * Access on main activates world revision tracking. Access during preparation
@@ -55,13 +57,13 @@ export interface SpatialPage<TBounds> {
 	readonly count: number;
 	/** Full entity IDs in page row order. */
 	readonly entities: ArrayLike<EntityId>;
-	/** Bounds columns aligned with the entity IDs. */
+	/** Bounds aligned with the entity IDs. Read once per page because local shapes are projected on access. */
 	readonly bounds: TBounds;
 	/** Optional category column aligned with the same rows. */
 	readonly category?: SpatialCategoryColumns;
 	/** Last change to the page's entity membership or row order. */
 	readonly membershipRevision: number;
-	/** Last potential write to the bounds component. */
+	/** Latest revision of any column contributing to the bounds, including transforms. */
 	readonly boundsRevision: number;
 	/** Last potential write to the category component, when present. */
 	readonly categoryRevision: number | undefined;
@@ -70,12 +72,20 @@ export interface SpatialPage<TBounds> {
 /**
  * Live collection of the populated pages belonging to a spatial source.
  *
- * @remarks Page views are cached per thread. Enumerate the collection on every
- * preparation to detect additions and removals, then pass the numeric IDs to
+ * @remarks Page views are cached per thread. Detect additions and removals during
+ * preparation, then pass the numeric IDs to
  * workers so they can obtain the same pages directly. Custom sources may
  * provide their own collection with the same revision and identity guarantees.
  */
 export interface SpatialPages<TBounds> extends Iterable<SpatialPage<TBounds>> {
+	/**
+	 * Optional revision of the ordered page layout. It must change whenever
+	 * populated pages, their identities, row counts or column layouts change.
+	 * Sources supplying this revision must enumerate only populated pages.
+	 * Row and component writes within a retained page use its individual revisions.
+	 */
+	readonly layoutRevision?: number;
+
 	/** Returns an active matching page, or undefined if it no longer belongs to the source. */
 	get(tableId: number, pageId: number): SpatialPage<TBounds> | undefined;
 }

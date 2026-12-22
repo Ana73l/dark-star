@@ -4,7 +4,6 @@ import type { Plugin } from '@dark-star/ecs';
 import { SpatialCategory } from '../spatial-category.component';
 import { SpatialStatic } from '../spatial-static.component';
 
-import { SpatialBounds3 } from './spatial-bounds3.component';
 import { SpatialIndex3 } from './spatial-index3';
 import type { SpatialIndexDescriptor3 } from './spatial-index3';
 import type { SpatialStructureClass3 } from './spatial-structure3';
@@ -12,7 +11,7 @@ import type { SpatialStructureClass3 } from './spatial-structure3';
 /**
  * Installs the default 3D spatial index and configures its implementation.
  *
- * @remarks Registers the bounds, category, and static components, and
+ * @remarks Registers the category and static components, and
  * the resource and maintenance systems belonging to {@link SpatialIndex3}.
  *
  * @typeParam TOptions - Configuration accepted by the structure.
@@ -42,7 +41,7 @@ export function Spatial3<TOptions, TChanges>(
 	options?: TOptions
 ): Plugin {
 	return plugin((builder) => {
-		builder.registerComponent(SpatialBounds3).registerComponent(SpatialCategory).registerComponent(SpatialStatic);
+		builder.registerComponent(SpatialCategory).registerComponent(SpatialStatic);
 
 		let indexes: readonly SpatialIndexDescriptor3[];
 		if (typeof structureOrIndexes === 'function') {

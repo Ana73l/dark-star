@@ -16,7 +16,10 @@
             "@dark-star/web-worker": ["./packages/web-worker/src/index.ts"],
             "@dark-star/assets": ["./packages/assets/src/index.ts"],
             "@dark-star/assets/ecs": ["./packages/assets/src/ecs/index.ts"],
+            "@dark-star/geometry2": ["./packages/plugins/geometry2/src/index.ts"],
+            "@dark-star/geometry3": ["./packages/plugins/geometry3/src/index.ts"],
             "@dark-star/render-components": ["./packages/plugins/render-components/src/index.ts"],
+            "@dark-star/spatial": ["./packages/plugins/spatial/src/index.ts"],
             "@dark-star/transforms2": ["./packages/plugins/transforms2/src/index.ts"],
             "@dark-star/transforms3": ["./packages/plugins/transforms3/src/index.ts"]
         },

@@ -38,11 +38,13 @@ const model = (blended) => ({
 });
 
 const app = `
+import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
 import { createWorld, Entity, EntityCommands, query, read, resource, write } from '@dark-star/ecs';
-import {
-	ActiveCamera, Assets, CameraViewport, Mesh, OrthographicCamera3, Position3,
-	Render, RenderBackend, Rotation3, Tint
-} from './src/index.ts';
+import { ActiveCamera, CameraViewport, Mesh, OrthographicCamera3, RenderComponents, Tint } from '@dark-star/render-components';
+import { PackedGrid3, Spatial3, spatialIndex3 } from '@dark-star/spatial';
+import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
+
+import { MeshSpatialSource, Render, RenderBackend } from './src/index.ts';
 
 const canvas = document.querySelector('canvas');
 const backend = new URL(location.href).searchParams.get('backend');
@@ -52,8 +54,16 @@ const registered = resource([Assets], (assets) => assets.register({
 const cameras = query().with(CameraViewport).select(Entity, write(CameraViewport));
 
 try {
+	const spatial = spatialIndex3(PackedGrid3, {
+		cellSize: 2,
+		bounds: { minX: -8, minY: -8, minZ: -8, maxX: 8, maxY: 8, maxZ: 8 }
+	}, MeshSpatialSource);
 	const world = await createWorld()
-		.addPlugin(Render({ canvas, backend: RenderBackend[backend], opaqueDepthOrder: true }))
+		.addPlugin(AssetsPlugin)
+		.addPlugin(Transforms3)
+		.addPlugin(RenderComponents)
+		.addPlugin(Spatial3([spatial]))
+		.addPlugin(Render({ canvas, spatial, backend: RenderBackend[backend], opaqueDepthOrder: true }))
 		.registerResource(registered)
 		.onStartup([write(Assets), read(registered), EntityCommands], async (assets, ids, commands) => {
 			await assets.preload(ids);

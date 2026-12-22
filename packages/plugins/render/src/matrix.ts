@@ -6,49 +6,11 @@ const FLOATS_PER_PLANE = 4;
 /** @internal Storage for a frustum's plane normals and distances. */
 export const FRUSTUM_PLANE_FLOATS = FRUSTUM_PLANE_COUNT * FLOATS_PER_PLANE;
 
+/** @internal All six camera planes require an instance test. */
+export const ALL_PLANES = (1 << FRUSTUM_PLANE_COUNT) - 1;
+
 /** @internal A box lies entirely outside at least one plane. */
 export const OUTSIDE_FRUSTUM = -1;
-
-/** @internal Returns the planes that still need sphere tests inside this box. */
-export const classifyBounds = (planes: Float32Array, bounds: Float64Array): number => {
-	const minX = bounds[0];
-	const minY = bounds[1];
-	const minZ = bounds[2];
-	const maxX = bounds[3];
-	const maxY = bounds[4];
-	const maxZ = bounds[5];
-	let mask = 0;
-
-	for (let offset = 0; offset < FRUSTUM_PLANE_FLOATS; offset += FLOATS_PER_PLANE) {
-		const x = planes[offset];
-		const y = planes[offset + 1];
-		const z = planes[offset + 2];
-		const distance = planes[offset + 3];
-		const near =
-			x * (x >= 0 ? minX : maxX) +
-			y * (y >= 0 ? minY : maxY) +
-			z * (z >= 0 ? minZ : maxZ) +
-			distance;
-
-		if (near >= 0) {
-			continue;
-		}
-
-		const far =
-			x * (x >= 0 ? maxX : minX) +
-			y * (y >= 0 ? maxY : minY) +
-			z * (z >= 0 ? maxZ : minZ) +
-			distance;
-
-		if (far < 0) {
-			return OUTSIDE_FRUSTUM;
-		}
-
-		mask |= 1 << (offset / FLOATS_PER_PLANE);
-	}
-
-	return mask;
-};
 
 /** @internal Column-major matrix. */
 export type Matrix = Float32Array<ArrayBuffer>;
@@ -235,29 +197,4 @@ export const frustumPlanes = (out: Float32Array, matrix: Matrix): void => {
 		out[offset + 2] = z * inverse;
 		out[offset + 3] = (matrix[15] + sign * matrix[12 + axis]) * inverse;
 	}
-};
-
-/** @internal */
-export const sphereVisible = (
-	planes: Float32Array,
-	mask: number,
-	x: number,
-	y: number,
-	z: number,
-	radius: number
-): boolean => {
-	while (mask !== 0) {
-		const plane = (31 - Math.clz32(mask & -mask)) * FLOATS_PER_PLANE;
-
-		if (
-			planes[plane] * x + planes[plane + 1] * y + planes[plane + 2] * z + planes[plane + 3] <
-			-radius
-		) {
-			return false;
-		}
-
-		mask &= mask - 1;
-	}
-
-	return true;
 };

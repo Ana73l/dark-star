@@ -1,26 +1,32 @@
-import { Entity, query, read } from '@dark-star/ecs';
+import type { ReadonlyTablePage } from '@dark-star/ecs';
+import { Aabb3, Box3, Point3, Sphere3 } from '@dark-star/geometry3';
+import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
-import { SpatialCategory } from '../spatial-category.component';
-import type { SpatialSource } from '../index-sources/spatial-source';
-import { SpatialStatic } from '../spatial-static.component';
+import { geometrySource } from '../index-sources/geometry-source';
 
 import type { Bounds3Columns } from './bounds3';
-import { SpatialBounds3 } from './spatial-bounds3.component';
+import { ShapeBounds3 } from './shape-bounds3';
+
+type Vector = { x: Float32Array; y: Float32Array; z: Float32Array };
+
+/** Binds the center to both ends of each axis, preserving compact point storage. */
+function points(page: ReadonlyTablePage, position: number): Bounds3Columns {
+	const { x, y, z } = page.columns[position].getBatch(true) as Vector;
+	return { minX: x, minY: y, minZ: z, maxX: x, maxY: y, maxZ: z };
+}
 
 /**
- * Default 3D source selecting entity IDs, bounds, and optional category masks.
- *
- * @remarks All entities with {@link SpatialBounds3} are included. Entities with
- * {@link SpatialStatic} belong to the stationary source.
+ * Indexes explicit world-space AABBs and positioned points, boxes and spheres.
+ * Register Geometry3 and any transforms in use. SpatialStatic selects the stationary layer.
  */
-export const DefaultSpatialSource3: SpatialSource<Bounds3Columns> = [
-	query()
-		.with(SpatialBounds3)
-		.withAny(SpatialBounds3, SpatialCategory)
-		.without(SpatialStatic)
-		.select(Entity, read(SpatialBounds3), read(SpatialCategory)),
-	query()
-		.with(SpatialBounds3, SpatialStatic)
-		.withAny(SpatialBounds3, SpatialCategory)
-		.select(Entity, read(SpatialBounds3), read(SpatialCategory))
-];
+export const DefaultSpatialSource3 = geometrySource<Bounds3Columns>({
+	aabb: Aabb3,
+	point: Point3,
+	box: Box3,
+	round: Sphere3,
+	position: Position3,
+	rotation: Rotation3,
+	scale: Scale3,
+	points,
+	project: (page, columns) => new ShapeBounds3(page, columns)
+});

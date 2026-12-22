@@ -1,15 +1,31 @@
 import { AssetManager } from '@dark-star/assets';
 import { createWorld, Entity, EntityCommands, query, write } from '@dark-star/ecs';
+import { Aabb3, Geometry3 } from '@dark-star/geometry3';
 import { Mesh, RenderComponents, RenderLayers, Tint } from '@dark-star/render-components';
+import {
+	FrustumPages3,
+	PackedGrid3,
+	Spatial3,
+	SpatialCategory,
+	SpatialIndex3,
+	SpatialStatic,
+	spatialIndex3
+} from '@dark-star/spatial';
 import { Position3, Scale3, Transforms3 } from '@dark-star/transforms3';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { instanceVariant, TRANSLATION_VARIANT } from '../src/graphics/frame';
 import { frustumPlanes, FRUSTUM_PLANE_FLOATS, identity } from '../src/matrix';
+import { MeshSpatialSource } from '../src/mesh-spatial-source';
 import { AlphaMode, type ModelAsset } from '../src/model';
 import { registerModelLods } from '../src/model-lods';
 import { meshes } from '../src/renderer.resource';
 import { SceneBatches } from '../src/scene/scene-batches';
+
+const gridOptions = {
+	cellSize: 1,
+	bounds: { minX: -8, minY: -8, minZ: -8, maxX: 8, maxY: 8, maxZ: 8 }
+};
 
 const model = (): ModelAsset => {
 	const bounds = { min: [-0.05, -0.05, 0], max: [0.05, 0.05, 0] } as const;
@@ -266,7 +282,7 @@ describe('persistent scene batches', () => {
 		expect(scene.active[0]?.model).not.toBe(old);
 	});
 
-	it('culls spatially separated groups on the same page and refits them after movement', async () => {
+	it('culls separated rows on the same page and updates them after movement', async () => {
 		using assets = new AssetManager('https://example.test/');
 		const store = assets.addLoaders({ mesh: { load: async () => model() } });
 		const { shape } = assets.register({ shape: 'shape.mesh' });
@@ -320,6 +336,182 @@ describe('persistent scene batches', () => {
 		);
 		scene.update(rows, planes, 1, false);
 		expect(scene.active).toHaveLength(0);
+	});
+
+	it('shares one mesh index across views, preserving scaled edges, layers and page moves', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		const spatial = spatialIndex3(PackedGrid3, gridOptions, MeshSpatialSource);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.addPlugin(Spatial3([spatial]))
+			.build();
+		const index = world.resources.get(spatial);
+		const frustum = vi.spyOn(index, 'queryFrustumPages');
+		using hits = new FrustumPages3(index);
+		const left = new SceneBatches(store, world.registry, undefined, undefined, hits);
+		const right = new SceneBatches(store, world.registry, undefined, undefined, hits);
+		const rows = meshes.resolve(world);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		const other = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		const shifted = identity();
+		shifted[12] = -6;
+		frustumPlanes(planes, identity());
+		frustumPlanes(other, shifted);
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(4, [Mesh, Position3, Scale3, RenderLayers], (mesh, p, scale, layers, row) => {
+				mesh.asset = shape;
+				p.x = row < 2 ? 1.125 : 6;
+				scale.x = row === 0 ? -2 : 1;
+				scale.y = scale.z = 1;
+				layers.mask = row === 3 ? 2 : 1;
+			});
+			commands.spawn([SpatialStatic, Mesh, Position3], (mesh) => {
+				mesh.asset = shape;
+			});
+		});
+		await world.tick();
+		expect(index.count).toBe(5);
+		left.update(rows, planes, 1, true);
+		right.update(rows, other, 1, true);
+		expect(left.active[0].count).toBe(2);
+		expect(left.active[0].mirroredCount).toBe(1);
+		expect(right.active[0].count).toBe(1);
+		expect(frustum).toHaveBeenCalledTimes(2);
+		left.update(rows, planes, 1, false);
+		expect(frustum).toHaveBeenCalledTimes(2);
+
+		const moving = query().with(Mesh, Scale3, Position3).select(Entity, write(Position3));
+		await world.execute([moving, EntityCommands], (batches, commands) => {
+			for (const [, ids, position] of batches) {
+				position.x[0] = 6;
+				position.x[1] = 0;
+				commands.attach(ids[1], SpatialStatic);
+				commands.destroy(ids[2]);
+			}
+		});
+		await world.tick();
+		left.update(rows, planes, 1, false);
+		right.update(rows, other, 1, false);
+		expect(index.count).toBe(4);
+		expect(left.active[0].count).toBe(2);
+		expect(left.active[0].mirroredCount).toBe(0);
+		expect(right.active[0].count).toBe(1);
+		expect(right.active[0].mirroredCount).toBe(1);
+		right.update(rows, other, 3, false);
+		expect(right.active[0].count).toBe(2);
+	});
+
+	it('keeps a growing mesh visible when a previous page already triggered the frustum query', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		const spatial = spatialIndex3(PackedGrid3, gridOptions, MeshSpatialSource);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.addPlugin(Spatial3([spatial]))
+			.build();
+		const index = world.resources.get(spatial);
+		const queryPages = vi.spyOn(index, 'queryFrustumPages');
+		using hits = new FrustumPages3(index);
+		const scene = new SceneBatches(store, world.registry, undefined, undefined, hits);
+		const rows = meshes.resolve(world);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(2, [Mesh, Position3], (mesh, p, row) => {
+				mesh.asset = shape;
+				p.x = row * 6;
+			});
+			commands.spawn([Mesh, Position3, Scale3], (mesh, p, scale) => {
+				mesh.asset = shape;
+				p.x = 1.25;
+				scale.x = scale.y = scale.z = 1;
+			});
+		});
+		await world.tick();
+		scene.update(rows, planes, 1, true);
+		expect(scene.active[0].count).toBe(1);
+
+		const scales = query().with(Scale3).select(write(Scale3));
+		await world.execute([scales], (batches) => {
+			for (const [, scale] of batches) {
+				scale.x[0] = 4;
+			}
+		});
+		await world.tick();
+		scene.update(rows, planes, 1, true);
+		expect(scene.active[0].count).toBe(2);
+		expect(queryPages).toHaveBeenCalledTimes(2);
+		scene.update(rows, planes, 1, true);
+		expect(scene.active[0].count).toBe(2);
+		expect(queryPages).toHaveBeenCalledTimes(3);
+	});
+
+	it('keeps unindexed meshes and empty category masks visible beside gameplay bounds', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.addPlugin(Geometry3)
+			.addPlugin(Spatial3(PackedGrid3, gridOptions))
+			.build();
+		const index = world.resources.get(SpatialIndex3);
+		using hits = new FrustumPages3(index);
+		const scene = new SceneBatches(store, world.registry, undefined, undefined, hits);
+		const rows = meshes.resolve(world);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(64, [Mesh, Position3, Aabb3], (mesh, p, box, row) => {
+				mesh.asset = shape;
+				p.x = row % 2 === 0 ? 0 : 6;
+				box.minX = p.x - 10;
+				box.maxX = p.x + 10;
+			});
+			commands.spawn(2, [Mesh, Position3], (mesh, p, row) => {
+				mesh.asset = shape;
+				p.x = row * 6;
+			});
+			commands.spawn(2, [Mesh, Position3, Aabb3, SpatialCategory], (mesh, p, box, mask, row) => {
+				mesh.asset = shape;
+				p.x = box.minX = box.maxX = row * 6;
+				mask.mask = row;
+			});
+			commands.spawn([Aabb3]);
+		});
+		await world.tick();
+		scene.update(rows, planes, 1, true);
+		expect(scene.active[0].count).toBe(34);
+		const shifted = identity();
+		shifted[12] = -6;
+		frustumPlanes(planes, shifted);
+		scene.update(rows, planes, 1, true);
+		expect(scene.active[0].count).toBe(34);
+		expect(scene.active[0].positions.data[0]).toBe(6);
+
+		const categories = query().with(SpatialCategory).select(write(SpatialCategory));
+		for (const mask of [1, 0]) {
+			await world.execute([categories], (batches) => {
+				for (const [count, category] of batches) {
+					for (let row = 0; row < count; row++) {
+						category.mask[row] = mask;
+					}
+				}
+			});
+			await world.tick();
+			scene.update(rows, planes, 1, true);
+			expect(scene.active[0].count).toBe(34);
+		}
 	});
 
 	it('uses projected size for either camera and keeps the selected LOD near the threshold', async () => {

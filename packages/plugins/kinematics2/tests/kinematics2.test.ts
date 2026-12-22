@@ -38,6 +38,7 @@ describe('Kinematics2', () => {
 
 	it('integrates velocity without acceleration and uses the delta of each tick', async () => {
 		await using world = await createWorld()
+			.registerComponent(Position2)
 			.addPlugin(Kinematics2)
 			.build();
 
@@ -61,6 +62,7 @@ describe('Kinematics2', () => {
 
 	it('applies persistent acceleration even when the entity has no position', async () => {
 		await using world = await createWorld()
+			.addPlugin(Transforms2)
 			.addPlugin(Kinematics2)
 			.build();
 

@@ -180,7 +180,10 @@ export interface SpatialQueries3 {
 	 * @remarks Plane layout and half-space semantics match
 	 * {@link SpatialQueries3.queryFrustum}. Emit an entire page when every active
 	 * row satisfies the frustum and category mask, or its matching physical
-	 * row indices otherwise. Requires a page-aware source.
+	 * row indices otherwise. Requires a page-aware source. For consumers such
+	 * as the renderer, call `out.coverPage?.(tableId, pageId, count, membership)`
+	 * immediately before each eligible page's result slot, including misses.
+	 * Skip this call if any row is unindexed or excluded by category.
 	 *
 	 * @param planes - Six inward-facing world-space frustum planes.
 	 * @param mask - Categories to include.

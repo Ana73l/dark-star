@@ -42,6 +42,14 @@ export class SpatialPageResultBuffer implements Disposable {
 	public rows: Uint32Array;
 
 	/**
+	 * Records that all active rows on a page were eligible for this search.
+	 * Frustum backends call this immediately before testing a fully indexed,
+	 * category-compatible page, including pages that yield no hits. Omit the
+	 * call when coverage is uncertain so consumers can test that page directly.
+	 */
+	public coverPage?(tableId: number, pageId: number, count: number, membership: number): void;
+
+	/**
 	 * Allocates initial capacity for the page and explicit row columns.
 	 *
 	 * @param pageCapacity - Expected number of matching pages.

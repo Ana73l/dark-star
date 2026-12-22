@@ -1,0 +1,82 @@
+---
+title: '@dark-star/geometry3'
+description: Describe 3D shapes with point tags, boxes, spheres, and axis-aligned bounding boxes.
+---
+
+import InstallTabs from '../../../components/InstallTabs.astro';
+
+`@dark-star/geometry3` provides shape components for 3D games and simulations. A cargo crate can move and rotate while its dimensions stay fixed. Keeping the dimensions on the crate lets a loading system check whether it fits through a door and an editor draw its outline from the same data.
+
+## Install
+
+<InstallTabs packages="@dark-star/geometry3" />
+
+## Usage
+
+Add `Geometry3` to register all four components. The plugin stores shape data, while application systems decide how to draw, move, or test each shape.
+
+```js
+import { createWorld } from '@dark-star/ecs';
+import { Geometry3 } from '@dark-star/geometry3';
+
+const world = await createWorld()
+	.addPlugin(Geometry3)
+	.build();
+```
+
+Register the [3D transforms plugin](/dark-star/plugins/transforms3/) separately to use `Position3`, `Rotation3`, and `Scale3` with these shapes. Systems that already use a custom coordinate component can keep using it.
+
+## Components
+
+### `Point3`
+
+**Component type** · [Tag](/dark-star/guides/ecs/components/#tags)
+
+Marks an entity as a single point with no extent along any axis. A flight path can use a series of points as navigation targets. The tag has no fields, so a system can match `Point3` and read each target's coordinates from [`Position3`](/dark-star/plugins/transforms3/#position3).
+
+### `Box3`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+Describes a rectangular box by the distances from its center to its faces along three local axes. These distances are called **half-extents**. A crate 6 units wide, 4 units high, and 2 units deep has half-extents of `(3, 2, 1)`.
+
+Use nonnegative values in the same units as the position. The dimensions follow the crate's local axes, so turning it changes its orientation while leaving the stored dimensions intact.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `halfWidth` | `f32` | Distance from the center to either face along the local X axis. |
+| `halfHeight` | `f32` | Distance from the center to either face along the local Y axis. |
+| `halfDepth` | `f32` | Distance from the center to either face along the local Z axis. |
+
+### `Sphere3`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+Describes a sphere around a center supplied by the entity's position. A sensor with a range of 50 units in every direction can use a `radius` of `50`. The shape stays the same as the sensor turns because every point on the surface is equally far from the center.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `radius` | `f32` | Nonnegative distance from the center to the surface. |
+
+### `Aabb3`
+
+**Component type** · [Structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components)
+
+An **axis-aligned bounding box** (AABB) describes a volume by its minimum and maximum world coordinates. A terrain chunk can store its bounds directly because the corners specify both the location and size of the volume.
+
+The faces stay aligned with the world axes. When a crate rotates, the `Aabb3` that encloses it may need to grow along one axis and shrink along another. The system responsible for the bounds must update the corners. Keep each minimum less than or equal to its maximum, with equal values representing zero extent along that axis.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `minX` | `f32` | Smallest X coordinate in the volume. |
+| `minY` | `f32` | Smallest Y coordinate in the volume. |
+| `minZ` | `f32` | Smallest Z coordinate in the volume. |
+| `maxX` | `f32` | Largest X coordinate in the volume. |
+| `maxY` | `f32` | Largest Y coordinate in the volume. |
+| `maxZ` | `f32` | Largest Z coordinate in the volume. |
+
+The [spatial plugin](/dark-star/plugins/spatial/#indexed-shapes) indexes `Aabb3` directly. For a moving shape, attach a single local shape and `Position3` so the index can derive its bounds. When both are present, `Aabb3` takes precedence.
+
+## API reference
+
+[`@dark-star/geometry3` API reference](/dark-star/api/dark-star/geometry3/)

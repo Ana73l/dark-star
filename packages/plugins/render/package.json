@@ -48,16 +48,20 @@
 		"build:esm": "node ../../../scripts/build-package.cjs esm",
 		"test:browser": "node tests/transparency.browser.mjs && node tests/viewports.browser.mjs"
 	},
-	"dependencies": {
-		"@dark-star/assets": "workspace:*",
-		"@dark-star/render-components": "workspace:*",
-		"@dark-star/transforms3": "workspace:*"
-	},
 	"peerDependencies": {
-		"@dark-star/ecs": "^0.0.1"
+		"@dark-star/assets": "^0.0.1",
+		"@dark-star/ecs": "^0.0.1",
+		"@dark-star/render-components": "^0.0.1",
+		"@dark-star/spatial": "^0.0.1",
+		"@dark-star/transforms3": "^0.0.1"
 	},
 	"devDependencies": {
-		"@dark-star/ecs": "workspace:*"
+		"@dark-star/assets": "workspace:*",
+		"@dark-star/ecs": "workspace:*",
+		"@dark-star/geometry3": "workspace:*",
+		"@dark-star/render-components": "workspace:*",
+		"@dark-star/spatial": "workspace:*",
+		"@dark-star/transforms3": "workspace:*"
 	},
 	"publishConfig": {
 		"access": "public"

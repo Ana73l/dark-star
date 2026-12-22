@@ -4,42 +4,39 @@ Render 3D meshes from [`@dark-star/ecs`](https://github.com/Ana73l/dark-star) co
 
 ## Install
 
-Add the renderer to a project that already uses `@dark-star/ecs`.
+Install the renderer with its peer dependencies. A project that already uses `@dark-star/ecs` can add the remaining packages together.
 
 ```sh
-npm install @dark-star/render
+npm install @dark-star/render @dark-star/assets @dark-star/render-components @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3
 ```
 
 ```sh
-pnpm add @dark-star/render
+pnpm add @dark-star/render @dark-star/assets @dark-star/render-components @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3
 ```
 
-Install both packages in a new project.
-
-```sh
-npm install @dark-star/ecs @dark-star/render
-```
-
-```sh
-pnpm add @dark-star/ecs @dark-star/render
-```
+Import each component or resource from the package that defines it. The renderer uses `@dark-star/spatial` internally even when the world has no spatial index.
 
 ## Usage
 
-Add `Render({ canvas })` in your world bootstrap. It installs the assets plugin, 3D transforms, the shared render components, and a main-world rendering system. This example uses a canvas with the ID `game` and a model served at `/assets/rover.glb`.
+Add `AssetsPlugin`, `Transforms3`, and `RenderComponents` in the world bootstrap. `Render({ canvas })` registers the renderer resource and draw system that use them. This example uses a canvas with the ID `game` and a model served at `/assets/rover.glb`.
 
 ```js
+import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
 import { createWorld, EntityCommands, read, resource, write } from '@dark-star/ecs';
+import { Render } from '@dark-star/render';
 import {
-	ActiveCamera, Assets, DirectionalLight3, Light3, Mesh,
-	PerspectiveCamera3, Position3, Render, Rotation3
-} from '@dark-star/render';
+	ActiveCamera, DirectionalLight3, Light3, Mesh, PerspectiveCamera3, RenderComponents
+} from '@dark-star/render-components';
+import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
 
 const GameAssetIds = resource([Assets], (assets) =>
 	assets.register({ rover: '/assets/rover.glb' })
 );
 
 const world = await createWorld()
+	.addPlugin(AssetsPlugin)
+	.addPlugin(Transforms3)
+	.addPlugin(RenderComponents)
 	.addPlugin(Render({ canvas: document.querySelector('#game') }))
 	.registerResource(GameAssetIds)
 	.onStartup([write(Assets), read(GameAssetIds), EntityCommands], async (assets, ids, commands) => {
@@ -79,15 +76,76 @@ requestAnimationFrame(frame);
 
 In a multithreaded world, use the same bootstrap on every thread. Pass the canvas from the main-world caller and leave it unset in the worker invocation. The main world owns the graphics resources. Size the canvas drawing buffer to the desired resolution. The renderer resizes its attachments when that size changes.
 
+## Spatial culling
+
+`Render({ canvas })` tests mesh pages directly. If gameplay already maintains a 3D index, pass its descriptor to `Render` so all cameras can query the same published data. The renderer never builds a second grid.
+
+```ts
+import { AssetsPlugin } from '@dark-star/assets/ecs';
+import { createWorld } from '@dark-star/ecs';
+import { Geometry3 } from '@dark-star/geometry3';
+import { Render } from '@dark-star/render';
+import { RenderComponents } from '@dark-star/render-components';
+import { PackedGrid3, Spatial3, SpatialIndex3 } from '@dark-star/spatial';
+import { Transforms3 } from '@dark-star/transforms3';
+
+const canvas = document.createElement('canvas');
+document.body.append(canvas);
+const grid = {
+	cellSize: 8,
+	bounds: { minX: -256, minY: -256, minZ: -32, maxX: 256, maxY: 256, maxZ: 32 }
+};
+
+const world = await createWorld()
+	.addPlugin(AssetsPlugin)
+	.addPlugin(Transforms3)
+	.addPlugin(RenderComponents)
+	.addPlugin(Geometry3)
+	.addPlugin(Spatial3(PackedGrid3, grid))
+	.addPlugin(Render({ canvas, spatial: SpatialIndex3 }))
+	.build();
+```
+
+For the default spatial source, attach `Point3` to index the mesh origin, or use `Box3` or `Sphere3` for shared gameplay geometry. An explicit `Aabb3` overrides the local shape and should enclose the mesh origin. Order movement and bounds updates before `SpatialIndex3.prepare`. Draw runs after `SpatialIndex3.rebuild`. The renderer expands the camera query to cover the scaled model and its LODs, then tests the returned candidates against the original frustum and `RenderLayers`. Meshes outside the source still render through direct tests.
+
+For a dedicated index, `MeshSpatialSource` reads `Position3` columns directly from entities with `Mesh`. It treats `SpatialStatic` meshes as stationary. Other systems querying this index see the mesh origins as points.
+
+```ts
+import { AssetsPlugin } from '@dark-star/assets/ecs';
+import { createWorld } from '@dark-star/ecs';
+import { MeshSpatialSource, Render } from '@dark-star/render';
+import { RenderComponents } from '@dark-star/render-components';
+import { PackedGrid3, Spatial3, spatialIndex3 } from '@dark-star/spatial';
+import { Transforms3 } from '@dark-star/transforms3';
+
+const canvas = document.createElement('canvas');
+document.body.append(canvas);
+const visibility = spatialIndex3(PackedGrid3, {
+	cellSize: 8,
+	bounds: { minX: -256, minY: -256, minZ: -32, maxX: 256, maxY: 256, maxZ: 32 }
+}, MeshSpatialSource);
+
+const world = await createWorld()
+	.addPlugin(AssetsPlugin)
+	.addPlugin(Transforms3)
+	.addPlugin(RenderComponents)
+	.addPlugin(Spatial3([visibility]))
+	.addPlugin(Render({ canvas, spatial: visibility }))
+	.build();
+```
+
+Order mesh movement before `visibility.prepare`. Custom indexes must support `queryFrustumPages()` and expose whole ECS pages for both moving and stationary sources. Implement the [page coverage contract](../spatial/README.md#page-oriented-queries) to let the renderer skip rejected rows. Pages without confirmed coverage use direct sphere tests, so a zero spatial category mask never hides a mesh.
+
+When comparing approaches, include index maintenance in frame timing. Direct tests can be faster when most meshes move each tick.
+
 ## Camera viewports
 
 Each entity tagged `ActiveCamera` with a supported projection and transform draws a view. An active camera without `CameraViewport` covers the canvas at order `0`. Add `CameraViewport` to render split-screen views or a minimap. Its rectangle uses fractions of the canvas measured from the top left and is clipped to the canvas. Lower `order` values draw first, and equal values draw in entity ID order. A later view clears its rectangle before drawing if it overlaps an earlier view.
 
 ```js
 import { EntityCommands } from '@dark-star/ecs';
-import {
-	ActiveCamera, CameraViewport, OrthographicCamera3, Position3, Rotation3
-} from '@dark-star/render';
+import { ActiveCamera, CameraViewport, OrthographicCamera3 } from '@dark-star/render-components';
+import { Position3, Rotation3 } from '@dark-star/transforms3';
 
 await world.execute([EntityCommands], (commands) => {
 	commands.spawn(
@@ -129,7 +187,7 @@ Both graphics backends honor glTF sampler mip filters. For `MSFT_texture_dds` te
 
 Models that reference the same external image URL share the decoded image and compatible GPU texture storage. Each material keeps its sampler settings, and the renderer releases shared storage after the last model using it unloads. Color and data sampling use separate texture allocations. Use a new URL when serving new content while models still reference the original image.
 
-The renderer keeps shared instance buffers across ticks and uses ECS page revisions to find changes. Position-only updates upload the affected positions, and adjacent changed ranges upload together. Models with identical geometry and compatible vertex layouts share vertex and index storage in both backends. While batches stay stable, WebGPU reuses recorded opaque draws and WebGL2 reuses a sorted draw list. The renderer tests ECS page bounds against the camera frustum, subdivides intersecting pages into spatial groups, and tests individual instances along the remaining boundaries.
+The renderer keeps shared instance buffers across ticks and uses ECS page revisions to find changes. Position-only updates upload the affected positions, and adjacent changed ranges upload together. Models with identical geometry and compatible vertex layouts share vertex and index storage in both backends. While batches stay stable, WebGPU reuses recorded opaque draws and WebGL2 reuses a sorted draw list. See [Spatial culling](#spatial-culling) for how cameras select visible instances.
 
 Assign a different asset ID to `Mesh.asset` to replace an entity's model. Calling `assets.unload(id)` on the asset manager releases the model's graphics resources. Loading the same ID again restores its instances once the renderer prepares it.
 

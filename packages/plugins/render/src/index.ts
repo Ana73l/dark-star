@@ -3,21 +3,8 @@
  *
  * Native model loading and instanced rendering for Dark Star ECS.
  */
-export { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-export {
-	ActiveCamera,
-	CameraViewport,
-	DirectionalLight3,
-	Light3,
-	Mesh,
-	OrthographicCamera3,
-	PerspectiveCamera3,
-	RenderLayers,
-	Tint
-} from '@dark-star/render-components';
-export { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
-
 export { GltfLoader } from './loaders/gltf/gltf-loader';
+export { MeshSpatialSource } from './mesh-spatial-source';
 export { AlphaMode, AnimationChannel, BlockFormat, IndexFormat, Interpolation } from './model';
 export type {
 	AnimationClip,

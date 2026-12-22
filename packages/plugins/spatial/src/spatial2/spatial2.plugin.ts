@@ -4,7 +4,6 @@ import type { Plugin } from '@dark-star/ecs';
 import { SpatialCategory } from '../spatial-category.component';
 import { SpatialStatic } from '../spatial-static.component';
 
-import { SpatialBounds2 } from './spatial-bounds2.component';
 import { SpatialIndex2 } from './spatial-index2';
 import type { SpatialIndexDescriptor2 } from './spatial-index2';
 import type { SpatialStructureClass2 } from './spatial-structure2';
@@ -12,7 +11,7 @@ import type { SpatialStructureClass2 } from './spatial-structure2';
 /**
  * Installs the default 2D spatial index and configures its implementation.
  *
- * @remarks Registers the bounds, category, and static components, and
+ * @remarks Registers the category and static components, and
  * the resource and maintenance systems belonging to {@link SpatialIndex2}.
  *
  * @typeParam TOptions - Configuration accepted by the structure.
@@ -42,7 +41,7 @@ export function Spatial2<TOptions, TChanges>(
 	options?: TOptions
 ): Plugin {
 	return plugin((builder) => {
-		builder.registerComponent(SpatialBounds2).registerComponent(SpatialCategory).registerComponent(SpatialStatic);
+		builder.registerComponent(SpatialCategory).registerComponent(SpatialStatic);
 
 		let indexes: readonly SpatialIndexDescriptor2[];
 		if (typeof structureOrIndexes === 'function') {

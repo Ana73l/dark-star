@@ -45,14 +45,22 @@
         "build:esm": "node ../../../scripts/build-package.cjs esm"
     },
     "peerDependencies": {
-        "@dark-star/ecs": "^0.0.1"
+        "@dark-star/ecs": "^0.0.1",
+        "@dark-star/geometry2": "^0.0.1",
+        "@dark-star/geometry3": "^0.0.1",
+        "@dark-star/transforms2": "^0.0.1",
+        "@dark-star/transforms3": "^0.0.1"
     },
     "declarationImports": {
         "@dark-star/entities": "@dark-star/ecs",
         "@dark-star/schema": "@dark-star/ecs"
     },
     "devDependencies": {
-        "@dark-star/ecs": "workspace:*"
+        "@dark-star/ecs": "workspace:*",
+        "@dark-star/geometry2": "workspace:*",
+        "@dark-star/geometry3": "workspace:*",
+        "@dark-star/transforms2": "workspace:*",
+        "@dark-star/transforms3": "workspace:*"
     },
     "publishConfig": {
         "access": "public"

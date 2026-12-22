@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createWorld, Entity, query, read, system, tag, write } from '@dark-star/ecs';
+import { Aabb2, Geometry2 } from '@dark-star/geometry2';
+import { Aabb3, Geometry3 } from '@dark-star/geometry3';
 
 import {
-	Spatial2, Spatial3, SpatialBounds2, SpatialBounds3, SpatialCategory,
+	Spatial2, Spatial3, SpatialCategory,
 	SpatialIndex2, SpatialIndex3, SpatialMask, SpatialStatic, spatialIndex2, spatialIndex3
 } from '../src';
 import type { Bounds2Columns, Bounds3Columns, SpatialRows } from '../src';
@@ -46,8 +48,8 @@ class AsyncStructure3 extends RecordingStructure3 {
 describe('Spatial indexes', () => {
 	it('collects current 3D source rows and orders bounds updates before publication', async () => {
 		const update = query()
-			.with(SpatialBounds3)
-			.select(write(SpatialBounds3))
+			.with(Aabb3)
+			.select(write(Aabb3))
 			.system((rows) => {
 				for (const [count, bounds] of rows) {
 					for (let row = 0; row < count; row++) {
@@ -62,11 +64,12 @@ describe('Spatial indexes', () => {
 		}).after(SpatialIndex3.rebuild);
 		await using world = await createWorld()
 			.registerSystem(observe)
+			.addPlugin(Geometry3)
 			.addPlugin(Spatial3(RecordingStructure3, { label: 'default' }))
 			.registerSystem(update)
 			.build();
-		const moving = world.registry.createEntity([SpatialBounds3]);
-		const stationary = world.registry.createEntity([SpatialBounds3, SpatialStatic, SpatialCategory]);
+		const moving = world.registry.createEntity([Aabb3]);
+		const stationary = world.registry.createEntity([Aabb3, SpatialStatic, SpatialCategory]);
 		world.registry.attachComponent(stationary, SpatialCategory, { mask: 4 });
 		const index = world.resources.get(SpatialIndex3) as RecordingStructure3;
 		expect(world.revisions.current).toBe(0);
@@ -89,19 +92,21 @@ describe('Spatial indexes', () => {
 	it('configures independent 2D and named 3D indexes in the same world', async () => {
 		const Visible = tag();
 		const first = spatialIndex3(RecordingStructure3, { label: 'first' });
-		const visible = query().with(SpatialBounds3, Visible);
+		const visible = query().with(Aabb3, Visible);
 		const second = spatialIndex3(RecordingStructure3, { label: 'second' }, [
-			visible.without(SpatialStatic).select(Entity, read(SpatialBounds3)),
-			visible.with(SpatialStatic).select(Entity, read(SpatialBounds3))
+			visible.without(SpatialStatic).select(Entity, read(Aabb3)),
+			visible.with(SpatialStatic).select(Entity, read(Aabb3))
 		]);
 		await using world = await createWorld()
 			.registerComponent(Visible)
+			.addPlugin(Geometry2)
 			.addPlugin(Spatial2(RecordingStructure2, { label: '2d' }))
+			.addPlugin(Geometry3)
 			.addPlugin(Spatial3([first, second]))
 			.build();
-		const entity2 = world.registry.createEntity([SpatialBounds2]);
-		const entity3 = world.registry.createEntity([SpatialBounds3, Visible]);
-		world.registry.createEntity([SpatialBounds3]);
+		const entity2 = world.registry.createEntity([Aabb2]);
+		const entity3 = world.registry.createEntity([Aabb3, Visible]);
+		world.registry.createEntity([Aabb3]);
 		await world.tick();
 
 		expect(world.resources.get(SpatialIndex2).getEntity(0)).toBe(entity2);
@@ -145,13 +150,14 @@ describe('Spatial indexes', () => {
 			}
 		}
 		await using world = await createWorld()
+			.addPlugin(Geometry3)
 			.addPlugin(Spatial3(IncrementalStructure, { label: 'required' }))
 			.build();
 		const index = world.resources.get(SpatialIndex3) as RecordingStructure3;
 		await world.tick();
 		expect(index.calls.splice(0)).toEqual(['init', 'prepare', 'merge', 'finish']);
 		expect(index.revision).toBe(0);
-		const entity = world.registry.createEntity([SpatialBounds3]);
+		const entity = world.registry.createEntity([Aabb3]);
 		await world.tick();
 		expect(index.calls.splice(0)).toEqual(['prepare', 'moving', 'stationary', 'merge', 'build', 'finish']);
 		expect(index.revision).toBe(1);
@@ -170,7 +176,9 @@ describe('Spatial indexes', () => {
 		const first = spatialIndex2(ConfiguredStructure2, { label: 'required' });
 		const second = spatialIndex3(RecordingStructure3);
 		await using world = await createWorld()
+			.addPlugin(Geometry2)
 			.addPlugin(Spatial2([first]))
+			.addPlugin(Geometry3)
 			.addPlugin(Spatial3([second]))
 			.build();
 		expect((world.resources.get(first) as RecordingStructure2).options?.label).toBe('required');
@@ -179,6 +187,7 @@ describe('Spatial indexes', () => {
 
 	it('awaits asynchronous maintenance stages in dependency order', async () => {
 		await using world = await createWorld()
+			.addPlugin(Geometry3)
 			.addPlugin(Spatial3(AsyncStructure3))
 			.build();
 		const index = world.resources.get(SpatialIndex3) as AsyncStructure3;

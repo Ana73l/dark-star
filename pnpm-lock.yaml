@@ -152,6 +152,18 @@ importers:
 
   packages/misc: {}
 
+  packages/plugins/geometry2:
+    devDependencies:
+      '@dark-star/ecs':
+        specifier: workspace:*
+        version: link:../../ecs
+
+  packages/plugins/geometry3:
+    devDependencies:
+      '@dark-star/ecs':
+        specifier: workspace:*
+        version: link:../../ecs
+
   packages/plugins/input:
     devDependencies:
       '@dark-star/ecs':
@@ -177,20 +189,25 @@ importers:
         version: link:../transforms3
 
   packages/plugins/render:
-    dependencies:
+    devDependencies:
       '@dark-star/assets':
         specifier: workspace:*
         version: link:../../assets
-      '@dark-star/render-components':
-        specifier: workspace:*
-        version: link:../render-components
-      '@dark-star/transforms3':
-        specifier: workspace:*
-        version: link:../transforms3
-    devDependencies:
       '@dark-star/ecs':
         specifier: workspace:*
         version: link:../../ecs
+      '@dark-star/geometry3':
+        specifier: workspace:*
+        version: link:../geometry3
+      '@dark-star/render-components':
+        specifier: workspace:*
+        version: link:../render-components
+      '@dark-star/spatial':
+        specifier: workspace:*
+        version: link:../spatial
+      '@dark-star/transforms3':
+        specifier: workspace:*
+        version: link:../transforms3
 
   packages/plugins/render-components:
     devDependencies:
@@ -203,6 +220,18 @@ importers:
       '@dark-star/ecs':
         specifier: workspace:*
         version: link:../../ecs
+      '@dark-star/geometry2':
+        specifier: workspace:*
+        version: link:../geometry2
+      '@dark-star/geometry3':
+        specifier: workspace:*
+        version: link:../geometry3
+      '@dark-star/transforms2':
+        specifier: workspace:*
+        version: link:../transforms2
+      '@dark-star/transforms3':
+        specifier: workspace:*
+        version: link:../transforms3
 
   packages/plugins/transforms2:
     devDependencies:

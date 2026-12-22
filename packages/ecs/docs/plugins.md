@@ -119,6 +119,8 @@ const world = await prepareWorld(target).build();
 | --- | --- |
 | [`@dark-star/transforms2`](https://ana73l.github.io/dark-star/plugins/transforms2/) | Provides position, rotation, and scale components for 2D worlds. |
 | [`@dark-star/transforms3`](https://ana73l.github.io/dark-star/plugins/transforms3/) | Provides position, rotation, and scale components for 3D worlds. |
+| [`@dark-star/geometry2`](https://ana73l.github.io/dark-star/plugins/geometry2/) | Describes 2D shapes with points, rectangles, circles, and axis-aligned bounds. |
+| [`@dark-star/geometry3`](https://ana73l.github.io/dark-star/plugins/geometry3/) | Describes 3D shapes with points, boxes, spheres, and axis-aligned bounds. |
 | [`@dark-star/kinematics2`](https://ana73l.github.io/dark-star/plugins/kinematics2/) | Provides 2D velocity and acceleration components and systems that move entities each tick. |
 | [`@dark-star/kinematics3`](https://ana73l.github.io/dark-star/plugins/kinematics3/) | Provides 3D velocity and acceleration components and systems that move entities each tick. |
 | [`@dark-star/input`](https://ana73l.github.io/dark-star/plugins/input/) | Provides browser keyboard and mouse snapshots and event streams. |

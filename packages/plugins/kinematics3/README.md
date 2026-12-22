@@ -16,14 +16,15 @@ pnpm add @dark-star/kinematics3
 
 ## Usage
 
-`Kinematics3` registers `Position3`, `Velocity3`, `Acceleration3`, and both integration systems. `Position3` is the shared component from `@dark-star/transforms3`.
+Add `Transforms3` to register `Position3`, or register `Position3` directly if the world only needs positions. `Kinematics3` registers `Velocity3`, `Acceleration3`, and both movement systems.
 
 ```js
 import { EntityCommands, createWorld } from '@dark-star/ecs';
 import { Acceleration3, Kinematics3, Velocity3 } from '@dark-star/kinematics3';
-import { Position3 } from '@dark-star/transforms3';
+import { Position3, Transforms3 } from '@dark-star/transforms3';
 
 const world = await createWorld()
+	.addPlugin(Transforms3)
 	.addPlugin(Kinematics3)
 	.build();
 

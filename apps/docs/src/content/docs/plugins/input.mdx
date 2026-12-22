@@ -249,9 +249,10 @@ When you add the plugin first, the scheduler uses the publishers' `write()` acce
 import { EntityCommands, createWorld } from '@dark-star/ecs';
 import { BrowserInput } from '@dark-star/input';
 import { Kinematics2 } from '@dark-star/kinematics2';
-import { Position2 } from '@dark-star/transforms2';
+import { Position2, Transforms2 } from '@dark-star/transforms2';
 
 const world = await createWorld()
+	.addPlugin(Transforms2)
 	.addPlugin(Kinematics2)
 	.registerComponent(KeyboardControlled)
 	.registerComponent(MoveSpeed)

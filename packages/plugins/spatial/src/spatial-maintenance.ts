@@ -53,8 +53,9 @@ export interface SpatialMaintenance {
 	/**
 	 * Prepares collection work on main. Account for changes to source membership,
 	 * bounds, shared storage, and world-local source views.
+	 * @param workers - Available ECS execution threads, one for local execution.
 	 */
-	prepare(): void | Promise<void>;
+	prepare(workers?: number): void | Promise<void>;
 	/**
 	 * Combines completed collection work and prepares the build partitions on main.
 	 */
