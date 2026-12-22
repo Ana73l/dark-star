@@ -22,19 +22,19 @@ selectPlacement.after(updatePause).before(controlCamera, placeTower);
 upgradeTower.after(selectPlacement, placeTower);
 
 export const BuildingPlugin = plugin((builder) => {
-	builder
-		.registerComponent(BuildPad)
-		.registerComponent(BuildResult, { status: Purchase.None, mode: 0 })
-		.registerComponent(BuildPreview, { cell: CellStatus.Hidden, column: 0, row: 0 })
-		.registerComponent(SelectedTower, { id: 0n, column: 0, row: 0 })
-		.registerComponent(TowerBase)
-		.registerComponent(TowerLevel)
-		.registerComponent(ChildOf)
-		.registerEvent(BuildRequested)
-		.registerEvent(BuildModeRequested)
-		.registerEvent(UpgradeRequested)
-		.registerResource(BuildGrid)
-		.registerSystem(selectPlacement)
-		.registerSystem(placeTower)
-		.registerSystem(upgradeTower);
+    builder
+        .registerComponent(BuildPad)
+        .registerComponent(BuildResult, { status: Purchase.None, mode: 0 })
+        .registerComponent(BuildPreview, { cell: CellStatus.Hidden, column: 0, row: 0 })
+        .registerComponent(SelectedTower, { id: 0n, column: 0, row: 0 })
+        .registerComponent(TowerBase)
+        .registerComponent(TowerLevel)
+        .registerComponent(ChildOf)
+        .registerEvent(BuildRequested)
+        .registerEvent(BuildModeRequested)
+        .registerEvent(UpgradeRequested)
+        .registerResource(BuildGrid)
+        .registerSystem(selectPlacement)
+        .registerSystem(placeTower)
+        .registerSystem(upgradeTower);
 });

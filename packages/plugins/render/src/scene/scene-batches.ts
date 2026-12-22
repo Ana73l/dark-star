@@ -1,5 +1,3 @@
-import type { AssetStore } from '@dark-star/assets';
-import type { World } from '@dark-star/ecs';
 import {
 	classifyFrustumBounds,
 	filterFrustumSpheres,
@@ -9,50 +7,35 @@ import {
 
 import {
 	createBatch,
-	INSTANCE_ATTRIBUTE_FLOATS,
 	INSTANCE_POSITION_FLOATS,
 	instanceVariant,
 	markInstanceRange,
 	type ModelBatch
 } from '../graphics/frame';
+import type { InstanceLayout } from '../graphics/instance-layout';
 import { ALL_PLANES, OUTSIDE_FRUSTUM } from '../matrix';
 import type { ModelAsset } from '../model';
-import type { ModelLods } from '../model-lods';
-import type { MeshRows } from '../renderer.resource';
+import { mirrored, Range, Stat, State, ZERO_SCALE_FALLBACK, type InstanceLayer } from './instance-partition';
+import { Change, type MeshPages, type MeshPage } from './mesh-pages';
+import { pageLod } from './page-visibility';
 
-type Table = MeshRows['query']['tables'][number];
-type Page = Table['pages'][number];
-type Column = ArrayLike<number>;
-type VectorColumns = { x: Column; y: Column; z: Column };
-
-const MeshColumn = {
-	Membership: 0,
-	Asset: 1,
-	Position: 2,
-	Rotation: 3,
-	Scale: 4,
-	Tint: 5,
-	Layers: 6
-} as const;
-
-const Change = {
-	Membership: 1 << MeshColumn.Membership,
-	Asset: 1 << MeshColumn.Asset,
-	Position: 1 << MeshColumn.Position,
-	Rotation: 1 << MeshColumn.Rotation,
-	Scale: 1 << MeshColumn.Scale,
-	Tint: 1 << MeshColumn.Tint,
-	Layers: 1 << MeshColumn.Layers
-} as const;
+type ScenePage = Pick<MeshPage, 'position' | 'scale' | 'rotation' | 'tint' | 'layers'> & {
+	readonly mesh: MeshPage;
+	readonly hasAttributes: boolean;
+	readonly slots: Int32Array;
+	readonly occupied: Uint32Array;
+	readonly batches: (SceneBatch | undefined)[];
+	lods?: (ReadyLod | undefined)[];
+	repack?: boolean;
+	planeMask: number;
+	count: number;
+};
 
 const ALL_ATTRIBUTES = Change.Rotation | Change.Scale | Change.Tint;
 const ALL_TRANSFORMS = Change.Position | ALL_ATTRIBUTES;
 const ALL_TRANSFORM_CHANGES = Change.Membership | Change.Asset | ALL_TRANSFORMS | Change.Layers;
 const NO_SLOT = -1;
-const ZERO_SCALE_FALLBACK = 1e-8;
 const DEPTH_TRANSFORMS = Change.Position | Change.Rotation | Change.Scale;
-
-const mirrored = (x: number, y: number, z: number): boolean => (x < 0 !== y < 0) !== z < 0;
 
 interface SceneBatch extends ModelBatch {
 	dirtyAt: number;
@@ -74,7 +57,7 @@ export interface LodProjection {
 }
 
 interface SceneView {
-	candidates?: FrustumPages3;
+	readonly candidates?: FrustumPages3;
 	readonly planes: Float32Array;
 	readonly layers: number;
 	readonly eye?: Float32Array;
@@ -83,70 +66,32 @@ interface SceneView {
 	readonly layersChanged: boolean;
 }
 
-interface ScenePage {
-	readonly ids: Column;
-	readonly position: VectorColumns;
-	readonly rotation?: VectorColumns & { w: Column };
-	readonly scale?: VectorColumns;
-	readonly tint?: { r: Column; g: Column; b: Column; a: Column };
-	readonly hasAttributes: boolean;
-	readonly layers?: Column;
-	readonly slots: Int32Array;
-	readonly occupied: Uint32Array;
-	readonly batches: (SceneBatch | undefined)[];
-	assets: Set<number>;
-	assetsDirty: boolean;
-	lods?: (ReadyLod | undefined)[];
-	readonly tableId: number;
-	readonly pageId: number;
-	readonly revisions: Float64Array;
-	readonly bounds: Float64Array;
-	boundsDirty: boolean;
-	planeMask: number;
-	maxRadius: number;
-	uniformRadius: boolean;
-	count: number;
-	seen: number;
-}
-
-interface SceneAsset {
-	model?: ModelAsset;
-	batch?: SceneBatch;
-	readonly pages: Set<ScenePage>;
-}
-
-const readPageColumn = <T>(page: Page, index: number): T | undefined =>
-	page.columns[index]?.getBatch(true) as T | undefined;
-
 /** Owns packed render instances and tracks their source pages across frames. */
 export class SceneBatches {
 	public readonly active: ModelBatch[] = [];
 	public readonly dirty: ModelBatch[] = [];
 	public readonly blended = new Set<ModelBatch>();
 
-	readonly #pages = new Map<Page, ScenePage>();
-	readonly #layouts = new WeakMap<Table, readonly number[]>();
-	readonly #byAssetId = new Map<number, SceneAsset>();
+	readonly #pages = new Map<MeshPage, ScenePage>();
 	readonly #byModel = new Map<ModelAsset, SceneBatch>();
-	readonly #readyLods = new Map<number, ReadyLod | null>();
-	#padding = 0;
+	readonly #readyLods = new Map<number, ReadyLod>();
 	#removed = new Uint32Array(0);
 	#rows = new Uint32Array(0);
-	#assetRevision = -1;
 	#batchRevision = 0;
 	#uploadRevision = 0;
 	#transparentRevision = 0;
 	#batchesChanged = false;
 	#viewLayers = -1;
-	#scan = 0;
+	#compact = false;
+	#selections?: MeshPages['selections'];
+	#layoutRevision = -1;
 
-	public constructor(
-		public readonly assets: AssetStore<ModelAsset>,
-		public readonly registry: World['registry'],
-		public readonly lods?: ModelLods,
-		public readonly modelReady?: (model: ModelAsset) => boolean,
-		private readonly frustum?: FrustumPages3
-	) {}
+	public constructor(private readonly source: MeshPages) {}
+
+	/** Pages that outgrow this cached radius fall back to direct tests for one frame. */
+	public get padding(): number {
+		return this.source.padding;
+	}
 
 	/** Revision of draw batches, independent of changes to their transforms. */
 	public get batchRevision(): number {
@@ -174,6 +119,13 @@ export class SceneBatches {
 	public estimateVisibleInstances(): number {
 		let count = 0;
 
+		if (this.#compact) {
+			for (const batch of this.active) {
+				count += batch.count;
+			}
+			return count;
+		}
+
 		for (const page of this.#pages.values()) {
 			if (page.planeMask !== OUTSIDE_FRUSTUM) {
 				count += page.count;
@@ -185,112 +137,63 @@ export class SceneBatches {
 
 	/** Updates page visibility and the affected instance ranges. */
 	public update(
-		rows: MeshRows,
 		planes: Float32Array,
 		layers: number,
 		viewChanged: boolean,
 		eye?: Float32Array,
-		modelsReady = false,
-		projection?: LodProjection
+		projection?: LodProjection,
+		candidates?: FrustumPages3
 	): boolean {
-		const revision = this.assets.revision;
-		const assetsChanged = revision !== this.#assetRevision || modelsReady;
+		if (this.#compact) {
+			this.#beginIncremental();
+		}
+		const source = this.source;
 		const layersChanged = layers !== this.#viewLayers;
 		const view: SceneView = {
 			planes,
 			layers,
 			eye,
 			projection,
-			candidates: undefined,
+			candidates,
 			changed: viewChanged,
 			layersChanged
 		};
-		const scan = ++this.#scan;
-		let seenPages = 0;
-		let maxRadius = 0;
 		let changed = viewChanged || layersChanged;
+		this.#refreshSelections();
 
-		if (assetsChanged) {
-			this.#refreshAssets(revision !== this.#assetRevision);
-		}
-
-		for (const table of rows.query.tables) {
-			let layout = this.#layouts.get(table);
-
-			if (layout === undefined) {
-				layout = [
-					0,
-					...rows.layout.map((id) => this.registry.getComponentColumnIndex(id, table.id))
-				];
-				this.#layouts.set(table, layout);
+		let tracked = 0;
+		for (const mesh of source.pages.values()) {
+			let entry = this.#pages.get(mesh);
+			let dirty = mesh.dirty;
+			if (entry?.repack) {
+				entry.repack = false;
+				dirty |= Change.Asset;
 			}
-
-			for (const page of table.pages) {
-				if (!page?.count) {
+			if (!entry) {
+				// An omitted page had no visible slots in the last compact frame.
+				if (!dirty && !viewChanged && !layersChanged) {
 					continue;
 				}
 
-				seenPages++;
-				let entry = this.#pages.get(page);
-
-				if (entry === undefined) {
-					entry = this.#createPage(page, layout, table);
-					this.#pages.set(page, entry);
-				}
-
-				entry.seen = scan;
-				let dirty = 0;
-
-				if (entry.count !== page.count) {
-					dirty |= Change.Membership;
-				}
-
-				for (let index = 0; index < layout.length; index++) {
-					const column = layout[index];
-
-					if (column < 0) {
-						continue;
-					}
-
-					const stamp = page.getChangeRevision(column);
-
-					if (stamp !== entry.revisions[index]) {
-						entry.revisions[index] = stamp;
-						dirty |= 1 << index;
-					}
-				}
-
-				if (dirty & (Change.Asset | Change.Membership)) {
-					this.#trackAssets(entry, page.count);
-				}
-
-				if (entry.assetsDirty) {
-					dirty |= Change.Asset;
-					entry.assetsDirty = false;
-				}
-
-				if (dirty || viewChanged || layersChanged) {
-					this.#updatePage(entry, page.count, dirty, view);
-					changed = true;
-				}
-				maxRadius = Math.max(maxRadius, entry.maxRadius);
+				entry = this.#createPage(mesh);
+				dirty |= Change.Membership;
+			}
+			tracked++;
+			if (dirty || viewChanged || layersChanged) {
+				this.#updatePage(entry, mesh.count, dirty, view);
+				changed = true;
 			}
 		}
 
-		this.#padding = maxRadius;
-
-		if (seenPages !== this.#pages.size) {
-			for (const [page, entry] of this.#pages) {
-				if (entry.seen !== scan) {
+		if (this.#pages.size !== tracked) {
+			for (const [mesh, entry] of this.#pages) {
+				if (mesh.seen !== source.scan) {
 					this.#removePage(entry);
-					this.#trackAssets(entry, 0);
-					this.#pages.delete(page);
+					this.#pages.delete(mesh);
 					changed = true;
 				}
 			}
 		}
-
-		this.#assetRevision = revision;
 		this.#viewLayers = layers;
 
 		if (this.#batchesChanged) {
@@ -299,6 +202,129 @@ export class SceneBatches {
 		}
 
 		return changed;
+	}
+
+	/** Reuse only live, aligned upload ranges. Growing batches take the staging path. */
+	public packingTarget(model: number, count: number, layout: InstanceLayout): ModelBatch | undefined {
+		const batch = this.#byModel.get(this.source.models[model]);
+		if (
+			!batch || batch.layout !== layout ||
+			batch.positions.data.length < count * INSTANCE_POSITION_FLOATS ||
+			!(batch.positions.data.buffer instanceof SharedArrayBuffer)
+		) {
+			return;
+		}
+
+		const data = batch.attributes.data;
+		if (
+			layout.stride &&
+			(data.length < count * layout.stride ||
+				!(data.buffer instanceof SharedArrayBuffer) ||
+				data.byteOffset * INSTANCE_POSITION_FLOATS !==
+					batch.positions.data.byteOffset * layout.stride)
+		) {
+			return;
+		}
+
+		return batch;
+	}
+
+	/** Publish a stationary prefix and a moving suffix in each existing GPU allocation. */
+	public publish(fixed: InstanceLayer, moving: InstanceLayer): void {
+		const stationaryChanged = fixed.state[State.Changed] !== 0;
+		const movingChanged = moving.state[State.Changed] !== 0;
+		if (!stationaryChanged && !movingChanged) {
+			return;
+		}
+
+		if (!this.#compact) {
+			this.#pages.clear();
+			for (const batch of this.#byModel.values()) {
+				batch.pages.length = 0;
+			}
+			this.#compact = true;
+		}
+
+		const models = this.source.models;
+		const oldCount = this.active.length;
+		const hadBlended = this.blended.size > 0;
+		for (const previous of this.active) {
+			previous.activeIndex = NO_SLOT;
+		}
+		this.blended.clear();
+		let active = 0;
+		let changed = false;
+		for (let i = 0; i < models.length; i++) {
+			const k = i * Stat.Size;
+			const prefix = fixed.totals[k];
+			const suffix = moving.totals[k];
+			const count = prefix + suffix;
+			if (!count) {
+				continue;
+			}
+
+			const batch = this.#modelBatch(i + 1);
+			const variant = instanceVariant(batch);
+			const layout = this.source.layouts[i];
+			const layoutChanged = batch.layout !== layout;
+			const { stride } = layout;
+			batch.layout = layout;
+			changed ||= layoutChanged || this.active[active] !== batch || batch.count !== count;
+			this.active[active] = batch;
+			batch.activeIndex = active++;
+			batch.count = count;
+			batch.attributeCount = fixed.totals[k + Stat.Attributes] + moving.totals[k + Stat.Attributes];
+			batch.tintedCount = fixed.totals[k + Stat.Tinted] + moving.totals[k + Stat.Tinted];
+			batch.mirroredCount = fixed.totals[k + Stat.Mirrored] + moving.totals[k + Stat.Mirrored];
+			changed ||= variant !== instanceVariant(batch);
+			if (batch.transparentPrimitives) {
+				this.blended.add(batch);
+			}
+
+			const { positions, attributes } = batch;
+			const grow = positions.data.length < count * INSTANCE_POSITION_FLOATS;
+			const capacity = grow ? 2 ** Math.ceil(Math.log2(count)) : positions.data.length / INSTANCE_POSITION_FLOATS;
+			if (grow) {
+				positions.data = new Float32Array(capacity * INSTANCE_POSITION_FLOATS);
+			}
+			const resize = layoutChanged || attributes.data.length < count * stride;
+			if (resize) {
+				attributes.data = new Float32Array(capacity * stride);
+			}
+
+			// A changed prefix can move the suffix even when its own input was cached.
+			const start = stationaryChanged || grow || resize ? 0 : prefix;
+			if (start === 0 && prefix) {
+				this.#copy(batch, fixed, i, 0, prefix);
+			}
+			if (suffix && !moving.targets[i]) {
+				this.#copy(batch, moving, i, prefix, suffix);
+			}
+			if (start < count) {
+				markInstanceRange(positions, start * INSTANCE_POSITION_FLOATS, count * INSTANCE_POSITION_FLOATS);
+				if (attributes.data.length) {
+					markInstanceRange(attributes, start * stride, count * stride);
+				}
+				this.#markDirty(batch);
+			}
+		}
+
+		// Pending uploads may still reference a batch that just became invisible.
+		for (const batch of this.dirty) {
+			if (batch.activeIndex === NO_SLOT) {
+				batch.count = 0;
+			}
+		}
+		this.active.length = active;
+		if (changed || oldCount !== active) {
+			this.#batchRevision++;
+		}
+		if (hadBlended || this.blended.size) {
+			this.#transparentRevision++;
+		}
+		if (moving.state[State.Capture]) {
+			this.#beginIncremental(fixed, moving);
+		}
 	}
 
 	/** Forgets GPU state as soon as the owning asset is unloaded. */
@@ -310,114 +336,188 @@ export class SceneBatches {
 	}
 
 	public clear(): void {
-		this.#padding = 0;
 		this.#pages.clear();
-		this.#byAssetId.clear();
 		this.#byModel.clear();
 		this.#readyLods.clear();
+		this.#selections = undefined;
+		this.#compact = false;
+		this.#viewLayers = -1;
 		this.active.length = 0;
 		this.finishUploads();
 		this.blended.clear();
 	}
 
-	#createPage(page: Page, columns: readonly number[], table: Table): ScenePage {
-		return {
-			tableId: table.id,
-			pageId: page.id,
-			ids: readPageColumn<{ asset: Column }>(page, columns[MeshColumn.Asset])!.asset,
-			position: readPageColumn<VectorColumns>(page, columns[MeshColumn.Position])!,
-			rotation: readPageColumn<ScenePage['rotation']>(page, columns[MeshColumn.Rotation]),
-			scale: readPageColumn<VectorColumns>(page, columns[MeshColumn.Scale]),
-			tint: readPageColumn<ScenePage['tint']>(page, columns[MeshColumn.Tint]),
-			hasAttributes:
-				columns[MeshColumn.Rotation] >= 0 ||
-				columns[MeshColumn.Scale] >= 0 ||
-				columns[MeshColumn.Tint] >= 0,
-			layers: readPageColumn<{ mask: Column }>(page, columns[MeshColumn.Layers])?.mask,
-			slots: new Int32Array(table.pageCapacity).fill(NO_SLOT),
-			occupied: new Uint32Array(Math.ceil(table.pageCapacity / 32)),
+	#createPage(mesh: MeshPage): ScenePage {
+		const entry = {
+			mesh,
+			position: mesh.position,
+			rotation: mesh.rotation,
+			scale: mesh.scale,
+			tint: mesh.tint,
+			layers: mesh.layers,
+			hasAttributes: !!(mesh.rotation || mesh.scale || mesh.tint),
+			slots: new Int32Array(mesh.capacity).fill(NO_SLOT),
+			occupied: new Uint32Array(Math.ceil(mesh.capacity / 32)),
 			batches: [],
-			assets: new Set(),
-			assetsDirty: false,
-			revisions: new Float64Array(columns.length),
-			bounds: new Float64Array(6),
-			boundsDirty: true,
 			planeMask: OUTSIDE_FRUSTUM,
-			maxRadius: 0,
-			uniformRadius: false,
-			count: 0,
-			seen: 0
+			count: 0
 		};
+		this.#pages.set(mesh, entry);
+
+		return entry;
 	}
 
-	#trackAssets(page: ScenePage, count: number): void {
-		const ids = new Set<number>();
-
-		for (let row = 0; row < count; row++) {
-			ids.add(page.ids[row]);
+	/**
+	 * Keep model identities, pending uploads and arena views across layout changes.
+	 * An abrupt cutoff (e.g. losing a camera) has no capture, so the first update
+	 * repopulates the existing buffers from the current view instead.
+	 */
+	#beginIncremental(fixed?: InstanceLayer, moving?: InstanceLayer): void {
+		this.#compact = false;
+		for (const batch of this.#byModel.values()) {
+			if (!moving || batch.activeIndex === NO_SLOT) {
+				batch.activeIndex = NO_SLOT;
+				batch.count = batch.attributeCount = batch.mirroredCount = batch.tintedCount = 0;
+			}
+			batch.pages.length = batch.count;
+			const capacity = batch.positions.data.length / INSTANCE_POSITION_FLOATS;
+			if (batch.rows.length < capacity) {
+				batch.rows = new Uint32Array(capacity);
+			}
 		}
 
-		// A page also depends on the availability of its configured LOD alternatives.
-		if (this.lods?.size) {
-			for (const id of [...ids]) {
-				for (const level of this.lods.get(id)?.levels ?? []) {
-					ids.add(level.asset);
+		if (!fixed || !moving) {
+			this.#viewLayers = -1;
+			this.active.length = 0;
+			this.blended.clear();
+			this.#batchRevision++;
+			this.#transparentRevision++;
+			return;
+		}
+
+		this.#refreshSelections();
+		this.#viewLayers = moving.state[State.Layers];
+		if (fixed.state[State.Changed]) {
+			this.#adopt(fixed, this.source.fixed.pages);
+		} else {
+			this.#adoptCachedPrefix(fixed);
+		}
+		this.#adopt(moving, this.source.moving.pages, fixed);
+	}
+
+	#refreshSelections(): void {
+		// Invalidate only the models whose set of source columns changed. Existing
+		// slots must be removed with the old stride before the new rows are inserted.
+		if (this.#layoutRevision !== this.source.layoutRevision || this.#selections !== this.source.selections) {
+			this.#layoutRevision = this.source.layoutRevision;
+			for (let i = 0; i < this.source.models.length; i++) {
+				const batch = this.#byModel.get(this.source.models[i]);
+				const layout = this.source.layouts[i];
+				if (!batch || batch.layout === layout) {
+					continue;
+				}
+				while (batch.count) {
+					const last = batch.count - 1;
+					batch.pages[last].repack = true;
+					this.#remove(batch, batch.pages[last], batch.rows[last]);
+				}
+				batch.layout = layout;
+				batch.attributes.data = new Float32Array(0);
+			}
+		}
+		if (this.#selections !== this.source.selections) {
+			this.#selections = this.source.selections;
+			this.#readyLods.clear();
+		}
+	}
+
+	/**
+	 * Cached stationary rows already have a stable order within each model. Replay
+	 * their saved choices without culling, packing or uploading the prefix again.
+	 */
+	#adoptCachedPrefix(layer: InstanceLayer): void {
+		const { state, chosen, counts, ranges, rows } = layer;
+		counts.fill(0, 0, layer.totals.length);
+		for (let p = 0; p < state[State.Pages] * Range.Size; p += Range.Size) {
+			const mesh = this.source.fixed.pages[ranges[p + Range.Source]];
+			const start = ranges[p + Range.Start];
+			const end = ranges[p + Range.End];
+			const common = ranges[p + Range.Model];
+			if (common < 0) {
+				continue;
+			}
+			let page: ScenePage | undefined;
+			for (let i = start; i < end; i++) {
+				const model = common || chosen[i];
+				if (model) {
+					page ??= this.#adoptPage(mesh);
+					const rowStart = ranges[p + Range.RowStart];
+					const row = rowStart < 0 ? i - start : rows[rowStart + i - start];
+					const slot = counts[(model - 1) * Stat.Size]++;
+					this.#connect(page, row, this.#modelBatch(model), slot);
 				}
 			}
 		}
-
-		for (const id of ids) {
-			let entry = this.#byAssetId.get(id);
-
-			if (!entry) {
-				const model = this.assets.get(id);
-				entry = { model, batch: this.#modelBatch(model), pages: new Set() };
-				this.#byAssetId.set(id, entry);
-			}
-
-			entry.pages.add(page);
-		}
-
-		for (const id of page.assets) {
-			if (!ids.has(id)) {
-				const entry = this.#byAssetId.get(id)!;
-				entry.pages.delete(page);
-
-				if (entry.pages.size === 0) {
-					this.#byAssetId.delete(id);
-					this.#readyLods.clear();
-				}
-			}
-		}
-
-		page.assets = ids;
 	}
 
-	#refreshAssets(decodedChanged: boolean): void {
-		let changed = false;
-
-		for (const [id, entry] of this.#byAssetId) {
-			const model = decodedChanged ? this.assets.get(id) : entry.model;
-
-			if (model === entry.model && (entry.batch || model === undefined)) {
+	/** Reconnect visible slots in both directions without touching their packed transforms. */
+	#adopt(layer: InstanceLayer, pages: MeshPage[], fixed?: InstanceLayer): void {
+		const owners = layer.owners!;
+		for (let model = 0; model < this.source.models.length; model++) {
+			const count = layer.totals[model * Stat.Size];
+			if (!count) {
 				continue;
 			}
 
-			const batch = this.#modelBatch(model);
-			entry.model = model;
-
-			if (batch !== entry.batch) {
-				entry.batch = batch;
-				changed = true;
-
-				for (const page of entry.pages) {
-					page.assetsDirty = true;
+			const batch = this.#modelBatch(model + 1);
+			const start = fixed?.totals[model * Stat.Size] ?? 0;
+			let cursor = owners[model];
+			let page: ScenePage | undefined;
+			for (let slot = start; slot < start + count; slot++) {
+				const mesh = pages[owners[cursor++]];
+				if (page?.mesh !== mesh) {
+					page = this.#adoptPage(mesh);
 				}
+				this.#connect(page, owners[cursor++], batch, slot);
 			}
 		}
+	}
 
-		if (changed) {
-			this.#readyLods.clear();
+	#adoptPage(mesh: MeshPage): ScenePage {
+		let page = this.#pages.get(mesh);
+		if (!page) {
+			page = this.#createPage(mesh);
+			page.planeMask = ALL_PLANES;
+			page.count = mesh.count;
+			page.batches.length = mesh.count;
+		}
+		return page;
+	}
+
+	#connect(page: ScenePage, row: number, batch: SceneBatch, slot: number): void {
+		page.slots[row] = slot;
+		page.batches[row] = batch;
+		page.occupied[row >>> 5] |= 1 << (row & 31);
+		batch.pages[slot] = page;
+		batch.rows[slot] = row;
+
+		if (this.source.lod) {
+			const id = page.mesh.ids[row];
+			if (this.source.selections[id].alternatives.length) {
+				(page.lods ??= [])[row] = this.#resolveLod(id);
+			}
+		}
+	}
+
+	#copy(batch: SceneBatch, layer: InstanceLayer, model: number, to: number, count: number): void {
+		const p = INSTANCE_POSITION_FLOATS;
+		const from = layer.offsets[model] * p;
+		const [positions, attributes] = layer.streams;
+		batch.positions.data.set(positions.subarray(from, from + count * p), to * p);
+		const { stride } = batch.layout;
+		if (stride) {
+			const start = layer.attributeOffsets[model];
+			batch.attributes.data.set(attributes.subarray(start, start + count * stride), to * stride);
 		}
 	}
 
@@ -432,53 +532,6 @@ export class SceneBatches {
 
 		if (dirty & Change.Asset) {
 			entry.lods = undefined;
-
-			for (let row = 0; row < count; row++) {
-				const id = entry.ids[row];
-				const lod = this.lods?.size ? this.#resolveLod(id) : undefined;
-				const batch = lod?.base ?? this.#byAssetId.get(id)?.batch;
-				const previous = entry.batches[row];
-
-				if (lod && lod.alternatives.length !== 0) {
-					(entry.lods ??= [])[row] = lod;
-
-					if (previous) {
-						// Keep the existing slot until visibility and distance select its replacement.
-						continue;
-					}
-				}
-
-				if (batch !== previous) {
-					if (previous && entry.slots[row] !== NO_SLOT) {
-						this.#remove(previous, entry, row);
-					}
-
-					entry.batches[row] = batch;
-				}
-			}
-		}
-
-		entry.boundsDirty ||= !!(dirty & Change.Position);
-
-		if (dirty & (Change.Asset | Change.Scale)) {
-			let radius = 0;
-			let smallest = Infinity;
-			const scale = entry.scale;
-
-			for (let row = 0; row < count; row++) {
-				const batch = entry.batches[row];
-
-				if (batch) {
-					const modelRadius = entry.lods?.[row]?.radius ?? batch.radius;
-					const scaled = modelRadius * this.#scaleRadius(scale, row);
-					radius = Math.max(radius, scaled);
-					smallest = Math.min(smallest, scaled);
-				}
-			}
-
-			entry.boundsDirty ||= radius !== entry.maxRadius;
-			entry.maxRadius = radius;
-			entry.uniformRadius = smallest === radius;
 		}
 
 		const previous = entry.planeMask;
@@ -488,7 +541,7 @@ export class SceneBatches {
 
 		// A moving boundary page can use the index or test the six planes
 		// directly, avoiding a second scan just to recompute its box.
-		if (this.frustum && entry.boundsDirty && previous > 0) {
+		if (view.candidates && entry.mesh.boundsDirty && previous > 0) {
 			entry.planeMask = ALL_PLANES;
 			this.#updateBoundary(entry, view, dirty, lodChanged);
 			return;
@@ -501,11 +554,13 @@ export class SceneBatches {
 			!view.layersChanged &&
 			entry.lods === undefined;
 
-		if (entry.boundsDirty) {
+		if (entry.mesh.boundsDirty) {
 			this.#updateBounds(entry, packedPositions);
+		} else if (packedPositions) {
+			this.#updatePositions(entry);
 		}
 
-		const planeMask = classifyFrustumBounds(view.planes, entry.bounds);
+		const planeMask = classifyFrustumBounds(view.planes, entry.mesh.bounds);
 		entry.planeMask = planeMask;
 
 		if (packedPositions && planeMask === 0) {
@@ -546,19 +601,16 @@ export class SceneBatches {
 		this.#updateRows(entry, dirty, view, planeMask, stable, lodChanged, 0, count);
 	}
 
-	/** Resolve boundary rows in page order, running at most one spatial query per view. */
+	/** Resolve boundary rows in page order, using the prepared result only for covered pages. */
 	#updateBoundary(entry: ScenePage, view: SceneView, dirty: number, lodChanged: boolean): void {
-		if (this.frustum) {
-			// A page larger than the query padding falls through to direct tests.
-			const hits = (view.candidates ??= this.frustum.query(
-				view.planes, Math.max(this.#padding, entry.maxRadius)
-			));
+		const hits = view.candidates;
+		if (hits) {
 			const match = hits.findPage(
-				entry.tableId,
-				entry.pageId,
+				entry.mesh.tableId,
+				entry.mesh.pageId,
 				entry.count,
-				entry.revisions[MeshColumn.Membership],
-				entry.maxRadius
+				entry.mesh.revisions[0],
+				entry.mesh.maxRadius
 			);
 			if (match === -1) {
 				this.#removePage(entry);
@@ -580,11 +632,11 @@ export class SceneBatches {
 			this.#rows = new Uint32Array(entry.slots.length);
 		}
 		const end = filterFrustumSpheres(
-			view.planes, entry.planeMask, entry.position, entry.maxRadius, entry.count, this.#rows
+			view.planes, entry.planeMask, entry.position, entry.mesh.maxRadius, entry.count, this.#rows
 		);
 		this.#removeMissing(entry, this.#rows, 0, end);
 		this.#updateRows(
-			entry, dirty, view, entry.uniformRadius ? 0 : entry.planeMask,
+			entry, dirty, view, entry.mesh.uniformRadius ? 0 : entry.planeMask,
 			false, lodChanged, 0, end, this.#rows
 		);
 	}
@@ -603,41 +655,68 @@ export class SceneBatches {
 		const { x, y, z } = entry.position;
 		const masks = entry.layers;
 		const eye = view.eye;
+		const { uniformAsset, bounds, boundsDirty } = entry.mesh;
+		const common = uniformAsset >= 0 ? this.source.selections[uniformAsset] : undefined;
+		const level = common?.alternatives.length && !boundsDirty ? pageLod(bounds, eye, common) : -1;
+		let commonBatch: SceneBatch | undefined;
+		let commonLod: ReadyLod | undefined;
 
 		for (let index = start; index < end; index++) {
 			const row = order ? order[index] : index;
-			let batch = entry.batches[row];
-
-			if (!batch) {
+			let slot = entry.slots[row];
+			if (stable && slot === NO_SLOT) {
 				continue;
 			}
 
-			let slot = entry.slots[row];
+			let batch = entry.batches[row];
+			let lod = entry.lods?.[row];
 			let changes = dirty;
-			const lod = entry.lods?.[row];
-
-			const visible = stable
-				? slot !== NO_SLOT
-				: (!masks || (masks[row] & view.layers) !== 0) &&
-					(planeMask === 0 ||
-						sphereInFrustum(
-							view.planes,
-							planeMask,
-							x[row],
-							y[row],
-							z[row],
-							(lod?.radius ?? batch.radius) * this.#scaleRadius(entry.scale, row)
-						));
+			const resolve = slot === NO_SLOT || !!(dirty & Change.Asset);
+			const id = resolve ? (uniformAsset >= 0 ? uniformAsset : entry.mesh.ids[row]) : 0;
+			const selection = resolve ? (common ?? this.source.selections[id]) : undefined;
+			const visible = stable || (
+				(!resolve || selection) &&
+				(!masks || (masks[row] & view.layers) !== 0) &&
+				(planeMask === 0 || sphereInFrustum(
+					view.planes,
+					planeMask,
+					x[row],
+					y[row],
+					z[row],
+					(selection?.radius ?? lod?.radius ?? batch!.radius) * this.#scaleRadius(entry.scale, row)
+				))
+			);
 
 			if (!visible) {
-				if (slot !== NO_SLOT) {
+				if (batch) {
 					this.#remove(batch, entry, row);
 				}
 
 				continue;
 			}
 
-			if (lod && (lodChanged || slot === NO_SLOT)) {
+			// A hidden row has no model or LOD references. Resolve the current asset
+			// only when it passes both the camera mask and the exact sphere test.
+			if (selection) {
+				lod = selection.alternatives.length ? (commonLod ?? this.#resolveLod(id)) : undefined;
+				const base = commonBatch ?? lod?.base ?? this.#modelBatch(selection.base);
+				if (common) {
+					commonLod = lod;
+					commonBatch = base;
+				}
+				if (batch && batch !== base && !lod?.alternatives.some((level) => level.batch === batch)) {
+					this.#remove(batch, entry, row);
+					slot = NO_SLOT;
+					batch = undefined;
+				}
+				batch ??= base;
+			}
+
+			if (!batch) {
+				continue;
+			}
+
+			if (lod && (lodChanged || resolve)) {
 				let next = lod.base;
 				if (lod.projected && view.projection) {
 					const { pixelsPerUnit, perspective, view: camera } = view.projection;
@@ -660,6 +739,8 @@ export class SceneBatches {
 						next = level.batch;
 						coarsening ||= next === batch;
 					}
+				} else if (level >= 0) {
+					next = level ? lod.alternatives[level - 1].batch : lod.base;
 				} else if (!lod.projected) {
 					const dx = x[row] - (eye?.[0] ?? 0);
 					const dy = y[row] - (eye?.[1] ?? 0);
@@ -679,7 +760,6 @@ export class SceneBatches {
 					}
 
 					batch = next;
-					entry.batches[row] = next;
 					slot = NO_SLOT;
 				}
 			}
@@ -688,6 +768,9 @@ export class SceneBatches {
 			if (inserted) {
 				slot = this.#insert(batch, entry, row);
 				changes = ALL_TRANSFORMS;
+			}
+			if (lod && (inserted || resolve)) {
+				(entry.lods ??= [])[row] = lod;
 			}
 
 			if (changes & Change.Position) {
@@ -704,17 +787,17 @@ export class SceneBatches {
 		}
 	}
 
-	#scaleRadius(scale: VectorColumns | undefined, row: number): number {
+	#scaleRadius(scale: MeshPage['scale'], row: number): number {
 		return scale
 			? Math.max(Math.abs(scale.x[row]), Math.abs(scale.y[row]), Math.abs(scale.z[row]))
 			: 1;
 	}
 
 	#updateBounds(entry: ScenePage, packPositions: boolean): void {
-		entry.boundsDirty = false;
+		entry.mesh.boundsDirty = false;
 		const { x, y, z } = entry.position;
 		const { slots, batches } = entry;
-		const radius = entry.maxRadius;
+		const radius = entry.mesh.maxRadius;
 		let minX = Infinity;
 		let minY = Infinity;
 		let minZ = Infinity;
@@ -744,7 +827,7 @@ export class SceneBatches {
 
 		this.#transparentRevision += Number(transparentChanged);
 
-		const bounds = entry.bounds;
+		const bounds = entry.mesh.bounds;
 		bounds[0] = minX - radius;
 		bounds[1] = minY - radius;
 		bounds[2] = minZ - radius;
@@ -801,7 +884,8 @@ export class SceneBatches {
 		dirty: number,
 		inserted: boolean
 	): void {
-		const offset = slot * INSTANCE_ATTRIBUTE_FLOATS;
+		const layout = batch.layout;
+		const offset = slot * layout.stride;
 		const stream = batch.attributes;
 		const data = stream.data;
 
@@ -809,7 +893,7 @@ export class SceneBatches {
 			return;
 		}
 
-		if (dirty & Change.Rotation) {
+		if (layout.rotation >= 0 && dirty & Change.Rotation) {
 			const rotation = entry.rotation;
 			data[offset] = rotation?.x[row] ?? 0;
 			data[offset + 1] = rotation?.y[row] ?? 0;
@@ -817,13 +901,14 @@ export class SceneBatches {
 			data[offset + 3] = rotation?.w[row] ?? 1;
 		}
 
-		if (dirty & Change.Scale) {
+		if (layout.scale >= 0 && dirty & Change.Scale) {
+			const base = offset + layout.scale;
 			const scale = entry.scale;
 			const x = (scale?.x[row] ?? 1) || ZERO_SCALE_FALLBACK;
 			const y = (scale?.y[row] ?? 1) || ZERO_SCALE_FALLBACK;
 			const z = (scale?.z[row] ?? 1) || ZERO_SCALE_FALLBACK;
 			const previous =
-				!inserted && mirrored(data[offset + 4], data[offset + 5], data[offset + 6]);
+				!inserted && mirrored(data[base], data[base + 1], data[base + 2]);
 			const next = mirrored(x, y, z);
 
 			if (next !== previous) {
@@ -832,20 +917,23 @@ export class SceneBatches {
 				this.#batchesChanged ||= instanceVariant(batch) !== variant;
 			}
 
-			data[offset + 4] = x;
-			data[offset + 5] = y;
-			data[offset + 6] = z;
+			data[base] = x;
+			data[base + 1] = y;
+			data[base + 2] = z;
 		}
 
-		if (dirty & Change.Tint) {
+		if (layout.tint >= 0 && dirty & Change.Tint) {
+			const base = offset + layout.tint;
 			const tint = entry.tint;
-			data[offset + 7] = tint?.r[row] ?? 1;
-			data[offset + 8] = tint?.g[row] ?? 1;
-			data[offset + 9] = tint?.b[row] ?? 1;
-			data[offset + 10] = tint?.a[row] ?? 1;
+			data[base] = tint?.r[row] ?? 1;
+			data[base + 1] = tint?.g[row] ?? 1;
+			data[base + 2] = tint?.b[row] ?? 1;
+			if (layout.tintWidth === 4) {
+				data[base + 3] = tint?.a[row] ?? 1;
+			}
 		}
 
-		markInstanceRange(stream, offset, offset + INSTANCE_ATTRIBUTE_FLOATS);
+		markInstanceRange(stream, offset, offset + layout.stride);
 		this.#markDirty(batch);
 	}
 
@@ -856,66 +944,37 @@ export class SceneBatches {
 		}
 	}
 
-	#resolveLod(id: number): ReadyLod | undefined {
-		const config = this.lods?.get(id);
-
-		if (config === undefined) {
-			return undefined;
+	#resolveLod(id: number): ReadyLod {
+		let lod = this.#readyLods.get(id);
+		if (!lod) {
+			const { base, alternatives, projected, radius } = this.source.selections[id];
+			lod = {
+				base: this.#modelBatch(base),
+				alternatives: alternatives.map(({ model, threshold }) => ({
+					batch: this.#modelBatch(model),
+					threshold
+				})),
+				projected,
+				radius
+			};
+			this.#readyLods.set(id, lod);
 		}
-
-		const cached = this.#readyLods.get(id);
-
-		if (cached !== undefined) {
-			return cached ?? undefined;
-		}
-
-		let base = this.#byAssetId.get(id)?.batch;
-		let radius = base?.radius ?? 0;
-		const alternatives: { batch: SceneBatch; threshold: number }[] = [];
-
-		for (const level of config.levels) {
-			const batch = this.#byAssetId.get(level.asset)?.batch;
-
-			if (!batch) {
-				continue;
-			}
-
-			if (base) {
-				alternatives.push({ batch, threshold: level.threshold });
-			} else {
-				base = batch;
-			}
-
-			radius = Math.max(radius, batch.radius);
-		}
-
-		const lod = base && { base, alternatives, radius, projected: config.projected };
-		this.#readyLods.set(id, lod ?? null);
-
 		return lod;
 	}
 
-	#modelBatch(model: ModelAsset | undefined): SceneBatch | undefined {
-		let batch: SceneBatch | undefined;
-
-		if (model !== undefined) {
-			batch = this.#byModel.get(model);
-
-			if (batch === undefined && (this.modelReady?.(model) ?? true)) {
-				const prepared = createBatch(model);
-
-				if (prepared.primitives.length !== 0) {
-					batch = {
-						...prepared,
-						dirtyAt: NO_SLOT,
-						pages: [],
-						rows: new Uint32Array(1)
-					};
-					this.#byModel.set(model, batch);
-				}
-			}
+	#modelBatch(index: number): SceneBatch {
+		const model = this.source.models[index - 1];
+		let batch = this.#byModel.get(model);
+		if (!batch) {
+			batch = {
+				...createBatch(model),
+				layout: this.source.layouts[index - 1],
+				dirtyAt: NO_SLOT,
+				pages: [],
+				rows: new Uint32Array(1)
+			};
+			this.#byModel.set(model, batch);
 		}
-
 		return batch;
 	}
 
@@ -944,32 +1003,17 @@ export class SceneBatches {
 			batch.positions.data = positions;
 		}
 
+		const { stride } = batch.layout;
 		const previousAttributes = batch.attributes.data;
-		if (
-			(page.hasAttributes || previousAttributes.length !== 0) &&
-			slot * INSTANCE_ATTRIBUTE_FLOATS >= previousAttributes.length
-		) {
-			const attributes = new Float32Array(batch.rows.length * INSTANCE_ATTRIBUTE_FLOATS);
+		if (stride && slot * stride >= previousAttributes.length) {
+			const attributes = new Float32Array(batch.rows.length * stride);
 			attributes.set(previousAttributes);
-
-			if (previousAttributes.length === 0 && slot !== 0) {
-				// Earlier rows used the translation-only format. Fill their identity transforms.
-				for (
-					let offset = 0;
-					offset < slot * INSTANCE_ATTRIBUTE_FLOATS;
-					offset += INSTANCE_ATTRIBUTE_FLOATS
-				) {
-					attributes.fill(1, offset + 3, offset + INSTANCE_ATTRIBUTE_FLOATS);
-				}
-
-				markInstanceRange(batch.attributes, 0, slot * INSTANCE_ATTRIBUTE_FLOATS);
-			}
-
 			batch.attributes.data = attributes;
 		}
 
 		batch.pages[slot] = page;
 		batch.rows[slot] = row;
+		page.batches[row] = batch;
 		page.slots[row] = slot;
 		page.occupied[row >>> 5] |= 1 << (row & 31);
 
@@ -984,9 +1028,9 @@ export class SceneBatches {
 		batch.attributeCount -= Number(page.hasAttributes);
 		const data = batch.attributes.data;
 		if (page.scale) {
-			const offset = slot * INSTANCE_ATTRIBUTE_FLOATS;
+			const offset = slot * batch.layout.stride + batch.layout.scale;
 			batch.mirroredCount -= Number(
-				mirrored(data[offset + 4], data[offset + 5], data[offset + 6])
+				mirrored(data[offset], data[offset + 1], data[offset + 2])
 			);
 		}
 
@@ -994,6 +1038,10 @@ export class SceneBatches {
 			this.#transparentRevision++;
 		}
 		page.slots[row] = NO_SLOT;
+		page.batches[row] = undefined;
+		if (page.lods) {
+			page.lods[row] = undefined;
+		}
 		page.occupied[row >>> 5] &= ~(1 << (row & 31));
 
 		if (slot !== last) {
@@ -1005,8 +1053,8 @@ export class SceneBatches {
 			movedPage.slots[movedRow] = slot;
 			const position = slot * INSTANCE_POSITION_FLOATS;
 			const lastPosition = last * INSTANCE_POSITION_FLOATS;
-			const attribute = slot * INSTANCE_ATTRIBUTE_FLOATS;
-			const lastAttribute = last * INSTANCE_ATTRIBUTE_FLOATS;
+			const attribute = slot * batch.layout.stride;
+			const lastAttribute = last * batch.layout.stride;
 			batch.positions.data.copyWithin(
 				position,
 				lastPosition,
@@ -1017,12 +1065,12 @@ export class SceneBatches {
 				data.copyWithin(
 					attribute,
 					lastAttribute,
-					lastAttribute + INSTANCE_ATTRIBUTE_FLOATS
+					lastAttribute + batch.layout.stride
 				);
 				markInstanceRange(
 					batch.attributes,
 					attribute,
-					attribute + INSTANCE_ATTRIBUTE_FLOATS
+					attribute + batch.layout.stride
 				);
 			}
 			this.#markDirty(batch);

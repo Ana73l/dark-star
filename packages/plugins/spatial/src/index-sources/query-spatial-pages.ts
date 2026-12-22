@@ -102,6 +102,8 @@ export interface BoundsProjection<TBounds> {
  * lifetime, while the shared getters read live counts and revision stamps.
  */
 export class QuerySpatialPage<TBounds> implements SpatialPage<TBounds> {
+	/** Row count captured during the most recent enumeration of populated pages. */
+	public layoutCount = 0;
 	public readonly pageId: number;
 	public readonly entities: ArrayLike<EntityId>;
 	public readonly category?: SpatialCategoryColumns;
@@ -217,7 +219,8 @@ export class QuerySpatialPages<TBounds> implements SpatialPages<TBounds> {
 			for (const table of tables) {
 				let bind: BindPage<TBounds> | null | undefined;
 				for (const page of table.pages) {
-					if (page && page.count > 0) {
+					const count = page?.count;
+					if (page && count) {
 						// Structural changes can leave empty intermediate archetypes.
 						bind ??= this.#binding(table);
 						if (!bind) {
@@ -226,7 +229,7 @@ export class QuerySpatialPages<TBounds> implements SpatialPages<TBounds> {
 						if (this.#pages[index]?.page !== page) {
 							this.#pages[index] = this.#view(bind, page);
 						}
-						index++;
+						this.#pages[index++].layoutCount = count;
 					}
 				}
 			}

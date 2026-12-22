@@ -1,9 +1,9 @@
 import { AssetManager } from '@dark-star/assets';
-import { createWorld, Entity, EntityCommands, query, write } from '@dark-star/ecs';
+import { createWorld, Entity, EntityCommands, NIL_ID, query, write } from '@dark-star/ecs';
 import { Aabb3, Geometry3 } from '@dark-star/geometry3';
 import { Mesh, RenderComponents, RenderLayers, Tint } from '@dark-star/render-components';
 import {
-	FrustumPages3,
+	FrustumQueryBatch3,
 	PackedGrid3,
 	Spatial3,
 	SpatialCategory,
@@ -11,15 +11,21 @@ import {
 	SpatialStatic,
 	spatialIndex3
 } from '@dark-star/spatial';
-import { Position3, Scale3, Transforms3 } from '@dark-star/transforms3';
+import { Position3, Rotation3, Scale3, Transforms3 } from '@dark-star/transforms3';
 import { describe, expect, it, vi } from 'vitest';
 
-import { instanceVariant, TRANSLATION_VARIANT } from '../src/graphics/frame';
+import { instanceVariant, TRANSLATION_VARIANT, ViewUniformOffset } from '../src/graphics/frame';
+import { InstanceArena } from '../src/graphics/instance-arena';
 import { frustumPlanes, FRUSTUM_PLANE_FLOATS, identity } from '../src/matrix';
 import { MeshSpatialSource } from '../src/mesh-spatial-source';
 import { AlphaMode, type ModelAsset } from '../src/model';
 import { registerModelLods } from '../src/model-lods';
 import { meshes } from '../src/renderer.resource';
+import { CameraView } from '../src/scene/camera-view';
+import { InstanceExtraction } from '../src/scene/instance-extraction';
+import { Range } from '../src/scene/instance-partition';
+import { MeshPages } from '../src/scene/mesh-pages';
+import { pageLod } from '../src/scene/page-visibility';
 import { SceneBatches } from '../src/scene/scene-batches';
 
 const gridOptions = {
@@ -27,7 +33,7 @@ const gridOptions = {
 	bounds: { minX: -8, minY: -8, minZ: -8, maxX: 8, maxY: 8, maxZ: 8 }
 };
 
-const model = (): ModelAsset => {
+const model = (alphaMode: AlphaMode = AlphaMode.Opaque): ModelAsset => {
 	const bounds = { min: [-0.05, -0.05, 0], max: [0.05, 0.05, 0] } as const;
 
 	return {
@@ -53,7 +59,7 @@ const model = (): ModelAsset => {
 				emissive: [0, 0, 0],
 				metallic: 0,
 				roughness: 1,
-				alphaMode: AlphaMode.Opaque,
+				alphaMode,
 				alphaCutoff: 0.5,
 				doubleSided: false,
 				unlit: true,
@@ -70,6 +76,86 @@ const model = (): ModelAsset => {
 };
 
 describe('persistent scene batches', () => {
+	it('shares a compatible slab for small groups and repacks unchanged meshes when the format changes', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const ids = assets.register({ shape: 'shape.mesh', other: 'other.mesh' });
+		await assets.preload(ids);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.build();
+		world.revisions.enable();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([Mesh, Position3, Tint], (mesh, _, tint) => {
+				mesh.asset = ids.shape;
+				tint.b = 0.5;
+			});
+		});
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages);
+		const rows = meshes.resolve(world);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		pages.update(rows, false);
+		scene.update(planes, 1, true);
+		const batch = scene.active[0];
+		expect(batch.layout.stride).toBe(3);
+		scene.finishUploads();
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(2048, [Mesh, Position3, Rotation3, Tint], (mesh, _, rotation) => {
+				mesh.asset = ids.other;
+				rotation.w = 1;
+			});
+		});
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
+		expect(batch.layout).toBe(scene.active.find((entry) => entry !== batch)?.layout);
+		expect(batch.attributes.data.subarray(0, 7)).toEqual(Float32Array.of(0, 0, 0, 1, 0, 0, 0.5));
+		scene.finishUploads();
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(2048, [Mesh, Position3, Tint, RenderLayers], (mesh, _, tint, layers) => {
+				mesh.asset = ids.shape;
+				tint.r = 1;
+				layers.mask = 2;
+			});
+		});
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
+		expect(batch.count).toBe(1);
+		expect(batch.layout.stride).toBe(3);
+		expect(batch.attributes.data.subarray(0, 3)).toEqual(Float32Array.of(0, 0, 0.5));
+	});
+
+	it.each([AlphaMode.Mask, AlphaMode.Blend])('preserves tint alpha for material mode %i', async (mode) => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model(mode) } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.build();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([Mesh, Position3, Tint], (mesh, _, tint) => {
+				mesh.asset = shape;
+				tint.r = 1;
+				tint.a = 0.25;
+			});
+		});
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		pages.update(meshes.resolve(world), false);
+		scene.update(planes, 1, true);
+		const batch = scene.active[0];
+		expect(batch.layout).toMatchObject({ rotation: -1, scale: -1, tint: 0, stride: 4 });
+		expect(batch.attributes.data.subarray(0, 4)).toEqual(Float32Array.of(1, 0, 0, 0.25));
+	});
+
 	it('queues each changed batch once and retains it until uploads are consumed', async () => {
 		using assets = new AssetManager('https://example.test/');
 		const store = assets.addLoaders({ mesh: { load: async () => model() } });
@@ -80,7 +166,8 @@ describe('persistent scene batches', () => {
 			.addPlugin(RenderComponents)
 			.build();
 		world.revisions.enable();
-		const scene = new SceneBatches(store, world.registry);
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages);
 		const rows = meshes.resolve(world);
 		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 		frustumPlanes(planes, identity());
@@ -92,7 +179,8 @@ describe('persistent scene batches', () => {
 				mesh.asset = ids.still;
 			});
 		});
-		scene.update(rows, planes, 1, true);
+		pages.update(rows, false);
+		scene.update(planes, 1, true);
 		expect(scene.dirty).toHaveLength(2);
 		const moving = scene.active.find((batch) => batch.model === store.get(ids.moving));
 		scene.finishUploads();
@@ -103,12 +191,15 @@ describe('persistent scene batches', () => {
 				position.x = 0.25;
 			})
 		);
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(scene.dirty).toEqual([moving]);
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(scene.dirty).toEqual([moving]);
 		scene.finishUploads();
-		scene.update(rows, planes, 1, true);
+		pages.update(rows, false);
+		scene.update(planes, 1, true);
 		expect(scene.dirty).toHaveLength(0);
 	});
 
@@ -122,7 +213,8 @@ describe('persistent scene batches', () => {
 			.addPlugin(RenderComponents)
 			.build();
 		world.revisions.enable();
-		const scene = new SceneBatches(store, world.registry);
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages);
 		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 		frustumPlanes(planes, identity());
 		const rows = meshes.resolve(world);
@@ -132,7 +224,8 @@ describe('persistent scene batches', () => {
 				mesh.asset = ids.shape;
 			});
 		});
-		scene.update(rows, planes, 1, true);
+		pages.update(rows, false);
+		scene.update(planes, 1, true);
 		const batch = scene.active[0];
 		expect(batch.attributes.data.length).toBe(0);
 		expect(instanceVariant(batch)).toBe(TRANSLATION_VARIANT);
@@ -147,12 +240,12 @@ describe('persistent scene batches', () => {
 			});
 		});
 
-		expect(scene.update(rows, planes, 1, true)).toBe(true);
+		pages.update(rows, false);
+		expect(scene.update(planes, 1, true)).toBe(true);
 		expect(scene.active).toEqual([batch]);
 		expect(batch.count).toBe(2);
-		expect(batch.attributes.data.subarray(0, 11)).toEqual(
-			Float32Array.of(0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1)
-		);
+		expect(batch.layout).toMatchObject({ rotation: -1, scale: 0, tint: 3, stride: 6 });
+		expect(batch.attributes.data.subarray(0, 6)).toEqual(Float32Array.of(1, 1, 1, 1, 1, 1));
 		expect(batch.tintedCount).toBe(1);
 		expect(batch.mirroredCount).toBe(1);
 
@@ -161,7 +254,8 @@ describe('persistent scene batches', () => {
 			stream.end = 0;
 		}
 
-		expect(scene.update(rows, planes, 1, false)).toBe(false);
+		pages.update(rows, false);
+		expect(scene.update(planes, 1, false)).toBe(false);
 		expect(batch.positions.end).toBe(0);
 		expect(batch.attributes.end).toBe(0);
 
@@ -169,14 +263,15 @@ describe('persistent scene batches', () => {
 		await world.execute([uncolored, EntityCommands], (models, commands) => {
 			models.each((entity) => commands.destroy(entity.id));
 		});
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(scene.active).toEqual([batch]);
 		expect(batch.count).toBe(1);
 		expect(batch.tintedCount).toBe(1);
 		expect(batch.mirroredCount).toBe(1);
 		const revision = scene.batchRevision;
 		expect(batch.positions.data[0]).toBe(0.25);
-		expect(batch.attributes.data[7]).toBe(0.5);
+		expect(batch.attributes.data[3]).toBe(0.5);
 		batch.attributes.start = Infinity;
 		batch.attributes.end = 0;
 
@@ -188,7 +283,8 @@ describe('persistent scene batches', () => {
 				});
 			}
 		);
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(batch.positions.data[0]).toBe(0.5);
 		expect(batch.attributes.end).toBe(0);
 		expect(scene.batchRevision).toBe(revision);
@@ -198,7 +294,8 @@ describe('persistent scene batches', () => {
 				scale.x = 1;
 			});
 		});
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(batch.mirroredCount).toBe(0);
 		expect(scene.batchRevision).toBeGreaterThan(revision);
 		await world.execute(
@@ -210,12 +307,15 @@ describe('persistent scene batches', () => {
 				});
 			}
 		);
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(batch.count).toBe(1);
 		expect(batch.tintedCount).toBe(0);
 		expect(batch.mirroredCount).toBe(0);
 		expect(scene.batchRevision).toBeGreaterThan(revision);
 		expect(instanceVariant(batch)).toBe(TRANSLATION_VARIANT);
+		expect(batch.layout.stride).toBe(0);
+		expect(batch.attributes.data.length).toBe(0);
 	});
 
 	it('refreshes visibility after layer and camera changes, mesh swaps, and asset reloads', async () => {
@@ -232,7 +332,8 @@ describe('persistent scene batches', () => {
 			.addPlugin(RenderComponents)
 			.build();
 		world.revisions.enable();
-		const scene = new SceneBatches(store, world.registry);
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages);
 		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 		frustumPlanes(planes, identity());
 		const rows = meshes.resolve(world);
@@ -243,22 +344,28 @@ describe('persistent scene batches', () => {
 				layers.mask = 1;
 			});
 		});
-		scene.update(rows, planes, 1, true);
+		pages.update(rows, false);
+		scene.update(planes, 1, true);
 		expect(scene.active).toHaveLength(1);
 		await assets.load(ids.spare);
-		expect(scene.update(rows, planes, 1, false)).toBe(false);
-		scene.update(rows, planes, 2, false);
+		pages.update(rows, false);
+		expect(scene.update(planes, 1, false)).toBe(false);
+		pages.update(rows, false);
+		scene.update(planes, 2, false);
 		expect(scene.active).toHaveLength(0);
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(scene.active).toHaveLength(1);
 
 		const shifted = identity();
 		shifted[12] = 3;
 		frustumPlanes(planes, shifted);
-		scene.update(rows, planes, 1, true);
+		pages.update(rows, false);
+		scene.update(planes, 1, true);
 		expect(scene.active).toHaveLength(0);
 		frustumPlanes(planes, identity());
-		scene.update(rows, planes, 1, true);
+		pages.update(rows, false);
+		scene.update(planes, 1, true);
 		expect(scene.active).toHaveLength(1);
 
 		await world.execute([query().with(Mesh).select(write(Mesh))], (meshes) => {
@@ -266,18 +373,22 @@ describe('persistent scene batches', () => {
 				mesh.asset = ids.second;
 			});
 		});
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(scene.active).toHaveLength(0);
 		await assets.load(ids.second);
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(scene.active[0]?.model).toBe(store.get(ids.second));
 		const old = scene.active[0].model;
 		assets.unload(ids.second);
 		scene.release(old);
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(scene.active).toHaveLength(0);
 		await assets.load(ids.second);
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(scene.active[0]?.model).toBe(store.get(ids.second));
 		expect(scene.active[0]?.model).not.toBe(old);
 	});
@@ -292,7 +403,8 @@ describe('persistent scene batches', () => {
 			.addPlugin(RenderComponents)
 			.build();
 		world.revisions.enable();
-		const scene = new SceneBatches(store, world.registry);
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages);
 		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 		const rows = meshes.resolve(world);
 		const origin = identity();
@@ -304,14 +416,16 @@ describe('persistent scene batches', () => {
 				position.x = row % 2 === 0 ? 0 : 6;
 			});
 		});
-		scene.update(rows, planes, 1, true);
+		pages.update(rows, false);
+		scene.update(planes, 1, true);
 		expect(scene.active[0].count).toBe(128);
 		expect(scene.active[0].positions.data[0]).toBe(0);
 
 		const shifted = identity();
 		shifted[12] = -6;
 		frustumPlanes(planes, shifted);
-		scene.update(rows, planes, 1, true);
+		pages.update(rows, false);
+		scene.update(planes, 1, true);
 		expect(scene.active[0].count).toBe(128);
 		expect(scene.active[0].positions.data[0]).toBe(6);
 
@@ -323,7 +437,8 @@ describe('persistent scene batches', () => {
 				});
 			}
 		);
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(scene.active[0].count).toBe(256);
 
 		await world.execute(
@@ -334,7 +449,8 @@ describe('persistent scene batches', () => {
 				});
 			}
 		);
-		scene.update(rows, planes, 1, false);
+		pages.update(rows, false);
+		scene.update(planes, 1, false);
 		expect(scene.active).toHaveLength(0);
 	});
 
@@ -350,10 +466,10 @@ describe('persistent scene batches', () => {
 			.addPlugin(Spatial3([spatial]))
 			.build();
 		const index = world.resources.get(spatial);
-		const frustum = vi.spyOn(index, 'queryFrustumPages');
-		using hits = new FrustumPages3(index);
-		const left = new SceneBatches(store, world.registry, undefined, undefined, hits);
-		const right = new SceneBatches(store, world.registry, undefined, undefined, hits);
+		const visibility = new FrustumQueryBatch3();
+		const pages = new MeshPages(store, world.registry);
+		const left = new SceneBatches(pages);
+		const right = new SceneBatches(pages);
 		const rows = meshes.resolve(world);
 		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 		const other = new Float32Array(FRUSTUM_PLANE_FLOATS);
@@ -361,6 +477,17 @@ describe('persistent scene batches', () => {
 		shifted[12] = -6;
 		frustumPlanes(planes, identity());
 		frustumPlanes(other, shifted);
+
+		const update = (changed: boolean, rightLayers = 1) => {
+			visibility.prepare(index, [
+				{ planes, padding: left.padding },
+				{ planes: other, padding: right.padding }
+			]);
+			visibility.finish();
+			pages.update(rows, false, undefined, visibility.result(0));
+			left.update(planes, 1, changed, undefined, undefined, visibility.result(0));
+			right.update(other, rightLayers, changed, undefined, undefined, visibility.result(1));
+		};
 
 		await world.execute([EntityCommands], (commands) => {
 			commands.spawn(4, [Mesh, Position3, Scale3, RenderLayers], (mesh, p, scale, layers, row) => {
@@ -376,14 +503,15 @@ describe('persistent scene batches', () => {
 		});
 		await world.tick();
 		expect(index.count).toBe(5);
-		left.update(rows, planes, 1, true);
-		right.update(rows, other, 1, true);
+		update(true);
 		expect(left.active[0].count).toBe(2);
 		expect(left.active[0].mirroredCount).toBe(1);
 		expect(right.active[0].count).toBe(1);
-		expect(frustum).toHaveBeenCalledTimes(2);
-		left.update(rows, planes, 1, false);
-		expect(frustum).toHaveBeenCalledTimes(2);
+		// After the initial radius is known, unchanged views reuse both results.
+		update(false);
+		const reset = vi.spyOn(visibility.result(0), 'reset');
+		update(false);
+		expect(reset).not.toHaveBeenCalled();
 
 		const moving = query().with(Mesh, Scale3, Position3).select(Entity, write(Position3));
 		await world.execute([moving, EntityCommands], (batches, commands) => {
@@ -395,18 +523,18 @@ describe('persistent scene batches', () => {
 			}
 		});
 		await world.tick();
-		left.update(rows, planes, 1, false);
-		right.update(rows, other, 1, false);
+		update(false);
+		expect(reset).toHaveBeenCalledOnce();
 		expect(index.count).toBe(4);
 		expect(left.active[0].count).toBe(2);
 		expect(left.active[0].mirroredCount).toBe(0);
 		expect(right.active[0].count).toBe(1);
 		expect(right.active[0].mirroredCount).toBe(1);
-		right.update(rows, other, 3, false);
+		update(false, 3);
 		expect(right.active[0].count).toBe(2);
 	});
 
-	it('keeps a growing mesh visible when a previous page already triggered the frustum query', async () => {
+	it('keeps a growing mesh visible when it outgrows the prepared visibility padding', async () => {
 		using assets = new AssetManager('https://example.test/');
 		const store = assets.addLoaders({ mesh: { load: async () => model() } });
 		const { shape } = assets.register({ shape: 'shape.mesh' });
@@ -418,12 +546,18 @@ describe('persistent scene batches', () => {
 			.addPlugin(Spatial3([spatial]))
 			.build();
 		const index = world.resources.get(spatial);
-		const queryPages = vi.spyOn(index, 'queryFrustumPages');
-		using hits = new FrustumPages3(index);
-		const scene = new SceneBatches(store, world.registry, undefined, undefined, hits);
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages);
+		const visibility = new FrustumQueryBatch3();
 		const rows = meshes.resolve(world);
 		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 		frustumPlanes(planes, identity());
+		const update = () => {
+			visibility.prepare(index, [{ planes, padding: scene.padding }]);
+			visibility.finish();
+			pages.update(rows, false, undefined, visibility.result(0));
+			scene.update(planes, 1, true, undefined, undefined, visibility.result(0));
+		};
 		await world.execute([EntityCommands], (commands) => {
 			commands.spawn(2, [Mesh, Position3], (mesh, p, row) => {
 				mesh.asset = shape;
@@ -436,9 +570,10 @@ describe('persistent scene batches', () => {
 			});
 		});
 		await world.tick();
-		scene.update(rows, planes, 1, true);
+		update();
 		expect(scene.active[0].count).toBe(1);
 
+		const coverage = vi.spyOn(visibility.result(0), 'findPage');
 		const scales = query().with(Scale3).select(write(Scale3));
 		await world.execute([scales], (batches) => {
 			for (const [, scale] of batches) {
@@ -446,12 +581,80 @@ describe('persistent scene batches', () => {
 			}
 		});
 		await world.tick();
-		scene.update(rows, planes, 1, true);
+		update();
 		expect(scene.active[0].count).toBe(2);
-		expect(queryPages).toHaveBeenCalledTimes(2);
-		scene.update(rows, planes, 1, true);
+		expect(coverage.mock.results.some(({ value }) => value === undefined)).toBe(true);
+		coverage.mockClear();
+		update();
 		expect(scene.active[0].count).toBe(2);
-		expect(queryPages).toHaveBeenCalledTimes(3);
+		expect(coverage).toHaveBeenCalled();
+		expect(coverage.mock.results.every(({ value }) => value !== undefined)).toBe(true);
+	});
+
+	it('keeps oversized unindexed meshes visible without widening the shared frustum', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.addPlugin(Geometry3)
+			.addPlugin(Spatial3(PackedGrid3, gridOptions))
+			.build();
+		const index = world.resources.get(SpatialIndex3);
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages);
+		const visibility = new FrustumQueryBatch3();
+		const rows = meshes.resolve(world);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		const update = () => {
+			visibility.prepare(index, [{ planes, padding: scene.padding }]);
+			visibility.finish();
+			const hits = visibility.result(0);
+			pages.update(rows, false, undefined, hits);
+			scene.update(planes, 1, true, undefined, undefined, hits);
+			return hits;
+		};
+
+		await world.execute([EntityCommands], (commands) => {
+			// Its center is outside the camera, but its scaled sphere reaches into view.
+			commands.spawn([Mesh, Position3, Scale3], (mesh, position, scale) => {
+				mesh.asset = shape;
+				position.x = 6;
+				scale.x = scale.y = scale.z = 100;
+			});
+			commands.spawn(64, [Mesh, Position3, Aabb3], (mesh, position, box, row) => {
+				mesh.asset = shape;
+				position.x = box.minX = box.maxX = row === 0 ? 1.05 : 6;
+			});
+		});
+		await world.tick();
+
+		// The initial zero-padding query misses every indexed center. Coverage
+		// must still supply the radius for the next query, including on a miss.
+		expect(update().count).toBe(0);
+		expect(scene.active[0].count).toBe(2);
+		expect(scene.padding).toBeCloseTo(Math.hypot(0.05, 0.05));
+		const hits = update();
+		expect(hits.rowCount).toBe(1);
+		expect(hits.rows[0]).toBe(0);
+		expect(scene.active[0].count).toBe(2);
+
+		// Removing every indexed mesh leaves the direct path active.
+		const indexed = query().with(Aabb3).select(Entity);
+		await world.execute([indexed, EntityCommands], (batches, commands) => {
+			for (const [count, ids] of batches) {
+				for (let row = 0; row < count; row++) {
+					commands.destroy(ids[row]);
+				}
+			}
+		});
+		await world.tick();
+		update();
+		expect(scene.padding).toBe(0);
+		expect(scene.active[0].count).toBe(1);
 	});
 
 	it('keeps unindexed meshes and empty category masks visible beside gameplay bounds', async () => {
@@ -466,11 +669,18 @@ describe('persistent scene batches', () => {
 			.addPlugin(Spatial3(PackedGrid3, gridOptions))
 			.build();
 		const index = world.resources.get(SpatialIndex3);
-		using hits = new FrustumPages3(index);
-		const scene = new SceneBatches(store, world.registry, undefined, undefined, hits);
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages);
+		const visibility = new FrustumQueryBatch3();
 		const rows = meshes.resolve(world);
 		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 		frustumPlanes(planes, identity());
+		const update = () => {
+			visibility.prepare(index, [{ planes, padding: scene.padding }]);
+			visibility.finish();
+			pages.update(rows, false, undefined, visibility.result(0));
+			scene.update(planes, 1, true, undefined, undefined, visibility.result(0));
+		};
 		await world.execute([EntityCommands], (commands) => {
 			commands.spawn(64, [Mesh, Position3, Aabb3], (mesh, p, box, row) => {
 				mesh.asset = shape;
@@ -490,12 +700,12 @@ describe('persistent scene batches', () => {
 			commands.spawn([Aabb3]);
 		});
 		await world.tick();
-		scene.update(rows, planes, 1, true);
+		update();
 		expect(scene.active[0].count).toBe(34);
 		const shifted = identity();
 		shifted[12] = -6;
 		frustumPlanes(planes, shifted);
-		scene.update(rows, planes, 1, true);
+		update();
 		expect(scene.active[0].count).toBe(34);
 		expect(scene.active[0].positions.data[0]).toBe(6);
 
@@ -509,7 +719,7 @@ describe('persistent scene batches', () => {
 				}
 			});
 			await world.tick();
-			scene.update(rows, planes, 1, true);
+			update();
 			expect(scene.active[0].count).toBe(34);
 		}
 	});
@@ -527,7 +737,8 @@ describe('persistent scene batches', () => {
 			.addPlugin(RenderComponents)
 			.build();
 		world.revisions.enable();
-		const scene = new SceneBatches(store, world.registry, lods);
+		const pages = new MeshPages(store, world.registry, lods);
+		const scene = new SceneBatches(pages);
 		const rows = meshes.resolve(world);
 		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 		const projection = { view: identity(), pixelsPerUnit: 160, perspective: false };
@@ -547,21 +758,24 @@ describe('persistent scene batches', () => {
 			[170, ids.base]
 		]) {
 			projection.pixelsPerUnit = pixels;
-			scene.update(rows, planes, 1, true, undefined, false, projection);
+			pages.update(rows, false);
+			scene.update(planes, 1, true, undefined, projection);
 			expect(scene.active[0]?.model).toBe(store.get(wanted));
 		}
 
 		projection.perspective = true;
 		projection.view[14] = -3;
 		projection.pixelsPerUnit = 250;
-		scene.update(rows, planes, 1, true, undefined, false, projection);
+		pages.update(rows, false);
+		scene.update(planes, 1, true, undefined, projection);
 		expect(scene.active[0]?.model).toBe(store.get(ids.low));
 		await world.execute([query().with(Scale3).select(write(Scale3))], (scales) => {
 			scales.each((scale) => {
 				scale.x = 2;
 			});
 		});
-		scene.update(rows, planes, 1, false, undefined, false, projection);
+		pages.update(rows, false);
+		scene.update(planes, 1, false, undefined, projection);
 		expect(scene.active[0]?.model).toBe(store.get(ids.base));
 	});
 
@@ -598,7 +812,8 @@ describe('persistent scene batches', () => {
 			.build();
 		world.revisions.enable();
 		let uploading: ModelAsset | undefined;
-		const scene = new SceneBatches(store, world.registry, lods, (model) => model !== uploading);
+		const pages = new MeshPages(store, world.registry, lods, (model) => model !== uploading);
+		const scene = new SceneBatches(pages);
 		const rows = meshes.resolve(world);
 		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 		frustumPlanes(planes, identity());
@@ -609,17 +824,21 @@ describe('persistent scene batches', () => {
 				mesh.asset = ids.base;
 			});
 		});
-		scene.update(rows, planes, 1, true, eye);
+		pages.update(rows, false);
+		scene.update(planes, 1, true, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.base));
 		await assets.load(ids.low);
-		scene.update(rows, planes, 1, false, eye);
+		pages.update(rows, false);
+		scene.update(planes, 1, false, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.low));
 		await assets.load(ids.lowest);
 		uploading = store.get(ids.lowest);
-		scene.update(rows, planes, 1, false, eye);
+		pages.update(rows, false);
+		scene.update(planes, 1, false, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.low));
 		uploading = undefined;
-		scene.update(rows, planes, 1, false, eye, true);
+		pages.update(rows, true);
+		scene.update(planes, 1, false, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.lowest));
 		expect(scene.active).toHaveLength(1);
 		const batch = scene.active[0];
@@ -631,16 +850,19 @@ describe('persistent scene batches', () => {
 
 		const { unrelated } = assets.register({ unrelated: 'unrelated.mesh' });
 		await assets.load(unrelated);
-		scene.update(rows, planes, 1, false, eye);
+		pages.update(rows, false);
+		scene.update(planes, 1, false, eye);
 		expect(scene.active).toEqual([batch]);
 		expect(batch.positions.end).toBe(0);
 		expect(batch.attributes.end).toBe(0);
 
 		eye[2] = 8;
-		scene.update(rows, planes, 1, true, eye);
+		pages.update(rows, false);
+		scene.update(planes, 1, true, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.low));
 		eye[2] = 0;
-		scene.update(rows, planes, 1, true, eye);
+		pages.update(rows, false);
+		scene.update(planes, 1, true, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.base));
 
 		const meshIds = query().with(Mesh).select(write(Mesh));
@@ -650,25 +872,678 @@ describe('persistent scene batches', () => {
 				mesh.asset = ids.low;
 			})
 		);
-		scene.update(rows, planes, 1, true, eye);
+		pages.update(rows, false);
+		scene.update(planes, 1, true, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.lowest));
 		await world.execute([meshIds], (meshes) =>
 			meshes.each((mesh) => {
 				mesh.asset = ids.parent;
 			})
 		);
-		scene.update(rows, planes, 1, false, eye);
+		pages.update(rows, false);
+		scene.update(planes, 1, false, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.low));
 		const unloaded = store.get(ids.lowest)!;
 		assets.unload(ids.lowest);
 		scene.release(unloaded);
-		scene.update(rows, planes, 1, false, eye);
+		pages.update(rows, false);
+		scene.update(planes, 1, false, eye);
 		await world.execute([meshIds], (meshes) =>
 			meshes.each((mesh) => {
 				mesh.asset = ids.low;
 			})
 		);
-		scene.update(rows, planes, 1, false, eye);
+		pages.update(rows, false);
+		scene.update(planes, 1, false, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.low));
+	});
+});
+
+function extractionFrames(
+	plan: InstanceExtraction,
+	pages: MeshPages,
+	rows: ReturnType<typeof meshes.resolve>,
+	cameras: CameraView[]
+) {
+	const worker = new InstanceExtraction();
+	const sync = () => {
+		const change = plan.drainChanges();
+		if (change) {
+			worker.applyChanges(structuredClone(change));
+		}
+	};
+	const light = new Float32Array(6);
+	return (views = cameras) => {
+		pages.update(rows, false);
+		plan.prepare(pages, rows, views, 8);
+		for (const view of views) {
+			view.prepareScene(light, 0, undefined, !!plan.layers);
+		}
+
+		// Count in reverse order and pack in forward order, just as independent jobs can.
+		sync();
+		for (let i = plan.length - 1; i >= 0; i--) {
+			worker.at(i)!.count(rows);
+		}
+		plan.prefix();
+		sync();
+		for (let i = 0; i < plan.length; i++) {
+			worker.at(i)!.pack(rows);
+		}
+		views.forEach((view, i) => view.finishScene(true, plan.layers, i));
+		return plan.length;
+	};
+}
+
+describe('page visibility', () => {
+	it('uses the coarser LOD at exact thresholds and falls back for a straddling box', () => {
+		const selection = {
+			base: 1,
+			projected: false,
+			radius: 0,
+			alternatives: [{ threshold: 25, model: 2 }, { threshold: 100, model: 3 }]
+		};
+		const eye = Float32Array.of(1, 2, 3);
+		const bounds = Float64Array.of(4, 6, 3, 4, 6, 3);
+		expect(pageLod(bounds, eye, selection)).toBe(1);
+		bounds[0] = 3;
+		expect(pageLod(bounds, eye, selection)).toBe(-1);
+		bounds.set([-5, -6, 3, -5, -6, 3]);
+		expect(pageLod(bounds, eye, selection)).toBe(2);
+		bounds.set([-1, -1, -1, 1, 1, 1]);
+		expect(pageLod(bounds, undefined, selection)).toBe(0);
+		expect(pageLod(bounds, eye, { ...selection, projected: true })).toBe(-1);
+	});
+
+	it('reclassifies an entire page when one row moves, changes mesh or touches a distance threshold', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const ids = assets.register({ shape: 'shape.mesh', low: 'low.mesh', other: 'other.mesh' });
+		const lods = registerModelLods(assets, [
+			{ model: 'shape.mesh', levels: [{ model: 'low.mesh', distance: 0.5 }] }
+		]);
+		await assets.preload(ids);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.build();
+		world.revisions.enable();
+		const count = 200_000;
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(count, [Mesh, Position3, Scale3], (mesh, _, scale, row) => {
+				mesh.asset = ids.shape;
+				scale.x = row % 2 ? -1 : 1;
+				scale.y = scale.z = 1;
+			});
+		});
+
+		const pages = new MeshPages(store, world.registry, lods);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		frustumPlanes(view.planes, identity());
+		const plan = new InstanceExtraction();
+		const update = extractionFrames(plan, pages, meshes.resolve(world), [view]);
+		const visible = (id: number) => view.batches.find((batch) => batch.model === store.get(id))?.count ?? 0;
+		const firstChoice = () => plan.layers![1].ranges[Range.Model];
+		const edit = query().with(Mesh, Position3).select(write(Mesh), write(Position3));
+		const change = async (x: number, lastX: number, lastAsset: number) => {
+			await world.execute([edit], (batches) => {
+				for (const [size, mesh, position] of batches) {
+					for (let row = 0; row < size; row++) {
+						position.x[row] = row === size - 1 ? lastX : x;
+					}
+					mesh.asset[size - 1] = lastAsset;
+					break;
+				}
+			});
+			update();
+		};
+
+		update();
+		const first = pages.moving.pages[0];
+		const base = pages.selections[ids.shape];
+		expect(firstChoice()).toBe(base.base);
+		expect(visible(ids.shape)).toBe(count);
+		expect(view.batches[0].mirroredCount).toBe(count / 2);
+
+		await change(0.75, 0.75, ids.shape);
+		expect(firstChoice()).toBe(base.alternatives[0].model);
+		expect(visible(ids.low)).toBe(first.count);
+		await change(0, 0.5, ids.shape);
+		expect(firstChoice()).toBe(0);
+		expect(visible(ids.low)).toBe(1);
+		await change(0, 0, ids.other);
+		expect(first.uniformAsset).toBe(-1);
+		expect(visible(ids.other)).toBe(1);
+		expect(visible(ids.shape)).toBe(count - 1);
+
+		// The first rows all miss, but the last sphere still intersects the frustum.
+		await change(4, 1.05, ids.shape);
+		expect(firstChoice()).toBe(0);
+		expect(visible(ids.low)).toBe(1);
+		await change(4, 4, ids.shape);
+		expect(firstChoice()).toBe(-1);
+		expect(visible(ids.low)).toBe(0);
+		expect(visible(ids.shape)).toBe(count - first.count);
+		await change(0, 0, ids.shape);
+		expect(firstChoice()).toBe(pages.selections[ids.shape].base);
+		expect(visible(ids.shape)).toBe(count);
+	});
+});
+
+describe('compact instance extraction', () => {
+	it('releases temporary columns when workers can pack into the upload buffer', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.build();
+		world.revisions.enable();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(200_000, [Mesh, Position3, Rotation3, Tint], (mesh, _, rotation, tint) => {
+				mesh.asset = shape;
+				rotation.w = 1;
+				tint.g = 0.25;
+			});
+		});
+
+		const pages = new MeshPages(store, world.registry);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		frustumPlanes(view.planes, identity());
+		const plan = new InstanceExtraction();
+		const update = extractionFrames(plan, pages, meshes.resolve(world), [view]);
+		expect(update()).toBeGreaterThan(1);
+		const batch = view.batches[0];
+		const moving = plan.layers![1];
+		expect(moving.chosen.BYTES_PER_ELEMENT).toBe(1);
+		expect(moving.rows.length).toBe(0);
+		expect(moving.streams[1].length).toBeGreaterThanOrEqual(7 * batch.count);
+		expect(batch.layout).toMatchObject({ rotation: 0, scale: -1, tint: 4, stride: 7 });
+		expect(batch.attributes.data.subarray(0, 7)).toEqual(Float32Array.of(0, 0, 0, 1, 0, 0.25, 0));
+		using arena = new InstanceArena({
+			maxBufferSize: 1 << 26,
+			create: (size) => size,
+			write: () => {},
+			destroy: () => {}
+		});
+		const allocation = arena.stage(batch);
+		arena.flush();
+		view.scene.finishUploads();
+		const colors = query().with(Tint).select(write(Tint));
+		await world.execute([colors], (rows) => {
+			for (const [count, tint] of rows) {
+				for (let row = 0; row < count; row++) {
+					tint.g[row] = 0.75;
+				}
+			}
+		});
+		expect(update()).toBeGreaterThan(1);
+		expect(moving.targets[0]).toBeGreaterThan(0);
+		expect(moving.streams[0].length).toBe(0);
+		expect(moving.streams[1].length).toBe(0);
+		expect(batch.attributes.data[7 * (batch.count - 1) + 5]).toBe(0.75);
+		expect(arena.stage(batch, allocation)).toBe(allocation);
+	});
+
+	it('uses recent draw counts near the cutoff without rebuilding an idle scene', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.build();
+		world.revisions.enable();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(100_000, [Mesh, Position3, Tint], (mesh) => {
+				mesh.asset = shape;
+			});
+		});
+
+		const pages = new MeshPages(store, world.registry);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		frustumPlanes(view.planes, identity());
+		const plan = new InstanceExtraction();
+		const update = extractionFrames(plan, pages, meshes.resolve(world), [view]);
+		expect(update()).toBe(0);
+		expect(view.batches[0].count).toBe(100_000);
+		view.scene.finishUploads();
+		expect(update()).toBe(0);
+		expect(view.dirtyBatches).toHaveLength(0);
+
+		const positions = query().with(Mesh, Position3).select(write(Position3));
+		const show = (visible: number) => world.execute([positions], (batches) => {
+			for (const [count, p] of batches) {
+				for (let i = 0; i < count; i++) {
+					p.x[i] = visible-- > 0 ? 0 : 4;
+				}
+			}
+		});
+		await show(90_000);
+		expect(update()).toBeGreaterThan(1);
+		expect(view.batches[0].count).toBe(90_000);
+
+		// Different entry and exit thresholds avoid switching back and forth.
+		await show(6_000);
+		update();
+		await show(1_000);
+		expect(update()).toBeGreaterThan(1);
+		expect(view.batches[0].count).toBe(1_000);
+		await show(6_000);
+		expect(update()).toBe(0);
+		expect(plan.layers).toBeUndefined();
+		await show(100_000);
+		expect(update()).toBe(0);
+		expect(view.batches[0].count).toBe(100_000);
+		await show(99_999);
+		expect(update()).toBeGreaterThan(1);
+		expect(view.batches[0].count).toBe(99_999);
+	});
+
+	it('waits for sustained sparse writes and returns to compact packing when the camera or workload changes', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.build();
+		world.revisions.enable();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(180_000, [Mesh, Position3, Tint], (mesh) => {
+				mesh.asset = shape;
+			});
+			commands.spawn(20_000, [Mesh, Position3, Tint, RenderLayers], (mesh, _, _tint, layer) => {
+				mesh.asset = shape;
+				layer.mask = 1;
+			});
+		});
+
+		const pages = new MeshPages(store, world.registry);
+		const rows = meshes.resolve(world);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		frustumPlanes(view.planes, identity());
+		const plan = new InstanceExtraction();
+		const prepare = () => plan.prepare(pages, rows, [view], 8);
+		pages.update(rows, false);
+		prepare();
+		expect(pages.dirtyCount).toBe(200_000);
+		expect(plan.length).toBeGreaterThan(1);
+
+		const movers = query().with(RenderLayers, Position3).select(write(Position3));
+		await world.execute([movers], (batches) => {
+			for (const [, p] of batches) {
+				p.x[0] = 0.25;
+			}
+		});
+		pages.update(rows, false);
+		expect(pages.dirtyCount).toBe(20_000);
+
+		// Replay the page statistics to isolate layout selection from dispatch.
+		for (let i = 0; i < 12; i++) {
+			prepare();
+			expect(plan.layers).toBeDefined();
+		}
+		const changed = vi.spyOn(view, 'changed', 'get').mockReturnValueOnce(true);
+		prepare();
+		for (let i = 0; i < 23; i++) {
+			prepare();
+			expect(plan.layers).toBeDefined();
+		}
+		prepare();
+		expect(plan.layers).toBeUndefined();
+		expect(plan.length).toBe(0);
+		pages.dirtyCount = 50_000;
+		prepare();
+		expect(plan.layers).toBeUndefined();
+		changed.mockReturnValueOnce(true);
+		prepare();
+		expect(plan.length).toBeGreaterThan(1);
+		pages.dirtyCount = 20_000;
+		for (let i = 0; i < 24; i++) {
+			prepare();
+		}
+		expect(plan.layers).toBeUndefined();
+		pages.dirtyCount = pages.count;
+		prepare();
+		expect(plan.length).toBeGreaterThan(1);
+	});
+
+	it('keeps independent camera layers through worker dispatch, cached updates and layout switches', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.registerComponent(SpatialStatic)
+			.build();
+		world.revisions.enable();
+		const pages = new MeshPages(store, world.registry);
+		const rows = meshes.resolve(world);
+		const makeView = (x: number) => {
+			const scene = new SceneBatches(pages);
+			const camera = new CameraView(NIL_ID, scene, false);
+			const matrix = identity();
+			matrix[12] = -x;
+			frustumPlanes(camera.planes, matrix);
+			return camera;
+		};
+		const left = makeView(0);
+		const right = makeView(6);
+		const plan = new InstanceExtraction();
+		const update = extractionFrames(plan, pages, rows, [left, right]);
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(200_000, [SpatialStatic, Mesh, Position3], (mesh, p, row) => {
+				mesh.asset = shape;
+				p.x = row % 20_000 === 0 ? 0 : row % 40_000 === 1 ? 6 : 12;
+			});
+			commands.spawn(2, [Mesh, Position3, Scale3, Tint, RenderLayers], (mesh, p, scale, tint, layers, row) => {
+				mesh.asset = shape;
+				p.x = 0.25;
+				scale.x = -1;
+				scale.y = scale.z = 1;
+				tint.r = 0.5;
+				tint.a = 1;
+				layers.mask = row === 0 ? 1 : 0;
+			});
+		});
+
+		expect(update()).toBeGreaterThan(1);
+		const batch = left.batches[0];
+		expect(batch.count).toBe(11);
+		expect(batch.mirroredCount).toBe(1);
+		expect(batch.tintedCount).toBe(1);
+		expect(batch.positions.data[30]).toBe(0.25);
+		expect(batch.layout.stride).toBe(6);
+		expect(Array.from(batch.attributes.data.slice(0, 6))).toEqual([1, 1, 1, 1, 1, 1]);
+		expect(batch.attributes.data[63]).toBe(0.5);
+		expect(right.batches[0].count).toBe(5);
+
+		using arena = new InstanceArena({
+			maxBufferSize: 1 << 20,
+			create: (size) => new Float32Array(size / 4),
+			write: () => {},
+			destroy: () => {}
+		});
+		arena.stage(batch);
+		arena.flush();
+		left.scene.finishUploads();
+		right.scene.finishUploads();
+		expect(update()).toBe(0);
+		expect(left.dirtyBatches).toHaveLength(0);
+		expect(right.dirtyBatches).toHaveLength(0);
+
+		const moving = query().with(Tint, Position3).select(Entity, write(Position3));
+		await world.execute([moving], (batches) => {
+			for (const [, , position] of batches) {
+				position.x[0] = 0.75;
+			}
+		});
+		expect(update()).toBe(0);
+		const movingLayer = plan.layers![1];
+		const target = movingLayer.targets[0];
+		expect(target).toBeGreaterThan(0);
+		expect(movingLayer.streams[target].buffer).toBe(batch.positions.data.buffer);
+		expect(movingLayer.streams[target + 1].buffer).toBe(batch.attributes.data.buffer);
+		expect(movingLayer.offsets[0]).toBe(10);
+		expect(batch.attributes.data[63]).toBe(0.5);
+		expect(batch.positions.start).toBe(30);
+		expect(batch.positions.data[30]).toBe(0.75);
+		expect(right.dirtyBatches).toHaveLength(0);
+
+		await world.execute([moving, EntityCommands], (batches, commands) => {
+			for (const [, ids, position] of batches) {
+				position.x[0] = 6;
+				commands.attach(ids[0], SpatialStatic);
+				commands.destroy(ids[1]);
+			}
+		});
+		expect(update()).toBeGreaterThan(1);
+		expect(left.batches[0].count).toBe(10);
+		expect(right.batches[0].count).toBe(6);
+		expect(right.batches[0].mirroredCount).toBe(1);
+
+		expect(update([right])).toBe(0);
+		expect(plan.layers).toBeUndefined();
+		expect(right.batches[0].count).toBe(6);
+		expect(update([right, left])).toBeGreaterThan(1);
+		expect(right.batches[0].count).toBe(6);
+		expect(left.batches[0].count).toBe(10);
+
+		// A structural commit can invalidate a page even when it keeps the same ID.
+		plan.prepare(pages, rows, [left, right], 8);
+		for (let i = 0; i < plan.length; i++) {
+			plan.at(i)!.count(rows);
+		}
+		plan.prefix();
+		const fixed = query().with(SpatialStatic, Mesh).without(Tint).select(Entity);
+		await world.execute([fixed, EntityCommands], (batches, commands) => {
+			for (const [, ids] of batches) {
+				commands.destroy(ids[0]);
+				break;
+			}
+		});
+		expect(() => plan.at(0)!.pack(rows)).toThrow('Mesh page changed during instance packing');
+	});
+
+	it('keeps upload views, fixed slots and lazy model choices through sparse and dense frames', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const ids = assets.register({ shape: 'shape.mesh', other: 'other.mesh', low: 'low.mesh' });
+		const lods = registerModelLods(assets, [
+			{ model: 'other.mesh', levels: [{ model: 'low.mesh', distance: 0.75 }] }
+		]);
+		await Promise.all([assets.load(ids.shape), assets.load(ids.other), assets.load(ids.low)]);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.registerComponent(SpatialStatic)
+			.build();
+		world.revisions.enable();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(32, [Mesh, Position3, SpatialStatic], (mesh, p, row) => {
+				mesh.asset = ids.shape;
+				p.x = -0.5 + row / 32;
+			});
+			commands.spawn(32, [Mesh, Position3, SpatialStatic, Tint], (mesh, p) => {
+				mesh.asset = ids.shape;
+				p.x = 9;
+			});
+			commands.spawn(200_000, [Mesh, Position3, Tint], (mesh, p) => {
+				mesh.asset = ids.other;
+				p.x = 9;
+			});
+			commands.spawn([Mesh, Position3, RenderLayers], (mesh, p, layers) => {
+				mesh.asset = ids.other;
+				p.x = 9;
+				layers.mask = 1;
+			});
+			commands.spawn(3, [Mesh, Position3, Scale3], (mesh, p, scale, row) => {
+				mesh.asset = ids.shape;
+				p.x = row === 2 ? 9 : 0.25 + 0.25 * row;
+				scale.x = row === 1 ? -1 : 1;
+				scale.y = scale.z = 1;
+			});
+		});
+
+		const pages = new MeshPages(store, world.registry, lods);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		frustumPlanes(view.planes, identity());
+		const plan = new InstanceExtraction();
+		const update = extractionFrames(plan, pages, meshes.resolve(world), [view]);
+		expect(update()).toBeGreaterThan(1);
+		const batch = view.batches[0];
+		const fixed = plan.layers![0];
+		expect(fixed.ranges[Range.Model]).toBeGreaterThan(0);
+		expect(fixed.ranges[Range.Size + Range.Model]).toBe(-1);
+		expect(batch.count).toBe(34);
+		using arena = new InstanceArena({
+			maxBufferSize: 1 << 20,
+			create: (size) => new Float32Array(size / 4),
+			write: () => {},
+			destroy: () => {}
+		});
+		const allocation = arena.stage(batch);
+		arena.flush();
+		const positions = batch.positions.data;
+		const attributes = batch.attributes.data;
+		const movers = query().with(Scale3, Mesh, Position3).select(write(Position3));
+		const move = async (x: number) => world.execute([movers], (rows) => {
+			for (const [, p] of rows) {
+				p.x[0] = x;
+			}
+		});
+
+		for (let tick = 0; tick < 23; tick++) {
+			view.scene.finishUploads();
+			await move(0.375);
+			expect(update()).toBeGreaterThan(1);
+			expect(batch.positions.start).toBe(32 * 3);
+		}
+
+		// An idle frame must retain the captured mapping until the next partial write.
+		view.scene.finishUploads();
+		expect(update()).toBe(0);
+		expect(view.dirtyBatches).toHaveLength(0);
+		await move(9);
+		expect(update()).toBe(0);
+		expect(plan.layers).toBeUndefined();
+		expect(view.batches[0]).toBe(batch);
+		expect(batch.count).toBe(33);
+		expect(batch.positions.data[32 * 3]).toBe(0.5);
+		expect(batch.mirroredCount).toBe(1);
+
+		// Change an invisible row's asset, then reveal it using only a position write.
+		const replace = query().with(Scale3, Mesh).select(write(Mesh));
+		await world.execute([replace], (rows) => {
+			for (const [, mesh] of rows) {
+				mesh.asset[2] = ids.other;
+			}
+		});
+		update();
+		expect(view.batches).toHaveLength(1);
+		await world.execute([movers], (rows) => {
+			for (const [, p] of rows) {
+				p.x[1] = -0.125;
+				p.x[2] = 0.875;
+			}
+		});
+		update();
+		expect(batch.positions.data[32 * 3]).toBe(-0.125);
+		expect(view.batches[1].model).toBe(store.get(ids.low));
+
+		// A completely hidden page did not allocate slots during the handoff.
+		const hidden = query().with(RenderLayers, Position3).select(write(Position3));
+		await world.execute([hidden], (rows) => {
+			for (const [, p] of rows) {
+				p.x[0] = 0.125;
+			}
+		});
+		expect(update()).toBe(0);
+		expect(plan.layers).toBeUndefined();
+		expect(view.batches[2].model).toBe(store.get(ids.other));
+
+		// Force compact packing again. Workers must write into the original arena.
+		const all = query().with(Position3).select(write(Position3));
+		await world.execute([all], (rows) => {
+			for (const [, p] of rows) {
+				p.x[0] = 9;
+			}
+		});
+		expect(update()).toBeGreaterThan(1);
+		expect(view.batches[0]).toBe(batch);
+		expect(batch.positions.data).toBe(positions);
+		expect(batch.attributes.data).toBe(attributes);
+		expect(batch.count).toBe(32);
+		expect(arena.stage(batch, allocation)).toBe(allocation);
+	});
+
+	it('refreshes distance LODs and outgrown spatial padding as assets and scale change', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const ids = assets.register({ shape: 'shape.mesh', low: 'low.mesh' });
+		const lods = registerModelLods(assets, [
+			{ model: 'shape.mesh', levels: [{ model: 'low.mesh', distance: 5 }] }
+		]);
+		await assets.load(ids.shape);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(RenderComponents)
+			.addPlugin(Geometry3)
+			.addPlugin(Spatial3(PackedGrid3, gridOptions))
+			.build();
+		const pages = new MeshPages(store, world.registry, lods);
+		const rows = meshes.resolve(world);
+		const views = Array.from({ length: 4 }, (_, i) => {
+			const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+			frustumPlanes(view.planes, identity());
+			view.view[ViewUniformOffset.Eye + 2] = i * 5;
+			return view;
+		});
+		const index = world.resources.get(SpatialIndex3);
+		const visibility = new FrustumQueryBatch3();
+		const work = new InstanceExtraction();
+		const update = () => {
+			visibility.prepare(index, views);
+			visibility.finish();
+			pages.update(rows, false, undefined, visibility.result(0));
+			work.prepare(pages, rows, views, 4, visibility);
+			for (let i = 0; i < work.length; i++) {
+				work.at(i)!.count(rows);
+			}
+			work.prefix();
+			for (let i = 0; i < work.length; i++) {
+				work.at(i)!.pack(rows);
+			}
+			expect(work.layers).toBeDefined();
+			views.forEach((view, i) => view.finishScene(false, work.layers, i));
+		};
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(50_000, [Mesh, Position3, Scale3, Aabb3], (mesh, p, scale, box, row) => {
+				mesh.asset = ids.shape;
+				p.x = box.minX = box.maxX = row === 0 ? 1.125 : 6;
+				scale.x = scale.y = scale.z = 1;
+			});
+			// This mesh is outside the spatial source and must still be tested.
+			commands.spawn([Mesh, Position3], (mesh) => {
+				mesh.asset = ids.shape;
+			});
+		});
+		await world.tick();
+		update();
+		expect(views.map((view) => view.batches[0].count)).toEqual([1, 1, 1, 1]);
+		expect(views[1].batches[0].model).toBe(store.get(ids.shape));
+
+		await assets.load(ids.low);
+		update();
+		expect(views[0].batches[0].model).toBe(store.get(ids.shape));
+		expect(views[1].batches[0].model).toBe(store.get(ids.low));
+
+		const scales = query().with(Scale3).select(write(Scale3));
+		await world.execute([scales], (batches) => {
+			for (const [, scale] of batches) {
+				scale.x[0] = 2;
+				break;
+			}
+		});
+		await world.tick();
+		update();
+		expect(views.map((view) => view.batches[0].count)).toEqual([2, 2, 2, 2]);
+		assets.unload(ids.low);
+		update();
+		expect(views[1].batches[0].model).toBe(store.get(ids.shape));
+		expect(views[1].batches[0].count).toBe(2);
+
+		assets.unload(ids.shape);
+		update();
+		expect(views.every((view) => view.batches.length === 0)).toBe(true);
 	});
 });

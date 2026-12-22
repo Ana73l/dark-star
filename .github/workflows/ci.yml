@@ -31,7 +31,7 @@ jobs:
       - name: Run tests
         run: pnpm test
       - name: Type-check Tower Defense
-        run: pnpm --filter @dark-star/example-ecs typecheck
+        run: pnpm --filter @dark-star/tower-defense typecheck
       - name: Build documentation
         if: github.event_name == 'pull_request'
         run: pnpm docs:build

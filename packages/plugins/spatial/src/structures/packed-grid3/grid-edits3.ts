@@ -1,6 +1,9 @@
 import { allocateGridBuffer, GRID_OVERFLOW, GRID_ROW_STRIDE } from './grid-storage3';
 import type { GridRegion3 } from './grid-storage3';
 
+/** @internal Marks a row added to or removed from the dense tail, outside all valid cell addresses. */
+export const GRID_ABSENT = 0xffff_fffe;
+
 /**
  * @internal
  *
@@ -10,7 +13,8 @@ import type { GridRegion3 } from './grid-storage3';
  * Only compact handles are eligible. No space is reserved per possible overlap.
  */
 export function gridEdits(rows: number, previous: Uint32Array): Uint32Array {
-	const length = 1 + 2 * Math.max(32, rows >>> 4);
+	// Reserve edits in blocks so individual spawns don't repeatedly resize the shared log.
+	const length = 1 + 64 * Math.max(1, Math.ceil(rows / 512));
 	return previous.length >= length ? previous : new Uint32Array(allocateGridBuffer(length * 4));
 }
 
@@ -39,14 +43,20 @@ export function recordGridEdit(
 
 	const entry = row * GRID_ROW_STRIDE;
 	if (cell !== previous) {
-		if (next + 4 > edits.length) {
+		// Appended rows have no previous cell. Truncated rows only remove memberships.
+		const words = previous === GRID_ABSENT || cell === GRID_ABSENT ? 2 : 4;
+		if (next + words > edits.length) {
 			edits[0] = 0;
 			return;
 		}
-		edits[next++] = ~previous;
-		edits[next++] = entry;
-		edits[next++] = cell;
-		edits[next++] = entry;
+		if (previous !== GRID_ABSENT) {
+			edits[next++] = ~previous;
+			edits[next++] = entry;
+		}
+		if (cell !== GRID_ABSENT) {
+			edits[next++] = cell;
+			edits[next++] = entry;
+		}
 	}
 
 	edits[0] = next;

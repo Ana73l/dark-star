@@ -39,7 +39,8 @@ export interface RenderOptions {
 	readonly canvas?: HTMLCanvasElement;
 	/**
 	 * Page-aware index registered through `Spatial3`. The draw system runs after
-	 * publication and shares the same index across cameras. Indexed bounds must
+	 * publication. PackedGrid3 can run independent visibility partitions on workers.
+	 * Each active camera receives its own candidates. Indexed bounds must
 	 * contain the mesh origin. Meshes outside the source use direct frustum tests.
 	 * Omit for worlds that do not maintain a spatial index.
 	 */

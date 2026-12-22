@@ -1,7 +1,7 @@
 import { assert, type EntityId } from '@dark-star/ecs';
+import type { FrustumPages3, FrustumView3 } from '@dark-star/spatial';
 
 import {
-	INSTANCE_ATTRIBUTE_FLOATS,
 	INSTANCE_POSITION_FLOATS,
 	VIEW_FLOATS,
 	ViewUniformOffset,
@@ -19,16 +19,17 @@ import {
 	perspective
 } from '../matrix';
 import type { ModelAsset } from '../model';
-import type { CameraPage, MeshRows } from '../renderer.resource';
+import type { CameraPage } from '../renderer.resource';
+import type { InstanceLayer } from './instance-partition';
 import { OpaqueDepthOrder } from './opaque-depth-order';
 import { SceneBatches, type LodProjection } from './scene-batches';
 
 const ALL_RENDER_LAYERS = 0xffff_ffff;
 const CAMERA_INPUTS = 13;
-const INSTANCE_SCALE_OFFSET = 4;
 
 /** Stores the projection, visibility, and draw state for one active camera. */
-export class CameraView implements ViewFrame {
+export class CameraView implements ViewFrame, FrustumView3 {
+	public readonly planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 	public readonly view = new Float32Array(VIEW_FLOATS);
 	public viewRevision = 0;
 	public readonly transparent: TransparentDraw[] = [];
@@ -59,7 +60,6 @@ export class CameraView implements ViewFrame {
 	};
 	readonly #projection = identity();
 	readonly #viewProjection = identity();
-	readonly #planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 	#viewLayers = ALL_RENDER_LAYERS;
 
 	public constructor(
@@ -70,6 +70,19 @@ export class CameraView implements ViewFrame {
 		if (depthOrder) {
 			this.opaqueOrder = new OpaqueDepthOrder();
 		}
+	}
+
+	/** Expand the query by the largest indexed mesh radius from the previous frame. */
+	public get padding(): number {
+		return this.scene.padding;
+	}
+
+	public get layers(): number {
+		return this.#viewLayers;
+	}
+
+	public get changed(): boolean {
+		return this.#cameraChanged;
 	}
 
 	public get batches(): SceneBatches['active'] {
@@ -148,7 +161,7 @@ export class CameraView implements ViewFrame {
 
 		multiply(this.#viewProjection, this.#projection, this.#viewMatrix);
 		this.#lodProjection.perspective = !!lens;
-		frustumPlanes(this.#planes, this.#viewProjection);
+		frustumPlanes(this.planes, this.#viewProjection);
 		this.view.set(this.#viewProjection);
 		this.view[ViewUniformOffset.Eye] = x;
 		this.view[ViewUniformOffset.Eye + 1] = y;
@@ -157,12 +170,12 @@ export class CameraView implements ViewFrame {
 		this.#cameraInputs.set(inputs);
 	}
 
-	public updateScene(
-		rows: MeshRows,
-		modelsReady: boolean,
+	/** Share lighting updates and run incremental extraction when no compact work is pending. */
+	public prepareScene(
 		light: Float32Array<ArrayBuffer>,
 		lightRevision: number,
-		needsCapacityHint: boolean
+		candidates?: FrustumPages3,
+		compact = false
 	): void {
 		const lightChanged = this.#lightRevision !== lightRevision;
 		if (lightChanged) {
@@ -176,15 +189,24 @@ export class CameraView implements ViewFrame {
 		const pixelsPerUnit = this.#projection[5] * this.height;
 		const projectionChanged = pixelsPerUnit !== this.#lodProjection.pixelsPerUnit;
 		this.#lodProjection.pixelsPerUnit = pixelsPerUnit;
-		this.scene.update(
-			rows,
-			this.#planes,
-			this.#viewLayers,
-			this.#cameraChanged || projectionChanged,
-			this.#eye,
-			modelsReady,
-			this.#lodProjection
-		);
+		if (!compact) {
+			this.scene.update(
+				this.planes,
+				this.#viewLayers,
+				this.#cameraChanged || projectionChanged,
+				this.#eye,
+				this.#lodProjection,
+				candidates
+			);
+		}
+	}
+
+	/** Sort the completed per-camera batches only after all packing jobs finish. */
+	public finishScene(needsCapacityHint: boolean, layers?: readonly InstanceLayer[], index = 0): void {
+		const revision = this.batchRevision;
+		if (layers) {
+			this.scene.publish(layers[index * 2], layers[index * 2 + 1]);
+		}
 
 		const transparentRevision = this.scene.transparentRevision;
 		const axis = this.#transparentAxis;
@@ -204,7 +226,7 @@ export class CameraView implements ViewFrame {
 		const { opaqueOrder, batches } = this;
 		if (
 			opaqueOrder &&
-			(this.#cameraChanged ||
+			(this.#cameraChanged || revision !== this.batchRevision ||
 				this.dirtyBatches.length !== 0 ||
 				opaqueOrder.batches.length !== batches.length)
 		) {
@@ -235,27 +257,28 @@ export class CameraView implements ViewFrame {
 			const positions = batch.positions.data;
 			const attributes = batch.attributes.data;
 			const primitives = batch.transparentPrimitives!;
+			const { stride, rotation, scale } = batch.layout;
 
 			for (let row = 0; row < batch.count; row++) {
 				const position = row * INSTANCE_POSITION_FLOATS;
-				const attribute = row * INSTANCE_ATTRIBUTE_FLOATS;
-				const scale = attribute + INSTANCE_SCALE_OFFSET;
+				const attribute = row * stride;
+				const size = attribute + scale;
 				const originDepth =
 					viewX * positions[position] +
 					viewY * positions[position + 1] +
 					viewZ * positions[position + 2];
-				const qx = attributes[attribute] ?? 0;
-				const qy = attributes[attribute + 1] ?? 0;
-				const qz = attributes[attribute + 2] ?? 0;
-				const qw = attributes[attribute + 3] ?? 1;
+				const qx = rotation < 0 ? 0 : attributes[attribute];
+				const qy = rotation < 0 ? 0 : attributes[attribute + 1];
+				const qz = rotation < 0 ? 0 : attributes[attribute + 2];
+				const qw = rotation < 0 ? 1 : attributes[attribute + 3];
 
 				// Rotate the depth axis by the conjugate, then scale it in model space.
 				const tx = 2 * (qz * viewY - qy * viewZ);
 				const ty = 2 * (qx * viewZ - qz * viewX);
 				const tz = 2 * (qy * viewX - qx * viewY);
-				const depthX = (viewX + qw * tx + qz * ty - qy * tz) * (attributes[scale] ?? 1);
-				const depthY = (viewY + qw * ty + qx * tz - qz * tx) * (attributes[scale + 1] ?? 1);
-				const depthZ = (viewZ + qw * tz + qy * tx - qx * ty) * (attributes[scale + 2] ?? 1);
+				const depthX = (viewX + qw * tx + qz * ty - qy * tz) * (scale < 0 ? 1 : attributes[size]);
+				const depthY = (viewY + qw * ty + qx * tz - qz * tx) * (scale < 0 ? 1 : attributes[size + 1]);
+				const depthZ = (viewZ + qw * tz + qy * tx - qx * ty) * (scale < 0 ? 1 : attributes[size + 2]);
 
 				for (const { primitive, x, y, z } of primitives) {
 					const distance = originDepth + depthX * x + depthY * y + depthZ * z;

@@ -12,16 +12,23 @@ import { Range } from './range.component';
 import { Target } from './target.component';
 import { Turret } from './turret.component';
 import { EnemyKilled } from './enemy-killed.event';
-import { EnemyGrid } from './enemy-grid';
 import { fire, rotateTurrets } from './fire.system';
-import { assignEnemyGridOffsets, countEnemyGrid, prepareEnemyGrid, rebuildEnemyGrid } from './rebuild-enemy-grid.system';
 
 export const CombatPlugin = plugin((builder) => {
-	builder.registerComponent(Enemy).registerComponent(Health).registerComponent(Armor).registerComponent(Damage)
-		.registerComponent(Range).registerComponent(FireRate).registerComponent(FireCooldown)
-		.registerComponent(Target).registerComponent(Turret).registerResource(EnemyGrid).registerEvent(EnemyKilled)
-		.registerSystem(prepareEnemyGrid).registerSystem(countEnemyGrid)
-		.registerSystem(assignEnemyGridOffsets).registerSystem(rebuildEnemyGrid)
-		.registerSystem(positionTurrets).registerSystem(aimTurrets).registerSystem(rotateTurrets)
-		.registerSystem(fire).registerSystem(applyDamage);
+    builder
+        .registerComponent(Enemy)
+        .registerComponent(Health)
+        .registerComponent(Armor)
+        .registerComponent(Damage)
+        .registerComponent(Range)
+        .registerComponent(FireRate)
+        .registerComponent(FireCooldown)
+        .registerComponent(Target)
+        .registerComponent(Turret)
+        .registerEvent(EnemyKilled)
+        .registerSystem(positionTurrets)
+        .registerSystem(aimTurrets)
+        .registerSystem(rotateTurrets)
+        .registerSystem(fire)
+        .registerSystem(applyDamage);
 });

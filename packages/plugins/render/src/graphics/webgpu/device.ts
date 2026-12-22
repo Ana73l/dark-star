@@ -47,7 +47,7 @@ export type GpuDevice = {
 		writeBuffer(
 			buffer: GpuBuffer,
 			offset: number,
-			data: Float32Array<ArrayBuffer> | Uint8Array<ArrayBuffer> | Uint32Array<ArrayBuffer>,
+			data: Float32Array | Uint8Array<ArrayBuffer> | Uint32Array<ArrayBuffer>,
 			start?: number,
 			count?: number
 		): void;

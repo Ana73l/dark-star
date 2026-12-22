@@ -207,6 +207,32 @@ describe('FrustumQueryBatch3', () => {
 		check([a], 0);
 	});
 
+	it('uses cells for a narrow view with scattered boundary rows and pages for a broad view', () => {
+		const size = 65_536;
+		const { batch, moving, stationary, check, publish } = fixture(size);
+		stationary.length = 0;
+		moving.push(page(1, 2, size));
+		for (const source of moving.slice(1)) {
+			source.bounds.minX.fill(44);
+			source.bounds.maxX.fill(44);
+			source.boundsRevision++;
+		}
+		publish();
+
+		// Two thirds of the rows miss at page granularity. The remaining page
+		// spans the grid, but only one row in 64 intersects the narrow view.
+		check([view(0)], 2);
+		const hits = batch.result(0);
+		expect(hits.rowCount).toBe(size / 64);
+		expect(hits.rows.subarray(0, hits.rowCount).every((row, i) => row === i * 64)).toBe(true);
+		expect(hits.findPage(1, 1, size, 1)).toBe(-1);
+		check([view(0)], 0);
+
+		// The same partial page now accompanies two entirely visible pages.
+		check([view(45)], 0);
+		expect(batch.result(0).wholePages.subarray(0, 3)).toEqual(Uint8Array.of(0, 1, 1));
+	});
+
 	it('handles small views locally and rejects stale publications and invalid parameters', () => {
 		const { batch, grid, moving, check, publish } = fixture(33);
 		const views = [view(1), view(50), view(100), view(-10), view(18, 1, 1), view(11, 2)];

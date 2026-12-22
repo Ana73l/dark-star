@@ -6,7 +6,6 @@ import {
 	ColorTextureSlot,
 	FLOAT32_BYTES,
 	FRAME_CLEAR_COLOR,
-	INSTANCE_ATTRIBUTE_FLOATS,
 	INSTANCE_POSITION_FLOATS,
 	instanceVariant,
 	mipCount,
@@ -98,11 +97,6 @@ const VIEW_BINDING = 0;
 const DRAW_BINDING = 1;
 const POSITION_LOCATION = 5;
 const MIN_MULTI_DRAWS = 4;
-const instanceAttributes = [
-	[4, 0],
-	[3, 4],
-	[4, 7]
-] as const;
 
 const srgb = (value: number): number =>
 	value < 0.0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055;
@@ -119,7 +113,7 @@ const createBuffer = (gl: WebGL2RenderingContext): WebGLBuffer => {
 	return buffer;
 };
 
-const bufferStorage = <TData extends Float32Array<ArrayBuffer> | Uint8Array<ArrayBuffer>>(
+const bufferStorage = <TData extends Float32Array | Uint8Array<ArrayBuffer>>(
 	gl: WebGL2RenderingContext,
 	target: number,
 	usage: number
@@ -1107,7 +1101,8 @@ class WebGlBackend implements GraphicsBackend {
 		const { slab, start } = allocation;
 		const first = slabBase ? 0 : start + row;
 		const positionStride = INSTANCE_POSITION_FLOATS * FLOAT32_BYTES;
-		const attributeStride = INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES;
+		const { layout } = slab;
+		const attributeStride = layout.stride * FLOAT32_BYTES;
 		gl.bindBuffer(gl.ARRAY_BUFFER, slab.positions.buffer);
 		gl.enableVertexAttribArray(POSITION_LOCATION);
 		gl.vertexAttribPointer(
@@ -1120,20 +1115,21 @@ class WebGlBackend implements GraphicsBackend {
 		);
 		gl.vertexAttribDivisor(POSITION_LOCATION, 1);
 
-		if (!attributes) {
-			for (
-				let location = POSITION_LOCATION + 1;
-				location <= POSITION_LOCATION + instanceAttributes.length;
-				location++
-			) {
-				gl.disableVertexAttribArray(location);
-			}
-			return;
+		if (attributes) {
+			gl.bindBuffer(gl.ARRAY_BUFFER, slab.attributes!.buffer);
 		}
-		gl.bindBuffer(gl.ARRAY_BUFFER, slab.attributes!.buffer);
-
-		for (const [index, [size, offset]] of instanceAttributes.entries()) {
-			const location = POSITION_LOCATION + index + 1;
+		for (let i = 0; i < 3; i++) {
+			const location = POSITION_LOCATION + i + 1;
+			const offset = i === 0 ? layout.rotation : i === 1 ? layout.scale : layout.tint;
+			if (!attributes || offset < 0) {
+				gl.disableVertexAttribArray(location);
+				// Disabled attributes are context state. Use an identity quaternion,
+				// unit scale or white tint for columns omitted from this stream.
+				const value = i === 0 ? 0 : 1;
+				gl.vertexAttrib4f(location, value, value, value, 1);
+				continue;
+			}
+			const size = i === 0 ? 4 : i === 1 ? 3 : layout.tintWidth;
 			gl.enableVertexAttribArray(location);
 			gl.vertexAttribPointer(
 				location,

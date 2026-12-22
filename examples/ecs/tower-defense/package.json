@@ -1,20 +1,24 @@
 {
-	"name": "@dark-star/example-ecs",
-	"private": true,
-	"type": "module",
-	"scripts": {
-		"build": "tsc -p tsconfig.json --noEmit && vite build",
-		"dev": "vite",
-		"preview": "vite preview",
-		"typecheck": "tsc -p tsconfig.json --noEmit"
-	},
-	"dependencies": {
-		"@dark-star/ecs": "workspace:*",
-		"@dark-star/input": "workspace:*",
-		"@dark-star/kinematics3": "workspace:*",
-		"@dark-star/transforms3": "workspace:*"
-	},
-	"devDependencies": {
-		"vite": "^7.3.8"
-	}
+    "name": "@dark-star/tower-defense",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "tsc -p tsconfig.json --noEmit && vite build",
+        "dev": "vite",
+        "preview": "vite preview",
+        "typecheck": "tsc -p tsconfig.json --noEmit"
+    },
+    "dependencies": {
+        "@dark-star/ecs": "workspace:*",
+        "@dark-star/geometry2": "workspace:*",
+        "@dark-star/geometry3": "workspace:*",
+        "@dark-star/input": "workspace:*",
+        "@dark-star/kinematics3": "workspace:*",
+        "@dark-star/spatial": "workspace:*",
+        "@dark-star/transforms2": "workspace:*",
+        "@dark-star/transforms3": "workspace:*"
+    },
+    "devDependencies": {
+        "vite": "^7.3.8"
+    }
 }

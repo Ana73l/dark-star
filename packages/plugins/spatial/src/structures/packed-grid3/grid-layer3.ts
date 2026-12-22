@@ -7,13 +7,14 @@ import type {
 	SpatialPage,
 	SpatialPages
 } from '../../index-sources/spatial-source';
-import { QuerySpatialPage } from '../../index-sources/query-spatial-pages';
+import { QuerySpatialPage, QuerySpatialPages } from '../../index-sources/query-spatial-pages';
 import { SpatialMask } from '../../spatial-category';
 import { ShapeBounds3 } from '../../spatial3/shape-bounds3';
 import type { Bounds3Columns } from '../../spatial3/bounds3';
 import {
 	canPatchGrid,
 	applyGridCounts,
+	GRID_ABSENT,
 	gridEdits,
 	patchGridCells,
 	recordGridEdit
@@ -35,6 +36,7 @@ import type { GridRegion3, GridPages3, GridRows3 } from './grid-storage3';
 export const GRID_MAX_PARTITIONS = 16;
 const ROWS_PER_PARTITION = 32_768;
 const MAX_CELLS_PER_ENTRY = 64;
+const PARALLEL_REVISION_PAGES = 256;
 
 const PageChange = {
 	Membership: 1,
@@ -52,7 +54,8 @@ const MembershipChange = {
 
 const CountPlan = {
 	Required: 1,
-	Fused: 2
+	Fused: 2,
+	CheckRevisions: 4
 } as const;
 
 const Header = {
@@ -91,6 +94,8 @@ interface GridPlan3 {
 	readonly collectJobs: Uint32Array;
 	/** Flags indicating whether a partition requires fresh counts and can fuse them into collection. */
 	readonly recount: Uint8Array;
+	/** Page changes observed by each worker, reduced on main after collection. */
+	readonly pageChanges: Uint8Array;
 	/** Partitions whose packed cell memberships changed after collection. */
 	readonly changed: Uint8Array;
 	/** Number of overflow entries owned by each partition. */
@@ -116,6 +121,7 @@ const gridPlan = (): GridPlan3 => ({
 	rowEnds: new Uint32Array(allocateGridBuffer(GRID_MAX_PARTITIONS * 4)),
 	collectJobs: new Uint32Array(allocateGridBuffer(GRID_MAX_PARTITIONS * 4)),
 	recount: new Uint8Array(allocateGridBuffer(GRID_MAX_PARTITIONS)),
+	pageChanges: new Uint8Array(allocateGridBuffer(GRID_MAX_PARTITIONS)),
 	changed: new Uint8Array(allocateGridBuffer(GRID_MAX_PARTITIONS)),
 	overflowCounts: new Uint32Array(allocateGridBuffer(GRID_MAX_PARTITIONS * 4)),
 	overflowOffsets: new Uint32Array(allocateGridBuffer(GRID_MAX_PARTITIONS * 4)),
@@ -232,8 +238,9 @@ export class GridLayer3 {
 	);
 
 	/**
-	 * Merge initializes a write cursor for every partition and cell. Once packing finishes,
-	 * each cursor is the exclusive end of that partition's ordered slice in the cell.
+	 * During a repack, partition zero starts at the cell offset. Later partitions
+	 * start with the number of preceding entries in that cell. After packing, all
+	 * cursors hold the absolute exclusive ends used by queries and incremental edits.
 	 */
 	readonly #cursors = Array.from(
 		{ length: GRID_MAX_PARTITIONS },
@@ -417,7 +424,6 @@ export class GridLayer3 {
 		const oldPartitions = header[Header.Partitions];
 		const previousPages = this.pages;
 		const previousRows = this.rows;
-		this.#categoriesChanged = false;
 		const sourcePages = this.source.pages;
 		const layoutRevision = sourcePages?.layoutRevision;
 		const stable = layoutRevision !== undefined && layoutRevision === this.#layoutRevision;
@@ -429,30 +435,52 @@ export class GridLayer3 {
 		let points = wasPoints;
 		let count = 0;
 		let pageCount = 0;
-		let dirty = false;
-		if (sourcePages) {
+		let changes = 0;
+		// When both ends of a large ECS query are moving, let each collector read the
+		// live revision stamps alongside its columns. Cold and sparse sources retain
+		// the main-thread check so they can skip scheduling untouched partitions.
+		const ecsPages = sourcePages instanceof QuerySpatialPages;
+		const parallelChecks =
+			workers > 1 &&
+			oldPages >= PARALLEL_REVISION_PAGES &&
+			ecsPages &&
+			this.#boundsChanged(sourcePages, 0) &&
+			this.#boundsChanged(sourcePages, oldPages - 1);
+		if (stable && parallelChecks) {
+			count = oldCount;
+			pageCount = oldPages;
+			this.pages.dirty.fill(0, 0, pageCount);
+		} else if (sourcePages) {
 			if (stable) {
 				count = oldCount;
 				for (const page of sourcePages) {
-					if (this.#recordRevisions(pageCount++, page, false)) {
-						dirty = true;
-					}
+					changes |= this.#recordRevisions(pageCount++, page, false);
 				}
 			} else {
 				for (const page of sourcePages) {
-					const size = page.count;
+					// QuerySpatialPages already read each live count to flatten the layout.
+					const cached = ecsPages && page instanceof QuerySpatialPage;
+					const size = cached ? page.layoutCount : page.count;
 					assert(Number.isSafeInteger(size) && size >= 0, 'Invalid spatial page count');
 					if (size === 0) {
 						continue;
 					}
-					if (page instanceof QuerySpatialPage && page.projection) {
-						points = false;
-					} else {
-						wide ||= !usesFloat32(page.bounds);
-						points &&= pointColumns(page.bounds);
+					// Cached ECS views retain their column types and projection for the
+					// lifetime of the page, even when its active row count changes.
+					const known =
+						cached &&
+						pageCount < oldPages &&
+						this.pages.tableIds[pageCount] === page.tableId &&
+						this.pages.pageIds[pageCount] === page.pageId;
+					if (!known) {
+						if (page instanceof QuerySpatialPage && page.projection) {
+							points = false;
+						} else {
+							wide ||= !usesFloat32(page.bounds);
+							points &&= pointColumns(page.bounds);
+						}
 					}
-					const updated = this.#recordPage(pageCount, count, size, page, oldPages);
-					dirty ||= updated;
+					changes |= this.#recordPage(pageCount, count, size, page, oldPages, parallelChecks);
 					count += size;
 					pageCount++;
 				}
@@ -469,7 +497,7 @@ export class GridLayer3 {
 				this.#recordPage(pageCount, count, size, undefined, oldPages);
 				count += size;
 				pageCount++;
-				dirty = true;
+				changes = PageChange.All;
 			}
 		}
 		assert(count <= 0x7fff_ffff, 'Spatial grid entry capacity exceeded');
@@ -504,8 +532,21 @@ export class GridLayer3 {
 		header[Header.Pages] = pageCount;
 		header[Header.Partitions] = partitions;
 		header[Header.PageAware] = sourcePages ? 1 : 0;
-		header[Header.Changed] = dirty || count !== oldCount || pageCount !== oldPages ? 1 : 0;
-		header[Header.Rebuild] = count !== oldCount || partitions !== oldPartitions ? 1 : 0;
+		const resized = count !== oldCount || pageCount !== oldPages;
+		this.#categoriesChanged = resized || (changes & PageChange.Category) !== 0;
+		header[Header.Changed] = changes || resized ? 1 : 0;
+		// Dense handles below the shorter length remain comparable, even if a swap
+		// replaced an entity. Only the tail needs one-sided membership edits.
+		// On a broadly moving layer the fused recount already visits every row.
+		// Avoid building edit lists for a resize when a full pack is cheaper.
+		const patchResize =
+			count !== oldCount &&
+			!parallelChecks &&
+			incremental &&
+			partitions === oldPartitions &&
+			oldCount <= GRID_COMPACT_ROWS &&
+			Math.abs(count - oldCount) * 2 < this.#edits[partitions - 1].length;
+		header[Header.Rebuild] = partitions !== oldPartitions || (count !== oldCount && !patchResize) ? 1 : 0;
 		header[Header.Build] = 0;
 		header[Header.Patch] = 0;
 		let jobCount = 0;
@@ -523,7 +564,16 @@ export class GridLayer3 {
 			const remaining = partitions - partition;
 			const start = this.pages.starts[first];
 			let end = pageStarts[partition + 1];
-			if (!stable || partitions !== oldPartitions) {
+			// Keep interior boundaries when a small resize still leaves the same
+			// dense ranges on both sides. Otherwise rebalance along page boundaries.
+			const retained =
+				patchResize &&
+				remaining > 1 &&
+				end > first &&
+				end <= pageCount - remaining + 1 &&
+				this.pages.starts[end] === rowEnds[partition] &&
+				Math.abs(rowEnds[partition] - (count * (partition + 1)) / partitions) <= count / (4 * partitions);
+			if (!retained && (!stable || partitions !== oldPartitions)) {
 				const target = start + Math.ceil((count - start) / remaining);
 				end = first + 1;
 				while (end < pageCount - remaining + 1 && this.pages.starts[end] < target) {
@@ -538,6 +588,9 @@ export class GridLayer3 {
 				partition >= oldPartitions ||
 				rowStarts[partition] !== start ||
 				rowEnds[partition] !== rowEnd;
+			if (force && !(patchResize && remaining === 1 && rowStarts[partition] === start)) {
+				header[Header.Rebuild] = 1;
+			}
 			if (incremental && (force || !this.#edits[partition].length)) {
 				const entries = gridEdits(rowEnd - start, this.#edits[partition]);
 				if (entries !== this.#edits[partition]) {
@@ -550,17 +603,19 @@ export class GridLayer3 {
 			rowEnds[partition] = rowEnd;
 			// Use the last completed update as a predictor of cell membership churn.
 			// In stable cells the existing histogram can survive bounds-only writes.
+			this.#plan.pageChanges[partition] = 0;
 			recount[partition] =
+				(parallelChecks ? CountPlan.CheckRevisions : 0) |
 				(force ? CountPlan.Required : 0) |
 				(force || changed[partition] === MembershipChange.Repack ? CountPlan.Fused : 0);
 			const entries = this.#edits[partition];
 			if (entries.length) {
-				entries[0] = incremental && !force && !header[Header.Rebuild] ? 1 : 0;
+				entries[0] = incremental && !header[Header.Rebuild] ? 1 : 0;
 			}
 			changed[partition] = MembershipChange.None;
-			let collect = force;
-			for (let page = first; page < end; page++) {
-				collect ||= this.pages.dirty[page] !== 0;
+			let collect = force || parallelChecks;
+			for (let page = first; !collect && page < end; page++) {
+				collect = this.pages.dirty[page] !== 0;
 			}
 			if (collect) {
 				collectJobs[jobCount++] = partition;
@@ -569,11 +624,14 @@ export class GridLayer3 {
 		}
 		pageStarts[partitions] = pageCount;
 		header[Header.Collect] = jobCount;
+		if (patchResize && !header[Header.Rebuild]) {
+			this.#resizeTail(oldCount, count, this.#edits[partitions - 1]);
+		}
 	}
 
 	/**
 	 * Copies dirty pages and updates the population histogram from a bounded edit list. A changed
-	 * row range, overflow transition or exhausted edit list requires a full histogram instead.
+	 * partition boundary, overflow transition or exhausted edit list requires a fresh histogram.
 	 *
 	 * @remarks Each job owns a disjoint row range and a private count column in shared memory.
 	 *   Unchanged partitions retain their counts for subsequent prefix sums.
@@ -586,11 +644,12 @@ export class GridLayer3 {
 		const end = pageStarts[partition + 1];
 		const { tableIds, pageIds, counts, dirty } = this.pages;
 		const countPlan = recount[partition];
+		const checkRevisions = (countPlan & CountPlan.CheckRevisions) !== 0;
 		let rebuild = (countPlan & CountPlan.Required) !== 0;
 		// Fully refreshed, changing partitions count memberships while the bounds are hot.
 		// Stable and partially dirty partitions retain their histogram until a range changes.
 		let allBounds = (countPlan & CountPlan.Fused) !== 0;
-		for (let page = first; allBounds && page < end; page++) {
+		for (let page = first; allBounds && !checkRevisions && page < end; page++) {
 			if (!(dirty[page] & PageChange.Bounds)) {
 				allBounds = false;
 				break;
@@ -603,8 +662,9 @@ export class GridLayer3 {
 		}
 		const sourcePages: SpatialPages<Bounds3Columns> | undefined = this.source.pages;
 		if (sourcePages) {
+			let changes = 0;
 			for (let pageIndex = first; pageIndex < end; pageIndex++) {
-				if (!dirty[pageIndex]) {
+				if (!checkRevisions && !dirty[pageIndex]) {
 					continue;
 				}
 				const page: SpatialPage<Bounds3Columns> | undefined = sourcePages.get(
@@ -615,6 +675,16 @@ export class GridLayer3 {
 					page && page.count === counts[pageIndex],
 					'Spatial page changed during collection'
 				);
+				if (checkRevisions) {
+					const flags = this.#recordRevisions(pageIndex, page, dirty[pageIndex] !== 0);
+					changes |= flags;
+					if (!(flags & PageChange.Bounds)) {
+						allBounds = false;
+						if (!flags) {
+							continue;
+						}
+					}
+				}
 				const bounds = page instanceof QuerySpatialPage && page.projection instanceof ShapeBounds3
 					? page.projection
 					: page.bounds;
@@ -627,6 +697,12 @@ export class GridLayer3 {
 					histogram
 				);
 				rebuild ||= updated;
+			}
+			this.#plan.pageChanges[partition] = changes;
+			// A predicted full refresh may have skipped some pages. Restore their
+			// histogram contributions before future patches reuse the counts.
+			if (histogram && !allBounds) {
+				this.#countCells(partition);
 			}
 		} else {
 			let pageIndex = 0;
@@ -682,6 +758,11 @@ export class GridLayer3 {
 			: MembershipChange.None;
 		for (let partition = 0; partition < partitions; partition++) {
 			change = Math.max(change, changed[partition]);
+			const flags = this.#plan.pageChanges[partition];
+			if (flags) {
+				header[Header.Changed] = 1;
+				this.#categoriesChanged ||= (flags & PageChange.Category) !== 0;
+			}
 		}
 		const rebuild = change !== MembershipChange.None;
 		if (rebuild || this.#categoriesChanged) {
@@ -792,6 +873,13 @@ export class GridLayer3 {
 			return;
 		}
 		const cursors = this.#cursors[partition];
+		if (partition > 0) {
+			// Each job converts only its own relative starts to absolute write positions.
+			const offsets = this.offsets;
+			for (let cell = 0; cell < cursors.length; cell++) {
+				cursors[cell] += offsets[cell];
+			}
+		}
 		const { rowStarts, rowEnds, overflowOffsets, overflowCounts, span } = this.#plan;
 		const { cellStarts, cellSpans } = this.rows;
 		const { packed, overflow } = this;
@@ -947,7 +1035,7 @@ export class GridLayer3 {
 	 * @returns Required membership capacity, including reserved slots.
 	 */
 	#assignCells(partitions: number, spare: number): number {
-		const { minX, minY, minZ, maxX, maxY, maxZ } = this.region;
+		const { minX, minY, minZ, maxX, maxY, maxZ, count } = this.region;
 		let total = 0;
 		const { offsets, extent } = this;
 		const counts = this.#counts;
@@ -955,17 +1043,32 @@ export class GridLayer3 {
 		extent[0] = extent[1] = extent[2] = Infinity;
 		extent[3] = extent[4] = extent[5] = -Infinity;
 		if (partitions) {
+			// Accumulate whole histogram columns in order. Each partial sum is the
+			// next partition's relative start. The last sum can reuse offsets until
+			// the scan below replaces each cell's population with its absolute start.
+			let sizes = counts[0];
+			if (partitions > 1) {
+				cursors[1].set(sizes);
+			}
+			for (let partition = 1; partition < partitions; partition++) {
+				const source = counts[partition];
+				const next = partition + 1 < partitions ? cursors[partition + 1] : offsets;
+				for (let cell = 0; cell < count; cell++) {
+					next[cell] = sizes[cell] + source[cell];
+				}
+				sizes = next;
+			}
+
+			const first = cursors[0];
 			let cell = 0;
 			for (let z = minZ; z <= maxZ; z++) {
 				for (let y = minY; y <= maxY; y++) {
 					for (let x = minX; x <= maxX; x++, cell++) {
-						const start = total;
-						offsets[cell] = start;
-						for (let partition = 0; partition < partitions; partition++) {
-							cursors[partition][cell] = total;
-							total += counts[partition][cell];
-						}
-						if (total !== start) {
+						const size = sizes[cell];
+						offsets[cell] = total;
+						first[cell] = total;
+						total += size;
+						if (size) {
 							extent[0] = Math.min(extent[0], x);
 							extent[1] = Math.min(extent[1], y);
 							extent[2] = Math.min(extent[2], z);
@@ -974,7 +1077,7 @@ export class GridLayer3 {
 							extent[5] = Math.max(extent[5], z);
 						}
 						if (spare) {
-							total += spare + Math.min(32, (total - start) >>> 2);
+							total += spare + Math.min(32, size >>> 2);
 						}
 					}
 				}
@@ -987,6 +1090,31 @@ export class GridLayer3 {
 	}
 
 	/**
+	 * Records removed memberships before collection overwrites the previous snapshot.
+	 * New rows receive a sentinel so collection can insert them even when recycled
+	 * storage happens to contain the same address. An overflow or a full log falls
+	 * back to recounting the final partition and repacking the layer.
+	 */
+	#resizeTail(previous: number, count: number, entries: Uint32Array): void {
+		const { cellStarts, cellSpans } = this.rows;
+		if (count > previous) {
+			cellStarts.fill(GRID_ABSENT, previous, count);
+			cellSpans.fill(0, previous, count);
+			return;
+		}
+		for (let row = count; row < previous && entries[0]; row++) {
+			recordGridEdit(entries, this.region, row, cellStarts[row], cellSpans[row], GRID_ABSENT, 0);
+		}
+	}
+
+	/** A missing page or a cold endpoint falls back to the regular layout scan. */
+	#boundsChanged(source: SpatialPages<Bounds3Columns>, index: number): boolean {
+		const { tableIds, pageIds, boundsRevisions } = this.pages;
+		const page = source.get(tableIds[index], pageIds[index]);
+		return page !== undefined && boundsRevisions[index] !== page.boundsRevision;
+	}
+
+	/**
 	 * Records the identity, row range and revision stamps of a source page.
 	 *
 	 * @param index - Page index in the current snapshot.
@@ -994,15 +1122,17 @@ export class GridLayer3 {
 	 * @param count - Active row count.
 	 * @param page - Page metadata when the source provides revisions.
 	 * @param oldCount - Number of pages in the preceding publication.
-	 * @returns Whether the page must be collected again.
+	 * @param defer - Leave live revision reads to the collecting partition.
+	 * @returns Bit mask of changed page columns.
 	 */
 	#recordPage(
 		index: number,
 		start: number,
 		count: number,
 		page: SpatialPage<Bounds3Columns> | undefined,
-		oldCount: number
-	): boolean {
+		oldCount: number,
+		defer = false
+	): number {
 		if (index >= this.pages.counts.length) {
 			this.pages = gridPages(gridCapacity(index + 1, this.pages.counts.length), this.pages);
 		}
@@ -1022,6 +1152,11 @@ export class GridLayer3 {
 			starts[index] = start;
 			counts[index] = count;
 		}
+		if (defer) {
+			// The collector must refresh all columns if dense handles have shifted.
+			this.pages.dirty[index] = layoutChanged ? PageChange.All : 0;
+			return 0;
+		}
 		return this.#recordRevisions(index, page, layoutChanged);
 	}
 
@@ -1032,13 +1167,13 @@ export class GridLayer3 {
 	 * @param index - Dense source-page index in the current maintenance plan.
 	 * @param page - Source page, or undefined for a revisionless iterable batch.
 	 * @param layoutChanged - Whether the page identity or row range changed.
-	 * @returns Whether any column of the published page needs refreshing.
+	 * @returns Bit mask of changed page columns.
 	 */
 	#recordRevisions(
 		index: number,
 		page: SpatialPage<Bounds3Columns> | undefined,
 		layoutChanged: boolean
-	): boolean {
+	): number {
 		const { membership, boundsRevisions, categoryRevisions, dirty } = this.pages;
 		const member = page?.membershipRevision ?? 0;
 		const bounds = page?.boundsRevision ?? 0;
@@ -1055,10 +1190,9 @@ export class GridLayer3 {
 		if (flags & PageChange.Membership || categoryRevisions[index] !== category) {
 			flags |= PageChange.Category;
 			categoryRevisions[index] = category;
-			this.#categoriesChanged = true;
 		}
 		dirty[index] = flags;
-		return flags !== 0;
+		return flags;
 	}
 
 	/**
@@ -1182,14 +1316,55 @@ export class GridLayer3 {
 		}
 		this.#storePageBounds(page, lowerX, lowerY, lowerZ, upperX, upperY, upperZ);
 
-		const inside = this.#containsPage(page);
+		const xMin = Math.floor(lowerX / size);
+		const yMin = Math.floor(lowerY / size);
+		const zMin = Math.floor(lowerZ / size);
+		const xMax = Math.floor(upperX / size);
+		const yMax = Math.floor(upperY / size);
+		const zMax = Math.floor(upperZ / size);
+		const inside =
+			xMin >= region.minX && xMax <= region.maxX &&
+			yMin >= region.minY && yMax <= region.maxY &&
+			zMin >= region.minZ && zMax <= region.maxZ;
 		const end = start + count;
 		const edits = this.#edits[partition];
 		let changed = false;
 		if (inside) {
 			const { minX: x0, minY: y0, minZ: z0, width, height } = region;
+			// A page contained in one cell has a single contribution to the histogram.
+			// A repack can assign all rows with one fill. Otherwise retain exact edits.
+			if (xMin === xMax && yMin === yMax && zMin === zMax) {
+				const cell = xMin - x0 + (yMin - y0 + (zMin - z0) * height) * width;
+				if (histogram) {
+					histogram[cell] += count;
+					if (this.#plan.header[Header.Rebuild]) {
+						cellStarts.fill(cell, start, end);
+						return true;
+					}
+				}
+				for (let row = start; row < end; row++) {
+					if (cellStarts[row] !== cell) {
+						recordGridEdit(edits, region, row, cellStarts[row], 0, cell, 0);
+						cellStarts[row] = cell;
+						changed = true;
+					}
+				}
+				return changed;
+			}
+			// Containment guarantees signed cell coordinates. Keep the repack loop
+			// independent so it never reads the old cell or checks the edit log.
+			if (histogram && this.#plan.header[Header.Rebuild]) {
+				for (let index = start; index < end; index++) {
+					const x = (Math.floor(inverse ? tx[index] * inverse : tx[index] / size) | 0) - x0;
+					const y = (Math.floor(inverse ? ty[index] * inverse : ty[index] / size) | 0) - y0;
+					const z = (Math.floor(inverse ? tz[index] * inverse : tz[index] / size) | 0) - z0;
+					const cell = (x + (y + z * height) * width) | 0;
+					cellStarts[index] = cell;
+					histogram[cell]++;
+				}
+				return true;
+			}
 			for (let index = start; index < end; index++) {
-				// Containment guarantees that each coordinate fits in a signed word.
 				const x = (Math.floor(inverse ? tx[index] * inverse : tx[index] / size) | 0) - x0;
 				const y = (Math.floor(inverse ? ty[index] * inverse : ty[index] / size) | 0) - y0;
 				const z = (Math.floor(inverse ? tz[index] * inverse : tz[index] / size) | 0) - z0;
@@ -1231,20 +1406,6 @@ export class GridLayer3 {
 			this.#plan.overflowCounts[partition] += overflow;
 		}
 		return changed;
-	}
-
-	/** Checks both extremes before using signed cell arithmetic for a whole page. */
-	#containsPage(page: number): boolean {
-		const { bounds } = this.pages;
-		const { cellSize: size, region } = this;
-		return (
-			Math.floor(bounds.minX[page] / size) >= region.minX &&
-			Math.floor(bounds.minY[page] / size) >= region.minY &&
-			Math.floor(bounds.minZ[page] / size) >= region.minZ &&
-			Math.floor(bounds.maxX[page] / size) <= region.maxX &&
-			Math.floor(bounds.maxY[page] / size) <= region.maxY &&
-			Math.floor(bounds.maxZ[page] / size) <= region.maxZ
-		);
 	}
 
 	/**

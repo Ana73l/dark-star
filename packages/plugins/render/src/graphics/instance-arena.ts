@@ -4,19 +4,18 @@ import type { ModelAsset } from '../model';
 import type { BufferStorage } from './buffer-storage';
 import {
 	FLOAT32_BYTES,
-	INSTANCE_ATTRIBUTE_FLOATS,
 	INSTANCE_POSITION_FLOATS,
 	type InstanceStream,
 	type ModelBatch
 } from './frame';
+import { instanceLayouts, MIN_SLAB_INSTANCES, type InstanceLayout } from './instance-layout';
 
-const MIN_SLAB_INSTANCES = 1024;
 const PREFERRED_SLAB_INSTANCES = 1 << 19;
 const BATCH_CAPACITY_HEADROOM = 2;
 const MAX_UPLOAD_GAP_FLOATS = 64;
 const DENSE_UPLOAD_RATIO = 0.6;
-type InstanceBatch = Pick<ModelBatch, 'positions' | 'attributes' | 'count'>;
-type InstanceStorage<TBuffer> = BufferStorage<TBuffer, Float32Array<ArrayBuffer>>;
+type InstanceBatch = Pick<ModelBatch, 'positions' | 'attributes' | 'count' | 'layout'>;
+type InstanceStorage<TBuffer> = BufferStorage<TBuffer, Float32Array>;
 type InstanceOwner<TBuffer> = { allocation?: InstanceAllocation<TBuffer> };
 
 interface Range {
@@ -25,7 +24,7 @@ interface Range {
 }
 
 class SlabStream<TBuffer> {
-	readonly #data: Float32Array<ArrayBuffer>;
+	readonly #data: Float32Array;
 	readonly #ranges: Range[] = [];
 	#rangeCount = 0;
 	#dirtyCount = 0;
@@ -38,7 +37,9 @@ class SlabStream<TBuffer> {
 		public readonly stride: number,
 		capacity: number
 	) {
-		this.#data = new Float32Array(capacity * stride);
+		// Single-threaded browser worlds can run without cross-origin isolation.
+		const Buffer = typeof SharedArrayBuffer === 'function' ? SharedArrayBuffer : ArrayBuffer;
+		this.#data = new Float32Array(new Buffer(capacity * stride * FLOAT32_BYTES));
 	}
 
 	public owns(base: number, source: InstanceStream): boolean {
@@ -48,20 +49,19 @@ class SlabStream<TBuffer> {
 		);
 	}
 
-	/** Gives the scene a persistent view into the CPU upload buffer. */
-	public attach(base: number, source: InstanceStream): void {
-		const offset = base * this.stride;
-		this.#data.set(source.data, offset);
-		source.data = this.#data.subarray(offset, offset + source.data.length);
-	}
-
 	public stage(
 		base: number,
 		source: InstanceStream,
 		count: number,
-		full: boolean,
-		copy: boolean
+		full: boolean
 	): void {
+		if (!this.owns(base, source)) {
+			// Copy only live rows, then let the scene write directly into the reserved range.
+			const offset = base * this.stride;
+			this.#data.set(source.data.subarray(0, count * this.stride), offset);
+			source.data = this.#data.subarray(offset, offset + source.data.length);
+		}
+
 		const start = full ? 0 : source.start;
 		const end = full ? count * this.stride : Math.min(source.end, count * this.stride);
 
@@ -69,9 +69,6 @@ class SlabStream<TBuffer> {
 			const offset = base * this.stride;
 			const destination = offset + start;
 			const limit = offset + end;
-			if (copy) {
-				this.#data.set(source.data.subarray(start, end), destination);
-			}
 			const previous = this.#ranges[this.#rangeCount - 1];
 
 			if (previous && destination < previous.start) {
@@ -146,7 +143,8 @@ class InstanceSlab<TBuffer> {
 
 	public constructor(
 		public readonly storage: InstanceStorage<TBuffer>,
-		public readonly capacity: number
+		public readonly capacity: number,
+		public readonly layout: InstanceLayout
 	) {
 		const positions = storage.create(capacity * INSTANCE_POSITION_FLOATS * FLOAT32_BYTES);
 
@@ -162,7 +160,7 @@ class InstanceSlab<TBuffer> {
 
 	public prepareAttributes(): SlabStream<TBuffer> {
 		if (!this.attributes) {
-			const stride = INSTANCE_ATTRIBUTE_FLOATS;
+			const stride = this.layout.stride;
 			const buffer = this.storage.create(this.capacity * stride * FLOAT32_BYTES);
 
 			try {
@@ -234,6 +232,7 @@ export interface InstanceAllocation<TBuffer> {
 	readonly start: number;
 	readonly count: number;
 	positions?: InstanceStream;
+	attributes?: InstanceStream;
 }
 
 export interface InstanceDraw<TBuffer, TModel> {
@@ -276,8 +275,8 @@ export class InstanceDraws<TBuffer, TModel> {
 	public clear(arena: InstanceArena<TBuffer>): void {
 		for (const { allocation } of this.#models.values()) {
 			if (allocation) {
-				// The retired view no longer needs a copy of the packed positions.
-				allocation.positions = undefined;
+				// A retired view no longer needs either stream.
+				allocation.positions = allocation.attributes = undefined;
 				arena.release(allocation);
 			}
 		}
@@ -289,15 +288,10 @@ export class InstanceDraws<TBuffer, TModel> {
 /** Shares GPU storage and upload calls between model batches. */
 export class InstanceArena<TBuffer> implements Disposable {
 	readonly #slabs: InstanceSlab<TBuffer>[] = [];
-	readonly #maxInstances: number;
-	#nextSlabSize = MIN_SLAB_INSTANCES;
-	#reserve = 0;
+	readonly #nextSlabSize = new Uint32Array(instanceLayouts.length).fill(MIN_SLAB_INSTANCES);
+	readonly #reserve = new Uint32Array(instanceLayouts.length);
 
-	public constructor(public readonly storage: InstanceStorage<TBuffer>) {
-		this.#maxInstances = Math.floor(
-			storage.maxBufferSize / (INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES)
-		);
-	}
+	public constructor(public readonly storage: InstanceStorage<TBuffer>) {}
 
 	public get empty(): boolean {
 		return this.#slabs.length === 0;
@@ -305,19 +299,24 @@ export class InstanceArena<TBuffer> implements Disposable {
 
 	/** Reserves room for visible batches and for instances waiting on model preparation. */
 	public reserve(batches: readonly InstanceBatch[], instanceCount = 0): void {
-		if (this.#slabs.length === 0) {
-			let total = 0;
-			let visible = 0;
-
-			for (const batch of batches) {
-				total += batch.positions.data.length / INSTANCE_POSITION_FLOATS;
-				visible += batch.count;
-			}
-
-			// Each new batch's instance stream can grow to twice its live count.
-			total += Math.max(0, instanceCount - visible) * BATCH_CAPACITY_HEADROOM;
-			this.#reserve = Math.min(PREFERRED_SLAB_INSTANCES, 2 ** Math.ceil(Math.log2(total)));
+		if (this.#slabs.length || !batches.length) {
+			return;
 		}
+
+		this.#reserve.fill(0);
+		let visible = 0;
+		let largest = 0;
+		for (const batch of batches) {
+			const mask = batch.layout.mask;
+			this.#reserve[mask] += batch.positions.data.length / INSTANCE_POSITION_FLOATS;
+			visible += batch.count;
+			if (this.#reserve[mask] > this.#reserve[largest]) {
+				largest = mask;
+			}
+		}
+
+		// The loading estimate has no format yet. Reserve it once in the dominant slab.
+		this.#reserve[largest] += Math.max(0, instanceCount - visible) * BATCH_CAPACITY_HEADROOM;
 	}
 
 	public stage(
@@ -327,24 +326,20 @@ export class InstanceArena<TBuffer> implements Disposable {
 		const required = batch.positions.data.length / INSTANCE_POSITION_FLOATS;
 		const previous = allocation;
 
-		if (!allocation || required > allocation.count) {
-			allocation = this.#allocate(required);
+		if (!allocation || required > allocation.count || allocation.slab.layout !== batch.layout) {
+			allocation = this.#allocate(required, batch.layout);
 		}
 
 		const full = allocation !== previous;
 		const { slab, start } = allocation;
 		try {
 			if (batch.attributes.data.length !== 0) {
-				slab.prepareAttributes().stage(start, batch.attributes, batch.count, full, true);
+				slab.prepareAttributes().stage(start, batch.attributes, batch.count, full);
+				allocation.attributes = batch.attributes;
 			}
 
-			const positions = batch.positions;
-			if (!slab.positions.owns(start, positions)) {
-				slab.positions.attach(start, positions);
-			}
-
-			allocation.positions = positions;
-			slab.positions.stage(start, positions, batch.count, full, false);
+			slab.positions.stage(start, batch.positions, batch.count, full);
+			allocation.positions = batch.positions;
 		} catch (error) {
 			if (full) {
 				this.release(allocation);
@@ -386,19 +381,22 @@ export class InstanceArena<TBuffer> implements Disposable {
 	}
 
 	public release(allocation: InstanceAllocation<TBuffer>): void {
-		const { slab, start, count, positions } = allocation;
+		const { slab, start, count, positions, attributes } = allocation;
 		if (positions && slab.positions.owns(start, positions)) {
 			positions.data = positions.data.slice();
 		}
-		allocation.positions = undefined;
+		if (attributes && slab.attributes?.owns(start, attributes)) {
+			attributes.data = attributes.data.slice();
+		}
+		allocation.positions = allocation.attributes = undefined;
 		slab.free(start, count);
 
 		if (slab.allocations === 0) {
 			this.#slabs.splice(this.#slabs.indexOf(slab), 1);
 			slab.destroy();
 
-			if (this.#slabs.length === 0) {
-				this.#nextSlabSize = MIN_SLAB_INSTANCES;
+			if (!this.#slabs.some((other) => other.layout === slab.layout)) {
+				this.#nextSlabSize[slab.layout.mask] = MIN_SLAB_INSTANCES;
 			}
 		}
 	}
@@ -411,8 +409,11 @@ export class InstanceArena<TBuffer> implements Disposable {
 		this.#slabs.length = 0;
 	}
 
-	#allocate(count: number): InstanceAllocation<TBuffer> {
+	#allocate(count: number, layout: InstanceLayout): InstanceAllocation<TBuffer> {
 		for (const slab of this.#slabs) {
+			if (slab.layout !== layout) {
+				continue;
+			}
 			const allocation = slab.allocate(count);
 
 			if (allocation) {
@@ -420,15 +421,17 @@ export class InstanceArena<TBuffer> implements Disposable {
 			}
 		}
 
-		assert(count <= this.#maxInstances, 'Model instances exceed the GPU buffer size limit');
-		const capacity = Math.min(
-			this.#maxInstances,
-			Math.max(count, this.#nextSlabSize, this.#reserve)
+		const { mask, stride } = layout;
+		const maxInstances = Math.floor(
+			this.storage.maxBufferSize / (Math.max(stride, INSTANCE_POSITION_FLOATS) * FLOAT32_BYTES)
 		);
-		const slab = new InstanceSlab(this.storage, capacity);
+		assert(count <= maxInstances, 'Model instances exceed the GPU buffer size limit');
+		const reserve = Math.min(PREFERRED_SLAB_INSTANCES, 2 ** Math.ceil(Math.log2(this.#reserve[mask])));
+		const capacity = Math.min(maxInstances, Math.max(count, this.#nextSlabSize[mask], reserve));
+		const slab = new InstanceSlab(this.storage, capacity, layout);
 		this.#slabs.push(slab);
-		this.#reserve = 0;
-		this.#nextSlabSize = Math.min(PREFERRED_SLAB_INSTANCES, capacity * 2);
+		this.#reserve[mask] = 0;
+		this.#nextSlabSize[mask] = Math.min(PREFERRED_SLAB_INSTANCES, this.#nextSlabSize[mask] * 2);
 
 		return slab.allocate(count)!;
 	}

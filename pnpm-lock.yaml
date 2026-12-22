@@ -74,12 +74,24 @@ importers:
       '@dark-star/ecs':
         specifier: workspace:*
         version: link:../../../packages/ecs
+      '@dark-star/geometry2':
+        specifier: workspace:*
+        version: link:../../../packages/plugins/geometry2
+      '@dark-star/geometry3':
+        specifier: workspace:*
+        version: link:../../../packages/plugins/geometry3
       '@dark-star/input':
         specifier: workspace:*
         version: link:../../../packages/plugins/input
       '@dark-star/kinematics3':
         specifier: workspace:*
         version: link:../../../packages/plugins/kinematics3
+      '@dark-star/spatial':
+        specifier: workspace:*
+        version: link:../../../packages/plugins/spatial
+      '@dark-star/transforms2':
+        specifier: workspace:*
+        version: link:../../../packages/plugins/transforms2
       '@dark-star/transforms3':
         specifier: workspace:*
         version: link:../../../packages/plugins/transforms3

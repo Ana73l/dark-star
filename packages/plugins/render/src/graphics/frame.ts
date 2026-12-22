@@ -11,6 +11,7 @@ import {
 	type TextureImage
 } from '../model';
 import { visitPrimitives } from '../model-traversal';
+import { instanceLayouts, type InstanceLayout } from './instance-layout';
 
 /** @internal Byte width of a vertex or uniform float. */
 export const FLOAT32_BYTES = Float32Array.BYTES_PER_ELEMENT;
@@ -46,7 +47,6 @@ const DrawUniformOffset = {
 
 /** @internal Root position is streamed independently of rotation, scale, and tint. */
 export const INSTANCE_POSITION_FLOATS = 3;
-export const INSTANCE_ATTRIBUTE_FLOATS = 11;
 export const TRANSLATION_VARIANT = 6;
 
 /** Winding of the visible instance transforms, independent of the model node transform. */
@@ -79,6 +79,8 @@ interface TransparentPrimitive {
 }
 
 export interface ModelBatch {
+	/** Shared by all instances of this model, including its stationary prefix. */
+	layout: InstanceLayout;
 	readonly model: ModelAsset;
 	readonly primitives: readonly PreparedPrimitive[];
 	/** Model-space centers of the primitives that need back-to-front ordering. */
@@ -115,7 +117,7 @@ export const instanceVariant = (batch: ModelBatch): number => {
 
 /** A packed GPU stream and the coalesced range changed since its last upload. */
 export interface InstanceStream {
-	data: Float32Array<ArrayBuffer>;
+	data: Float32Array;
 	start: number;
 	end: number;
 }
@@ -163,6 +165,9 @@ export interface OpaqueOrder {
 }
 
 export interface GraphicsBackend extends Disposable {
+	/** Backends can defer a layout switch until a compatible pipeline is drawable. */
+	readonly layoutRevision?: number;
+	instanceLayout?(model: ModelAsset, preferred: InstanceLayout): InstanceLayout;
 	readonly needsInstanceCapacityHint?: boolean;
 	readonly supportsBlockTextures?: boolean;
 	prepare(model: ModelAsset): ModelUpload;
@@ -337,6 +342,7 @@ export const createBatch = (model: ModelAsset): ModelBatch => {
 	return {
 		model,
 		...prepareModel(model),
+		layout: instanceLayouts[0],
 		positions: { data: new Float32Array(INSTANCE_POSITION_FLOATS), start: Infinity, end: 0 },
 		attributes: { data: new Float32Array(0), start: Infinity, end: 0 },
 		activeIndex: -1,

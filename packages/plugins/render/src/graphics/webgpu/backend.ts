@@ -16,7 +16,6 @@ import {
 	DRAW_FLOATS,
 	FLOAT32_BYTES,
 	FRAME_CLEAR_COLOR,
-	INSTANCE_ATTRIBUTE_FLOATS,
 	INSTANCE_POSITION_FLOATS,
 	instanceVariant,
 	InstanceWinding,
@@ -33,6 +32,7 @@ import {
 	type PreparedPrimitive,
 	type ViewFrame
 } from '../frame';
+import { fullLayout, type InstanceLayout } from '../instance-layout';
 import { GeometryArena } from '../geometry-arena';
 import { GeometryStorage, type SharedGeometry } from '../geometry-storage';
 import { InstanceArena, InstanceDraws, type InstanceAllocation } from '../instance-arena';
@@ -63,6 +63,9 @@ const OPAQUE_BATCHES_PER_BUNDLE = 128;
 const INDIRECT_WORDS = 5;
 const DEPTH_FORMAT = 'depth24plus';
 const FALLBACK_VARIANT = (InstanceWinding.Mixed << 1) | 1;
+// The low three bits select a shader. Full and translation-only layouts are
+// compiled during upload. Other formats are requested only for models using them.
+const layoutKey = (layout: InstanceLayout) => layout === fullLayout ? 0 : layout.mask << 3;
 
 interface GpuTextureView {
 	readonly texture: GpuTexture;
@@ -206,7 +209,7 @@ const validationGate = () => {
 	return { promise, resolve, reject };
 };
 
-const bufferStorage = <TData extends Float32Array<ArrayBuffer> | Uint8Array<ArrayBuffer>>(
+const bufferStorage = <TData extends Float32Array | Uint8Array<ArrayBuffer>>(
 	device: GpuDevice,
 	usage: number
 ): BufferStorage<GpuBuffer, TData> => ({
@@ -217,6 +220,7 @@ const bufferStorage = <TData extends Float32Array<ArrayBuffer> | Uint8Array<Arra
 });
 
 class WebGpuBackend implements GraphicsBackend {
+	public layoutRevision = 0;
 	readonly #models = new Map<ModelAsset, GpuModel>();
 	readonly #instances: InstanceArena<GpuBuffer>;
 	readonly #vertices: GeometryArena<GpuBuffer>;
@@ -381,6 +385,18 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 	}
 
+	/**
+	 * Keep drawing the previous full-width format while the first compact pipeline
+	 * compiles. A fallback must accept the same stride as the specialized pipeline.
+	 */
+	public instanceLayout(asset: ModelAsset, preferred: InstanceLayout): InstanceLayout {
+		if (!preferred.stride || preferred === fullLayout) {
+			return preferred;
+		}
+		const model = this.#models.get(asset)!;
+		return this.#ready(model, FALLBACK_VARIANT, preferred) ? preferred : fullLayout;
+	}
+
 	public *prepare(asset: ModelAsset): ModelUpload {
 		const { primitives } = prepareModel(asset);
 		const model: GpuModel = {
@@ -531,7 +547,11 @@ class WebGpuBackend implements GraphicsBackend {
 		if (batchesChanged || pipelinesChanged) {
 			for (let index = 0; index < batches.length; index++) {
 				const draw = view.draws.active[index];
-				draw.variant = this.#selectVariant(draw.model, instanceVariant(batches[index]));
+				const batch = batches[index];
+				const variant = instanceVariant(batch);
+				draw.variant = variant === TRANSLATION_VARIANT
+					? variant
+					: this.#selectVariant(draw.model, variant, batch.layout);
 			}
 			view.batchRevision = frame.batchRevision;
 			view.pipelineRevision = this.#pipelineRevision;
@@ -1038,7 +1058,7 @@ class WebGpuBackend implements GraphicsBackend {
 			encoder.setVertexBuffer(
 				2,
 				slab.attributes!.buffer,
-				first * INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES
+				first * slab.layout.stride * FLOAT32_BYTES
 			);
 		}
 	}
@@ -1065,22 +1085,27 @@ class WebGpuBackend implements GraphicsBackend {
 		return entry.pending;
 	}
 
-	#selectVariant(model: GpuModel, variant: number): number {
-		let ready = true;
+	#selectVariant(model: GpuModel, variant: number, layout: InstanceLayout): number {
+		return layoutKey(layout) | (this.#ready(model, variant, layout) ? variant : FALLBACK_VARIANT);
+	}
 
+	#ready(model: GpuModel, variant: number, layout: InstanceLayout): boolean {
+		let ready = true;
+		const key = layoutKey(layout) | variant;
 		for (const primitive of model.primitives) {
-			const entry = (primitive.pipelines[variant] ??= this.#pipeline(
+			const entry = (primitive.pipelines[key] ??= this.#pipeline(
 				primitive.shaders[variant],
-				primitive.geometry.storage.source.layout
+				primitive.geometry.storage.source.layout,
+				layout
 			));
 
 			if (!entry.pipeline) {
 				ready = false;
-
 				if (!entry.pending && !entry.specializationFailed) {
 					void this.#compilePipeline(entry)!.then(
 						() => {
 							this.#pipelineRevision++;
+							this.layoutRevision++;
 						},
 						(error: unknown) => {
 							entry.specializationFailed = true;
@@ -1090,12 +1115,12 @@ class WebGpuBackend implements GraphicsBackend {
 				}
 			}
 		}
-
-		return ready ? variant : FALLBACK_VARIANT;
+		return ready;
 	}
 
-	#pipeline(shader: MeshShader, vertices: VertexLayout): MeshPipeline {
-		const cached = this.#pipelines.get(shader.key);
+	#pipeline(shader: MeshShader, vertices: VertexLayout, instances = fullLayout): MeshPipeline {
+		const key = shader.key | (layoutKey(instances) << 18);
+		const cached = this.#pipelines.get(key);
 
 		if (cached) {
 			return cached;
@@ -1130,8 +1155,8 @@ class WebGpuBackend implements GraphicsBackend {
 			this.#layouts.set(shader.textures, layout);
 		}
 
-		const label = 'Dark Star mesh ' + shader.key;
-		const module = device.createShaderModule({ label, code: webGpuShader(shader) });
+		const label = 'Dark Star mesh ' + key;
+		const module = device.createShaderModule({ label, code: webGpuShader(shader, instances) });
 		const transparent = shader.alpha === AlphaMode.Blend;
 		const buffers = [
 			vertices.buffer,
@@ -1142,10 +1167,24 @@ class WebGpuBackend implements GraphicsBackend {
 			}
 		];
 		if (!shader.translationOnly) {
+			const inputs: ReturnType<typeof attributes> = [];
+			if (instances.rotation >= 0) {
+				inputs.push({ shaderLocation: 6, offset: 0, format: 'float32x4' });
+			}
+			if (instances.scale >= 0) {
+				inputs.push({ shaderLocation: 7, offset: instances.scale * FLOAT32_BYTES, format: 'float32x3' });
+			}
+			if (shader.tinted && instances.tint >= 0) {
+				inputs.push({
+					shaderLocation: 8,
+					offset: instances.tint * FLOAT32_BYTES,
+					format: 'float32x' + instances.tintWidth
+				});
+			}
 			buffers.push({
-				arrayStride: INSTANCE_ATTRIBUTE_FLOATS * FLOAT32_BYTES,
+				arrayStride: instances.stride * FLOAT32_BYTES,
 				stepMode: 'instance',
-				attributes: attributes(shader.tinted ? [4, 3, 4] : [4, 3], 6)
+				attributes: inputs
 			});
 		}
 		const descriptor = {
@@ -1186,7 +1225,7 @@ class WebGpuBackend implements GraphicsBackend {
 			}
 		};
 		const entry = { descriptor, drawLayout: layout.draw, textures: shader.textures };
-		this.#pipelines.set(shader.key, entry);
+		this.#pipelines.set(key, entry);
 		return entry;
 	}
 

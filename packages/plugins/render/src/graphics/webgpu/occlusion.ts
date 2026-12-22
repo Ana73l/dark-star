@@ -1,6 +1,5 @@
 import { AlphaMode } from '../../model';
 import {
-	INSTANCE_ATTRIBUTE_FLOATS,
 	INSTANCE_POSITION_FLOATS,
 	type ModelBatch,
 	type ViewFrame
@@ -88,13 +87,14 @@ export class Occlusion {
 			const [x, y, z] = batch.positions.data;
 			const w = view[3] * x + view[7] * y + view[11] * z + view[15];
 			const attributes = batch.attributes.data;
+			const offset = batch.layout.scale;
 			const scale =
-				attributes.length === 0
+				offset < 0
 					? 1
 					: Math.max(
-							Math.abs(attributes[4]),
-							Math.abs(attributes[5]),
-							Math.abs(attributes[6])
+							Math.abs(attributes[offset]),
+							Math.abs(attributes[offset + 1]),
+							Math.abs(attributes[offset + 2])
 						);
 			const size = (batch.radius * scale * projection) / w;
 			if (
@@ -230,6 +230,8 @@ export class Occlusion {
 		const positions = batch.positions.data;
 		const attributes = batch.attributes.data;
 		const { min, max } = batch.model.bounds;
+		const { rotation, scale, stride } = batch.layout;
+		const transformed = rotation >= 0 || scale >= 0;
 		let minX = Infinity,
 			minY = Infinity,
 			minZ = Infinity;
@@ -242,32 +244,35 @@ export class Occlusion {
 				y = positions[p + 1],
 				z = positions[p + 2];
 			let radius = 0;
-			if (batch.attributeCount !== 0) {
-				const a = row * INSTANCE_ATTRIBUTE_FLOATS;
-				const imaginarySquared =
-					attributes[a] ** 2 + attributes[a + 1] ** 2 + attributes[a + 2] ** 2;
-				const gain = Math.max(
-					1,
-					Math.hypot(
-						1 - 2 * imaginarySquared,
-						2 * attributes[a + 3] * Math.sqrt(imaginarySquared)
-					)
-				);
-				radius =
-					batch.radius *
-					gain *
-					Math.max(
-						Math.abs(attributes[a + 4]),
-						Math.abs(attributes[a + 5]),
-						Math.abs(attributes[a + 6])
+			if (transformed) {
+				const a = row * stride;
+				radius = batch.radius;
+				if (rotation >= 0) {
+					const imaginarySquared =
+						attributes[a] ** 2 + attributes[a + 1] ** 2 + attributes[a + 2] ** 2;
+					radius *= Math.max(
+						1,
+						Math.hypot(
+							1 - 2 * imaginarySquared,
+							2 * attributes[a + 3] * Math.sqrt(imaginarySquared)
+						)
 					);
+				}
+				if (scale >= 0) {
+					const offset = a + scale;
+					radius *= Math.max(
+						Math.abs(attributes[offset]),
+						Math.abs(attributes[offset + 1]),
+						Math.abs(attributes[offset + 2])
+					);
+				}
 			}
-			minX = Math.min(minX, x + (batch.attributeCount === 0 ? min[0] : -radius));
-			minY = Math.min(minY, y + (batch.attributeCount === 0 ? min[1] : -radius));
-			minZ = Math.min(minZ, z + (batch.attributeCount === 0 ? min[2] : -radius));
-			maxX = Math.max(maxX, x + (batch.attributeCount === 0 ? max[0] : radius));
-			maxY = Math.max(maxY, y + (batch.attributeCount === 0 ? max[1] : radius));
-			maxZ = Math.max(maxZ, z + (batch.attributeCount === 0 ? max[2] : radius));
+			minX = Math.min(minX, x + (transformed ? -radius : min[0]));
+			minY = Math.min(minY, y + (transformed ? -radius : min[1]));
+			minZ = Math.min(minZ, z + (transformed ? -radius : min[2]));
+			maxX = Math.max(maxX, x + (transformed ? radius : max[0]));
+			maxY = Math.max(maxY, y + (transformed ? radius : max[1]));
+			maxZ = Math.max(maxZ, z + (transformed ? radius : max[2]));
 		}
 		const pad =
 			Math.max(

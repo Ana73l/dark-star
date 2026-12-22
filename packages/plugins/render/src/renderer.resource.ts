@@ -1,4 +1,4 @@
-import type { AssetManager, AssetStore } from '@dark-star/assets';
+import type { AssetManager } from '@dark-star/assets';
 import { assert, Entity, query, read, type EntityId, type ParametersOf, type World } from '@dark-star/ecs';
 import {
 	ActiveCamera,
@@ -11,7 +11,7 @@ import {
 	RenderLayers,
 	Tint
 } from '@dark-star/render-components';
-import { FrustumPages3, type SpatialRuntime3 } from '@dark-star/spatial';
+import type { FrustumQueryBatch3 } from '@dark-star/spatial';
 import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
 import { VIEW_FLOATS, ViewUniformOffset, type Frame } from './graphics/frame';
@@ -20,9 +20,11 @@ import { createWebGl2 } from './graphics/webgl2/backend';
 import { createWebGpu } from './graphics/webgpu/backend';
 import { GltfLoader } from './loaders/gltf/gltf-loader';
 import type { ModelAsset } from './model';
-import { registerModelLods, type ModelLods } from './model-lods';
+import { registerModelLods } from './model-lods';
 import { RenderBackend, type RenderOptions } from './render-options';
 import { CameraView } from './scene/camera-view';
+import type { InstanceExtraction } from './scene/instance-extraction';
+import { MeshPages } from './scene/mesh-pages';
 import { SceneBatches } from './scene/scene-batches';
 
 /** @internal */
@@ -74,8 +76,7 @@ export type MeshRows = Rows<typeof meshes>;
 
 /** @internal Owns presentation and all GPU resources created for a world. */
 export class Renderer implements Disposable {
-	readonly #models: AssetStore<ModelAsset>;
-	readonly #lods?: ModelLods;
+	readonly #pages: MeshPages;
 	readonly #canvas: HTMLCanvasElement | undefined;
 	readonly #backendChoice: RenderBackend;
 	readonly #webglMultiDraw: boolean;
@@ -91,7 +92,6 @@ export class Renderer implements Disposable {
 	readonly #modelReady = (model: ModelAsset) => this.#uploads?.ready(model) === true;
 
 	#uploads?: ModelUploads;
-	#frustum?: FrustumPages3;
 
 	public constructor(
 		assets: AssetManager,
@@ -109,8 +109,9 @@ export class Renderer implements Disposable {
 			undefined,
 			() => this.#uploads?.backend.supportsBlockTextures === true
 		);
-		this.#models = assets.addLoaders({ glb: gltf, gltf });
-		this.#lods = options.lods && registerModelLods(assets, options.lods);
+		const models = assets.addLoaders({ glb: gltf, gltf });
+		const lods = options.lods && registerModelLods(assets, options.lods);
+		this.#pages = new MeshPages(models, world.registry, lods, this.#modelReady);
 	}
 
 	/** Acquires graphics resources after the main world creates its resources. */
@@ -140,24 +141,21 @@ export class Renderer implements Disposable {
 		this.#uploads = new ModelUploads(createWebGl2(canvas, this.#webglMultiDraw));
 	}
 
-	public draw(
-		cameraRows: Rows<typeof cameras>,
-		meshRows: Rows<typeof meshes>,
-		lightRows: Rows<typeof lights>,
-		index?: SpatialRuntime3
-	): void {
+	/** Capture the active cameras in the same order used for visibility and drawing. */
+	public prepare(cameraRows: Rows<typeof cameras>): readonly CameraView[] {
 		const uploads = this.#uploads;
 		const canvas = this.#canvas;
-
-		if (!uploads || !canvas || canvas.width === 0 || canvas.height === 0) {
-			return;
-		}
-
-		const { width, height } = canvas;
-		const { backend } = uploads;
 		const frame = this.#frame;
 		const { views } = frame;
 		views.length = 0;
+
+		if (!uploads || !canvas || canvas.width === 0 || canvas.height === 0) {
+			return views;
+		}
+
+		const { width, height } = canvas;
+		frame.width = width;
+		frame.height = height;
 		const scan = ++this.#cameraScan;
 
 		for (const page of cameraRows) {
@@ -192,13 +190,7 @@ export class Renderer implements Disposable {
 				const entity = entities[row];
 				let view = this.#cameras.get(entity);
 				if (!view) {
-					const scene = new SceneBatches(
-						this.#models,
-						this.world.registry,
-						this.#lods,
-						this.#modelReady,
-						index && (this.#frustum ??= new FrustumPages3(index))
-					);
+					const scene = new SceneBatches(this.#pages);
 					view = new CameraView(entity, scene, this.#opaqueDepthOrder);
 					this.#cameras.set(entity, view);
 				}
@@ -217,23 +209,44 @@ export class Renderer implements Disposable {
 		if (this.#cameras.size !== views.length) {
 			for (const [entity, view] of this.#cameras) {
 				if (view.seen !== scan) {
-					backend.releaseView(view);
+					uploads.backend.releaseView(view);
 					view.scene.clear();
 					this.#cameras.delete(entity);
 				}
 			}
 		}
-		if (views.length === 0) {
+
+		if (views.length > 1) {
+			views.sort((a, b) => a.order - b.order || Number(a.entity - b.entity));
+		}
+
+		return views;
+	}
+
+	/** Consume the prepared camera snapshot and any completed per-view page results. */
+	public extract(
+		extraction: InstanceExtraction,
+		meshRows: Rows<typeof meshes>,
+		lightRows: Rows<typeof lights>,
+		visibility?: FrustumQueryBatch3
+	): void {
+		const uploads = this.#uploads;
+		const frame = this.#frame;
+		const { views } = frame;
+		if (!uploads || views.length === 0) {
+			extraction.reset();
 			return;
 		}
 
 		const modelsReady = uploads.advance();
+		// All cameras query the same index and category mask. Page coverage
+		// includes misses, so one completed view suffices for the next frame.
+		this.#pages.update(meshRows, modelsReady, uploads.backend, visibility?.result(0));
+		extraction.prepare(this.#pages, meshRows, views, this.world.threads.ecsCount, visibility);
 		if (this.#prepareLight(lightRows)) {
 			this.#lightRevision++;
 		}
-		if (views.length > 1) {
-			views.sort((a, b) => a.order - b.order || Number(a.entity - b.entity));
-		}
+
 		for (let index = 0; index < views.length; index++) {
 			const view = views[index];
 			view.clearRegion = false;
@@ -249,18 +262,29 @@ export class Renderer implements Disposable {
 					break;
 				}
 			}
-			view.updateScene(
-				meshRows,
-				modelsReady,
+			view.prepareScene(
 				this.#light,
 				this.#lightRevision,
-				backend.needsInstanceCapacityHint === true
+				visibility?.result(index),
+				!!extraction.layers
 			);
+		}
+	}
+
+	/** Publish completed instance ranges, sort visible primitives and submit the frame. */
+	public draw(extraction: InstanceExtraction): void {
+		const frame = this.#frame;
+		const { views, width, height } = frame;
+		if (!this.#uploads || views.length === 0) {
+			return;
+		}
+
+		const { backend } = this.#uploads;
+		for (let i = 0; i < views.length; i++) {
+			views[i].finishScene(backend.needsInstanceCapacityHint === true, extraction.layers, i);
 		}
 
 		const first = views[0];
-		frame.width = width;
-		frame.height = height;
 		frame.fullscreen =
 			views.length === 1 &&
 			first.x === 0 &&
@@ -281,7 +305,6 @@ export class Renderer implements Disposable {
 			view.scene.clear();
 		}
 		this.#cameras.clear();
-		this.#frustum?.dispose();
 		this.#frame.views.length = 0;
 		uploads?.clear();
 		uploads?.backend[Symbol.dispose]();

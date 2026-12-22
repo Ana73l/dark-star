@@ -1,4 +1,5 @@
 import { AlphaMode } from '../../model';
+import { fullLayout, type InstanceLayout } from '../instance-layout';
 import { MaterialTexture, MeshAttribute, type MeshShader } from '../mesh-layout';
 
 /** Downsamples one texture level by sampling it in linear color space. */
@@ -78,13 +79,20 @@ const lighting = `
 `;
 
 /** Emits only the vertex inputs, varyings, and material operations used by a pipeline. */
-export const webGpuShader = (shader: MeshShader): string => {
+export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLayout): string => {
 	const hasAttribute = (slot: number) => (shader.attributes & (1 << slot)) !== 0;
 	const hasTexture = (slot: number) => (shader.textures & (1 << slot)) !== 0;
 	const uv = (slot: number) =>
 		(shader.secondaryUvs & (1 << slot)) !== 0 ? 'input.uv1' : 'input.uv0';
 	const sample = (slot: number) =>
 		`textureSample(${maps[slot]}Map, ${maps[slot]}Sampler, ${uv(slot)})`;
+	const rotation = !shader.translationOnly && layout.rotation >= 0;
+	const scale = !shader.translationOnly && layout.scale >= 0;
+	const tint = shader.tinted && layout.tint >= 0;
+	const transform = (value: string, operation: string) => {
+		const scaled = scale ? value + operation + 'scale' : value;
+		return rotation ? 'rotate(rotation, ' + scaled + ')' : scaled;
+	};
 	const color = hasAttribute(MeshAttribute.Color);
 	const vertexColor = color || shader.tinted;
 	const face = (!shader.unlit && shader.doubleSided) || shader.varyingWinding;
@@ -154,11 +162,14 @@ export const webGpuShader = (shader: MeshShader): string => {
 			)
 			.join('\n')}
 		@location(5) translation: vec3f,
-		${shader.translationOnly ? '' : '@location(6) rotation: vec4f, @location(7) scale: vec3f,'}
-		${shader.tinted ? '@location(8) tint: vec4f,' : ''}
+		${rotation ? '@location(6) rotation: vec4f,' : ''}
+		${scale ? '@location(7) scale: vec3f,' : ''}
+		${tint ? (layout.tintWidth === 3 ? '@location(8) rgb: vec3f,' : '@location(8) tint: vec4f,') : ''}
 	) -> Vertex {
+		${shader.tinted && !tint ? 'let tint = vec4f(1);' : ''}
+		${tint && layout.tintWidth === 3 ? 'let tint = vec4f(rgb, 1);' : ''}
 		let local = ${shader.identityNode ? 'position' : '(draw.node * vec4f(position, 1)).xyz'};
-		let world = translation + ${shader.translationOnly ? 'local' : 'rotate(rotation, local * scale)'};
+		let world = translation + ${transform('local', ' * ')};
 		let clip = view.viewProjection * vec4f(world, 1);
 		var output: Vertex;
 		output.clip = vec4f(clip.xy, (clip.z + clip.w) * 0.5, clip.w);
@@ -167,18 +178,14 @@ export const webGpuShader = (shader: MeshShader): string => {
 				? `
 			output.world = world;
 			let localNormal = ${shader.identityNode ? 'normal' : '(draw.nodeNormal * vec4f(normal, 0)).xyz'};
-			${
-				shader.translationOnly
-					? 'output.normal = localNormal;'
-					: 'output.normal = rotate(rotation, localNormal / scale);'
-			}
+			output.normal = ${transform('localNormal', ' / ')};
 		`
 				: ''
 		}
 		${hasAttribute(MeshAttribute.Uv0) ? 'output.uv0 = uv0;' : ''}
 		${hasAttribute(MeshAttribute.Uv1) ? 'output.uv1 = uv1;' : ''}
 		${vertexColor ? `output.color = ${color && shader.tinted ? 'color * tint' : color ? 'color' : 'tint'};` : ''}
-		${shader.varyingWinding ? 'output.winding = draw.emission.w * scale.x * scale.y * scale.z;' : ''}
+		${shader.varyingWinding ? (scale ? 'output.winding = draw.emission.w * scale.x * scale.y * scale.z;' : 'output.winding = draw.emission.w;') : ''}
 		return output;
 	}
 

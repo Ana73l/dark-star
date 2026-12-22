@@ -1,4 +1,5 @@
-import { Entity, query, read, World, write } from '@dark-star/ecs';
+import { Entity, NIL_ID, query, read, World, write } from '@dark-star/ecs';
+import { Point3 } from '@dark-star/geometry3';
 import { Acceleration3, Velocity3 } from '@dark-star/kinematics3';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 import { expect, it } from 'vitest';
@@ -13,7 +14,9 @@ import { TowerLevel } from '../src/building/tower-level.component';
 import { UpgradeRequested } from '../src/building/upgrade-requested.event';
 import { Damage } from '../src/combat/damage.component';
 import { Enemy } from '../src/combat/enemy.tag';
+import { EnemyIndex } from '../src/combat/enemy-index';
 import { FireRate } from '../src/combat/fire-rate.component';
+import { Health } from '../src/combat/health.component';
 import { Range } from '../src/combat/range.component';
 import { Target } from '../src/combat/target.component';
 import { Turret } from '../src/combat/turret.component';
@@ -38,6 +41,11 @@ it('seeds stress enemies from main after the world is built', async () => {
 		expect([...enemies]).toHaveLength(0);
 		await world.execute([World], (world) => populateBattlefield(world, 32));
 		expect([...enemies].reduce((total, [count]) => total + count, 0)).toBe(32);
+
+		await world.tick(STEP);
+		const [, ids] = [...enemies][0];
+		const { x, y, z } = world.registry.getComponent(ids[0], Position3)!;
+		expect(world.resources.get(EnemyIndex).nearest(x, y, z, 0)).toBe(ids[0]);
 	} finally {
 		await world.dispose();
 	}
@@ -64,6 +72,65 @@ it('uses the world tick delta for the wave countdown and respects pause', async 
 		expect(match.phase).toBe(MatchPhase.Assault);
 		expect(wave.waveId).toBe(1);
 		expect([...enemies][0][0]).toBe(1);
+	} finally {
+		await world.dispose();
+	}
+});
+
+it('aims and resolves hits using the same updated enemy position after crossing cells', async () => {
+	const world = await createGame().useThreads(1).build();
+	try {
+		const { registry } = world;
+		const tower = createTower(registry, 28, 40, 10, 0);
+		const z = registry.getComponent(tower, Position3)!.z;
+		const enemy = registry.createEntity([Enemy, Point3, Position3, Velocity3, Health]);
+		registry.setComponent(enemy, Position3, { x: 190, y: 40, z });
+		registry.setComponent(enemy, Velocity3, { x: -600, y: 0, z: 0 });
+		registry.setComponent(enemy, Health, { current: 10, max: 10 });
+
+		const shot = registry.createEntity([Projectile, Position3, Damage, Lifetime]);
+		registry.setComponent(shot, Position3, { x: 40, y: 40, z });
+		registry.setComponent(shot, Damage, { value: 2 });
+		registry.setComponent(shot, Lifetime, { seconds: 1 });
+
+		await world.tick(0.25);
+		expect(registry.getComponent(tower, Target)!.entity).toBe(enemy);
+		expect(registry.getComponent(enemy, Health)!.current).toBe(8);
+		expect(registry.getComponent(shot, Position3)).toBeNull();
+	} finally {
+		await world.dispose();
+	}
+});
+
+it('uses 3D center distances, breaks ties in enemy order and drops despawned targets', async () => {
+	const world = await createGame().useThreads(1).build();
+	try {
+		const { registry } = world;
+		const index = world.resources.get(EnemyIndex);
+		const addEnemy = (x: number, z: number) => {
+			const id = registry.createEntity([Enemy, Point3, Position3]);
+			registry.setComponent(id, Position3, { x, y: 40, z });
+			return id;
+		};
+		const first = addEnemy(29, 20);
+		const second = addEnemy(27, 20);
+		const elevated = addEnemy(28, 22);
+		const other = registry.createEntity([Point3, Position3]);
+		registry.setComponent(other, Position3, { x: 28, y: 40, z: 20 });
+
+		await world.tick(STEP);
+		expect(index.nearest(28, 40, 20, 0.99)).toBe(NIL_ID);
+		expect(index.nearest(28, 40, 20, 1)).toBe(first);
+		registry.destroyEntity(first);
+		await world.tick(STEP);
+		expect(index.nearest(28, 40, 20, 1)).toBe(second);
+		registry.destroyEntity(second);
+		await world.tick(STEP);
+		expect(index.nearest(28, 40, 20, 1.3)).toBe(NIL_ID);
+		expect(index.nearest(28, 40, 20, 2)).toBe(elevated);
+		registry.destroyEntity(elevated);
+		await world.tick(STEP);
+		expect(index.nearest(28, 40, 20, 100)).toBe(NIL_ID);
 	} finally {
 		await world.dispose();
 	}
@@ -151,6 +218,7 @@ it('stops fast enemies at a waypoint so they can turn on the next tick', async (
 
 		await world.tick(STEP);
 		expect(registry.getComponent(id, Position3)!.x).toBe(turn.x);
+		expect(world.resources.get(EnemyIndex).nearest(turn.x, turn.y, turn.z, 0)).toBe(id);
 		await world.tick();
 		expect(registry.getComponent(id, WaypointIndex)!.value).toBe(1);
 		expect(registry.getComponent(id, Position3)!.x).toBe(turn.x);

@@ -106,7 +106,9 @@ const world = await createWorld()
 	.build();
 ```
 
-For the default spatial source, attach `Point3` to index the mesh origin, or use `Box3` or `Sphere3` for shared gameplay geometry. An explicit `Aabb3` overrides the local shape and should enclose the mesh origin. Order movement and bounds updates before `SpatialIndex3.prepare`. Draw runs after `SpatialIndex3.rebuild`. The renderer expands the camera query to cover the scaled model and its LODs, then tests the returned candidates against the original frustum and `RenderLayers`. Meshes outside the source still render through direct tests.
+For the default spatial source, attach `Point3` to index the mesh origin, or use `Box3` or `Sphere3` for shared gameplay geometry. An explicit `Aabb3` overrides the local shape and should enclose the mesh origin. Order movement and bounds updates before `SpatialIndex3.prepare`. After `SpatialIndex3.rebuild`, the renderer prepares one frustum per active camera. `PackedGrid3` distributes large queries across available workers and reuses unchanged layers for fixed views. Smaller queries and custom backends run synchronously. The main thread collects the results in viewport order before drawing.
+
+Only meshes on pages covered by the index contribute to query padding. For example, a large terrain mesh outside an enemy index cannot widen the search for enemies. The renderer checks candidates against the original frustum and `RenderLayers`. It tests a page directly if the index does not cover it or its meshes outgrow the previous frame's padding.
 
 For a dedicated index, `MeshSpatialSource` reads `Position3` columns directly from entities with `Mesh`. It treats `SpatialStatic` meshes as stationary. Other systems querying this index see the mesh origins as points.
 
@@ -187,7 +189,21 @@ Both graphics backends honor glTF sampler mip filters. For `MSFT_texture_dds` te
 
 Models that reference the same external image URL share the decoded image and compatible GPU texture storage. Each material keeps its sampler settings, and the renderer releases shared storage after the last model using it unloads. Color and data sampling use separate texture allocations. Use a new URL when serving new content while models still reference the original image.
 
-The renderer keeps shared instance buffers across ticks and uses ECS page revisions to find changes. Position-only updates upload the affected positions, and adjacent changed ranges upload together. Models with identical geometry and compatible vertex layouts share vertex and index storage in both backends. While batches stay stable, WebGPU reuses recorded opaque draws and WebGL2 reuses a sorted draw list. See [Spatial culling](#spatial-culling) for how cameras select visible instances.
+The renderer reads mesh page revisions once per frame. When a whole page lies inside or outside a camera's frustum, the renderer can accept or reject it as a group. At the edges, it tests individual mesh spheres against the remaining planes. Each camera keeps its own visibility, render layers and LOD choices. See [Spatial culling](#spatial-culling) for how cameras select visible instances.
+
+For small workloads, the renderer updates existing instance slots in place. A larger scene can also use this path when cameras stay still and writes consistently touch only a small fraction of the mesh pages. A write to one row marks its entire page as changed, so grouping meshes that move together can reduce extraction work.
+
+Positions use a separate buffer so moving a mesh can leave its other attributes untouched. The renderer chooses the remaining fields from the components used by each model, including its LODs. Opaque materials only need RGB tint, while masks and blending also use alpha. Small batches can share a compatible format with a larger batch. Missing fields use identity rotation, unit scale and white tint.
+
+For larger updates, workers can count visible instances by model and pack them into separate ranges of the CPU buffers used for GPU uploads. New or growing batches use temporary storage until their upload ranges are ready. When every mesh on a visible page uses the same asset and distance LOD, workers can reserve a contiguous range for the whole page. If a page crosses a distance threshold, each mesh selects its own level.
+
+The renderer chooses between incremental updates and parallel packing automatically. Near the crossover it also considers the previous frame's visible instance count, so a narrow view can stay on the incremental path even in a large world. Visibility and LOD selection always use the current camera and mesh data.
+
+Finish changes to mesh components and any explicit structural commits before extraction begins. Projected-size LODs keep their existing slots so the renderer can preserve each camera's previous selection near a threshold.
+
+When packing in parallel, the renderer places meshes tagged with `SpatialStatic` at the start of each model batch. If the camera and those meshes stay unchanged, only the moving portion needs repacking and uploading. A change to a tagged mesh, its model or the camera refreshes the affected view.
+
+Models with identical geometry and compatible vertex layouts share vertex and index storage in both backends. While batches stay stable, WebGPU reuses recorded opaque draws and WebGL2 reuses a sorted draw list.
 
 Assign a different asset ID to `Mesh.asset` to replace an entity's model. Calling `assets.unload(id)` on the asset manager releases the model's graphics resources. Loading the same ID again restores its instances once the renderer prepares it.
 

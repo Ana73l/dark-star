@@ -1095,8 +1095,8 @@ export class PackedGrid3 implements SpatialStructure3<readonly PackedGrid3Change
 	}
 
 	/**
-	 * Selects cell-envelope culling when the occupied region is compact and page bounds would leave
-	 * most rows partially visible.
+	 * Selects cell traversal when many rows need individual plane tests. A narrow
+	 * view can skip most of the occupied cells even if some pages span the view.
 	 *
 	 * @param layer - Layer whose page and cell summaries are classified.
 	 * @param planes - Frustum plane equations.
@@ -1119,22 +1119,34 @@ export class PackedGrid3 implements SpatialStructure3<readonly PackedGrid3Change
 		) {
 			return false;
 		}
-		// Only pages crossing a plane benefit from cell culling. Stop as soon as
-		// either traversal wins, even when the remaining pages have mixed masks.
+		// Whole pages are cheap to publish. A view that misses most pages
+		// can still leave many scattered rows on its boundary. Prefer cells
+		// earlier there, provided the partial rows justify walking the grid
+		// and checking every overflow entry.
 		const half = count / 2;
+		const narrowLimit = Math.min(half, Math.max(4096, count / 4, volume * 2 + layer.overflowCount));
 		let partial = 0;
+		let outside = 0;
 		let resolved = 0;
 		for (let page = 0; page < pageCount; page++) {
-			if (pages.anyMask[page] & mask && classifyFrustum(planes, pages.bounds, page) > 0) {
-				partial += pages.counts[page];
+			const rows = pages.counts[page];
+			const active = pages.anyMask[page] & mask ? classifyFrustum(planes, pages.bounds, page) : 0;
+			if (active > 0) {
+				partial += rows;
 				if (partial > half) {
 					return true;
 				}
 			} else {
-				resolved += pages.counts[page];
-				if (resolved >= half) {
+				resolved += rows;
+				if (active < 0) {
+					outside += rows;
+				}
+				if (count - resolved <= narrowLimit || resolved - outside >= half) {
 					return false;
 				}
+			}
+			if (outside >= half && partial > narrowLimit) {
+				return true;
 			}
 		}
 		return false;
