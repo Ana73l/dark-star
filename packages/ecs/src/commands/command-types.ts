@@ -3,6 +3,13 @@ import type { Component, ComponentId } from '@dark-star/entities';
 /**
  * @internal
  *
+ * Worker packets store payload offsets as signed 32-bit byte addresses.
+ */
+export const MAX_COMMAND_BYTES = 0x7fff_ffff;
+
+/**
+ * @internal
+ *
  * Numeric operation codes used in command streams and worker packets.
  */
 export const CommandType = {

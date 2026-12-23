@@ -1,6 +1,7 @@
 {
 	"extends": "../../../tsconfig.build.json",
 	"compilerOptions": {
+		"lib": ["ESNext", "DOM"],
 		"outDir": "dist/cjs",
 		"module": "node16"
 	}

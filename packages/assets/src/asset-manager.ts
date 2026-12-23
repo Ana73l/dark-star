@@ -1,39 +1,56 @@
 import { assert } from '@dark-star/misc';
 
-import { StoreLoader, type AssetLoader, type RegisteredLoader } from './asset-loader';
+import { isAssetDescriptor, type AssetDependencies, type AssetDescriptor, type AssetType } from './asset-descriptor';
+import { StoreLoader, type AssetDescriptorLoader, type AssetLoader, type RegisteredLoader } from './asset-loader';
 import type { AssetId, AssetIds, AssetPaths, AssetSelection } from './asset-paths';
-import { AssetStatus, type AssetEntry } from './asset-state';
+import { AssetStatus, type AssetEntry, type DescriptorSource } from './asset-state';
 import { AssetStoreView, type AssetStore } from './asset-store';
+
+/** Asset IDs start at one and must fit in an unsigned 32-bit component field. */
+const MAX_ASSET_ID = 0xffff_ffff;
 
 /** Runtime shape used while replacing asset paths with numeric IDs. */
 type AssetIdGroup = {
 	readonly [name: string]: AssetId | AssetIdGroup;
 };
 
+/** A preload accepts either registered IDs or a group of new sources. */
+const containsSources = (value: AssetSelection | AssetPaths | AssetDescriptor | string): boolean => {
+	if (typeof value === 'number' || Array.isArray(value)) {
+		return false;
+	}
+
+	return typeof value === 'string' || isAssetDescriptor(value) || Object.values(value).some(containsSources);
+};
+
 /**
  * Assigns stable asset IDs and manages the lifecycle of decoded values.
  *
  * @remarks
- * Register URLs with {@link AssetManager.register}, then load the IDs you
- * need with {@link AssetManager.load} or {@link AssetManager.preload}. Each
- * group installed through {@link AssetManager.addLoaders} supplies a typed
- * store for reading ready values.
+ * Register URLs or descriptors with {@link AssetManager.register}, then load
+ * the IDs with {@link AssetManager.load} or {@link AssetManager.preload}.
+ * Both {@link AssetManager.addLoaders} and {@link AssetManager.addLoader}
+ * supply typed stores for reading ready values.
  *
- * One manager owns its IDs, URL registry, and loader groups. Use the same
+ * One manager owns its IDs, sources, and loader groups. Use the same
  * manager when loading or unloading an ID it assigned.
  */
 export class AssetManager implements Disposable {
 	/** Base used to resolve relative URLs during registration. */
 	readonly #baseURL: string | URL | undefined;
-	/** Load state for each ID assigned by this manager. */
-	readonly #entries = new Map<AssetId, AssetEntry>();
-	/** Existing IDs keyed by resolved URL, including its query and fragment. */
-	readonly #idsByURL = new Map<string, AssetId>();
+	/** IDs start at one. Each registration appends one slot to all three arrays. */
+	readonly #entries: AssetEntry[] = [];
+	/** Store that published each ready value, including values of `undefined`. */
+	readonly #owners: (AssetStoreView<unknown> | undefined)[] = [];
+	/** Decoded values shared by the manager's typed store views. */
+	readonly #values: unknown[] = [];
+	/** URLs use their resolved address. Descriptors use object identity. */
+	readonly #sources = new Map<string | AssetDescriptor, AssetEntry>();
 	/** Registered loader bindings keyed by lowercase extension. */
 	readonly #loaders = new Map<string, RegisteredLoader>();
+	/** Descriptor keys are case-sensitive and independent of file extensions. */
+	readonly #types = new Map<string, RegisteredLoader>();
 
-	/** Next positive ID to assign to a new URL. */
-	#nextId = 1;
 	/** Whether disposal has started and the manager is closed to new work. */
 	#disposed = false;
 
@@ -65,7 +82,7 @@ export class AssetManager implements Disposable {
 	public addLoaders<T>(loaders: Readonly<Record<string, AssetLoader<T>>>): AssetStore<T> {
 		assert(!this.#disposed, 'Asset manager is disposed');
 
-		const store = new AssetStoreView<T>();
+		const store = new AssetStoreView<T>(this.#owners, this.#values);
 		const additions = new Map<string, RegisteredLoader>();
 
 		for (const [extension, loader] of Object.entries(loaders)) {
@@ -75,7 +92,8 @@ export class AssetManager implements Disposable {
 				`A loader is already registered for .${key}`
 			);
 
-			additions.set(key, new StoreLoader(loader, store));
+			const decode = (entry: AssetEntry) => loader.load(new URL(entry.name));
+			additions.set(key, new StoreLoader(store, decode, loader.dispose?.bind(loader)));
 		}
 
 		for (const [key, load] of additions) {
@@ -86,16 +104,49 @@ export class AssetManager implements Disposable {
 	}
 
 	/**
-	 * Resolves asset paths and assigns their IDs.
+	 * Installs a loader for a descriptor type in this manager.
 	 *
 	 * @remarks
-	 * Paths that resolve to the same URL share an ID, including across calls
-	 * to this method. Register asset paths during setup and start loading later
+	 * The same type can produce different values in different managers. A
+	 * descriptor may be registered before its loader is installed. Install the
+	 * loader before loading any asset of that type.
+	 *
+	 * @param factory - Factory returned by {@link assetType}.
+	 * @param loader - Creates and optionally disposes the decoded value.
+	 * @returns A typed view of this loader's ready values.
+	 * @throws If the manager is disposed or the type already has a loader.
+	 */
+	public addLoader<TData extends object, TDependencies extends AssetDependencies<keyof TDependencies>, T>(
+		factory: AssetType<TData, TDependencies>,
+		loader: AssetDescriptorLoader<TData, TDependencies, T>
+	): AssetStore<T> {
+		assert(!this.#disposed, 'Asset manager is disposed');
+		assert(typeof factory === 'function' && typeof factory.type === 'string', 'Expected an asset type factory');
+		const { type } = factory;
+		assert(!this.#types.has(type), `A loader is already registered for ${type}`);
+
+		const store = new AssetStoreView<T>(this.#owners, this.#values);
+		const decode = (entry: AssetEntry) => {
+			assert(entry.source, 'Expected a descriptor source');
+			const { data, dependencies } = entry.source;
+			return loader.load(data as TData, dependencies as AssetIds<TDependencies>);
+		};
+		this.#types.set(type, new StoreLoader(store, decode, loader.dispose?.bind(loader)));
+		return store;
+	}
+
+	/**
+	 * Resolves asset paths and descriptors and assigns their IDs.
+	 *
+	 * @remarks
+	 * Paths that resolve to the same URL share an ID. Reusing the same descriptor
+	 * also reuses its ID, including when it appears in another asset's dependencies.
+	 * Register assets during setup and start loading later
 	 * with {@link AssetManager.load} or {@link AssetManager.preload}.
 	 *
 	 * @typeParam T - Shape of the asset paths to preserve in the result.
-	 * @param paths - Named URLs and optional nested groups.
-	 * @returns A tree with the same keys and an ID for each URL.
+	 * @param paths - Named URLs, descriptors and optional nested groups.
+	 * @returns A tree with the same keys and an ID for each asset.
 	 * @throws If the manager is disposed, a URL cannot be resolved, or the
 	 * `u32` ID range is exhausted.
 	 */
@@ -111,7 +162,7 @@ export class AssetManager implements Disposable {
 	 * @returns The {@link AssetStatus} for the ID, or `undefined` for an unknown ID.
 	 */
 	public status(id: AssetId): AssetStatus | undefined {
-		return this.#entries.get(id)?.status;
+		return this.#entries[id - 1]?.status;
 	}
 
 	/**
@@ -131,31 +182,13 @@ export class AssetManager implements Disposable {
 			return Promise.reject(new Error('Asset manager is disposed'));
 		}
 
-		const entry = this.#entries.get(id);
+		const entry = this.#entries[id - 1];
 		if (entry === undefined) {
 			return Promise.reject(new Error(`Unknown asset ID ${id}`));
 		}
 
-		if (entry.pending !== undefined) {
-			return entry.pending;
-		}
-
-		if (entry.status === AssetStatus.Ready) {
-			return Promise.resolve();
-		}
-
-		const loader = this.#loaders.get(entry.extension);
-		if (loader === undefined) {
-			entry.status = AssetStatus.Failed;
-			return Promise.reject(new Error(`No loader registered for ${entry.url}`));
-		}
-
-		const pending: Promise<void> = Promise.resolve().then(() =>
-			this.#loadEntry(id, entry, loader, pending)
-		);
-		entry.pending = pending;
-		entry.status = AssetStatus.Loading;
-		return pending;
+		entry.direct = true;
+		return this.#load(entry);
 	}
 
 	/**
@@ -168,26 +201,42 @@ export class AssetManager implements Disposable {
 	 * @param selection - An ID, a registered group, or an array of selections.
 	 * @returns A promise that resolves after every selected value is ready.
 	 */
-	public async preload(selection: AssetSelection): Promise<void> {
+	public preload(selection: AssetSelection): Promise<void>;
+
+	/**
+	 * Registers and loads a group of sources in one call.
+	 *
+	 * @param paths - Named descriptors, URLs and optional nested groups.
+	 * @returns The same tree of IDs as {@link AssetManager.register} once the assets are ready.
+	 */
+	public preload<const T extends AssetPaths>(paths: T): Promise<AssetIds<T>>;
+
+	public async preload(selection: AssetSelection | AssetPaths): Promise<void | AssetSelection> {
+		const ids = containsSources(selection) ? this.register(selection as AssetPaths) : undefined;
 		const loads: Promise<void>[] = [];
-		this.#collectLoads(selection, loads);
+		this.#collectLoads(ids ?? (selection as AssetSelection), loads);
 		await Promise.all(loads);
+		return ids;
 	}
 
 	/**
 	 * Releases a ready value or invalidates its current load.
 	 *
 	 * @remarks
-	 * The ID remains registered and can be loaded again. Any decoder still
-	 * running can finish, and its result is discarded and disposed.
+	 * The ID remains registered and can be loaded again. A dependency stays
+	 * ready while a parent uses it. Any decoder still running can finish,
+	 * and its result is discarded and disposed.
 	 *
 	 * @param id - Handle to unload. Unknown IDs are ignored.
 	 * @throws If the ready value's loader throws while disposing of it.
 	 */
 	public unload(id: AssetId): void {
-		const entry = this.#entries.get(id);
+		const entry = this.#entries[id - 1];
 		if (entry !== undefined) {
-			this.#unloadEntry(id, entry);
+			entry.direct = false;
+			if (entry.users === 0) {
+				this.#unloadEntry(entry);
+			}
 		}
 	}
 
@@ -209,17 +258,22 @@ export class AssetManager implements Disposable {
 		this.#disposed = true;
 		const errors: unknown[] = [];
 
-		for (const [id, entry] of this.#entries) {
-			try {
-				this.#unloadEntry(id, entry);
-			} catch (error) {
-				errors.push(error);
+		for (const entry of this.#entries) {
+			entry.direct = false;
+			if (entry.users === 0 || entry.status === AssetStatus.Loading) {
+				try {
+					this.#unloadEntry(entry);
+				} catch (error) {
+					errors.push(error);
+				}
 			}
 		}
 
-		this.#entries.clear();
-		this.#idsByURL.clear();
+		this.#entries.length = 0;
+		this.#trimStores();
+		this.#sources.clear();
 		this.#loaders.clear();
+		this.#types.clear();
 
 		if (errors.length > 0) {
 			throw new AggregateError(errors, 'Asset disposal failed');
@@ -235,57 +289,84 @@ export class AssetManager implements Disposable {
 		this.dispose();
 	}
 
-	/**
-	 * Walks a group of asset paths and preserves its structure while assigning IDs.
-	 *
-	 * @param paths - Current group of named URLs or nested groups.
-	 * @returns Group populated with IDs and any nested groups.
-	 */
+	/** Preserves nested groups, stopping at URL and descriptor leaves. */
 	#registerGroup(paths: AssetPaths): AssetIdGroup {
 		return Object.fromEntries(
-			Object.entries(paths).map(([name, value]) => [
-				name,
-				typeof value === 'string' ? this.#registerPath(value) : this.#registerGroup(value)
-			] as const)
+			Object.entries(paths).map(([name, value]) => {
+				if (typeof value === 'string') {
+					return [name, this.#registerPath(value).id];
+				}
+
+				assert(value !== null && typeof value === 'object', `Expected a URL, descriptor or group for ${name}`);
+				return [name, isAssetDescriptor(value) ? this.#registerDescriptor(value).id : this.#registerGroup(value)];
+			})
 		);
 	}
 
-	/**
-	 * Resolves a URL and creates a load record when the URL first appears.
-	 *
-	 * @param path - URL from a leaf in the asset path tree.
-	 * @returns The existing or newly assigned ID for the resolved URL.
-	 */
-	#registerPath(path: string): AssetId {
+	/** Resolves the URL before looking up its ID, including query and fragment. */
+	#registerPath(path: string): AssetEntry {
 		const url = new URL(path, this.#baseURL);
-		const existing = this.#idsByURL.get(url.href);
+		const existing = this.#sources.get(url.href);
 		if (existing !== undefined) {
 			return existing;
 		}
 
-		assert(this.#nextId <= 0xffff_ffff, 'Asset ID space is exhausted');
-
 		const filename = url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
 		const dot = filename.lastIndexOf('.');
 		const extension = dot === -1 ? '' : filename.slice(dot + 1).toLowerCase();
-		const id = this.#nextId++;
-
-		this.#entries.set(id, {
-			url: url.href,
-			extension,
-			status: AssetStatus.Unloaded,
-			pending: undefined
-		});
-		this.#idsByURL.set(url.href, id);
-		return id;
+		return this.#register(url.href, extension);
 	}
 
-	/**
-	 * Starts or joins the load for each leaf of a selection.
-	 *
-	 * @param selection - Current ID or group to visit.
-	 * @param loads - Accumulator for the promises returned by the manager.
-	 */
+	/** Registers only declared dependencies and preserves the loader's named input shape. */
+	#registerDescriptor(descriptor: AssetDescriptor): AssetEntry {
+		const existing = this.#sources.get(descriptor);
+		if (existing !== undefined) {
+			return existing;
+		}
+
+		const inputs: AssetEntry[] = [];
+		const resolve = (child: AssetDescriptor) => {
+			const entry = this.#registerDescriptor(child);
+			inputs.push(entry);
+			return entry.id;
+		};
+		const dependencies = Object.entries(descriptor.dependencies ?? {}).map(([key, child]) => {
+			if (child === undefined) {
+				return [key, undefined];
+			}
+
+			return [key, isAssetDescriptor(child) ? resolve(child) : Object.freeze(child.map(resolve))];
+		});
+
+		return this.#register(descriptor, undefined, {
+			data: descriptor.data,
+			dependencies: Object.freeze(Object.fromEntries(dependencies)),
+			inputs
+		});
+	}
+
+	/** URLs and generated assets share one manager-local u32 ID space. */
+	#register(key: string | AssetDescriptor, extension?: string, source?: DescriptorSource): AssetEntry {
+		assert(this.#entries.length < MAX_ASSET_ID, 'Asset ID space is exhausted');
+		const entry: AssetEntry = {
+			id: this.#entries.length + 1,
+			name: typeof key === 'string' ? key : key.type,
+			extension,
+			source,
+			direct: false,
+			users: 0,
+			loader: undefined,
+			status: AssetStatus.Unloaded,
+			pending: undefined
+		};
+		this.#entries.push(entry);
+		this.#owners.push(undefined);
+		this.#values.push(undefined);
+		this.#sources.set(key, entry);
+		return entry;
+	}
+
+	/** Starts or joins the load for each leaf of a selection. */
 	#collectLoads(selection: AssetSelection, loads: Promise<void>[]): void {
 		if (typeof selection === 'number') {
 			loads.push(this.load(selection));
@@ -297,33 +378,55 @@ export class AssetManager implements Disposable {
 		}
 	}
 
+	/** Starts or joins a load without giving an implicit dependency a direct owner. */
+	#load(entry: AssetEntry): Promise<void> {
+		if (entry.pending !== undefined) {
+			return entry.pending;
+		}
+
+		if (entry.status === AssetStatus.Ready) {
+			return Promise.resolve();
+		}
+
+		const loader = entry.extension === undefined
+			? this.#types.get(entry.name)
+			: this.#loaders.get(entry.extension);
+		if (loader === undefined) {
+			entry.status = AssetStatus.Failed;
+			entry.direct = false;
+			return Promise.reject(new Error(`No loader registered for ${entry.name}`));
+		}
+
+		const pending: Promise<void> = Promise.resolve().then(() => this.#loadEntry(entry, loader, pending));
+		entry.pending = pending;
+		entry.status = AssetStatus.Loading;
+		return pending;
+	}
+
 	/**
-	 * Runs a registered loader and finalizes the state of its load attempt.
-	 *
-	 * @remarks
-	 * The pending promise identifies the attempt. Only the current attempt
-	 * can update failure state or clear the pending promise.
-	 *
-	 * @param id - Asset ID the loader will publish under.
-	 * @param entry - Load record for the ID.
-	 * @param loader - Registered binding for the asset's extension.
-	 * @param pending - Promise shared by callers of this attempt.
-	 * @returns A promise that resolves after publication or rejects on failure.
+	 * Resolves the inputs before calling the loader. Only the current load
+	 * attempt can publish its result, update failure state or clear the promise.
 	 */
-	async #loadEntry(
-		id: AssetId,
-		entry: AssetEntry,
-		loader: RegisteredLoader,
-		pending: Promise<void>
-	): Promise<void> {
+	async #loadEntry(entry: AssetEntry, loader: RegisteredLoader, pending: Promise<void>): Promise<void> {
+		assert(entry.pending === pending, `Load invalidated for ${entry.name}`);
+		const inputs = entry.source?.inputs;
 		try {
-			assert(entry.pending === pending, `Load invalidated for ${entry.url}`);
-			await loader.load(id, entry, pending);
+			if (inputs?.length) {
+				await Promise.all(inputs.map((input) => {
+					input.users++;
+					return this.#load(input);
+				}));
+				assert(entry.pending === pending, `Load invalidated for ${entry.name}`);
+			}
+
+			await loader.load(entry, pending);
 		} catch (error) {
 			if (entry.pending === pending) {
 				entry.status = AssetStatus.Failed;
+				entry.direct = false;
 			}
 
+			this.#releaseInputs(inputs);
 			throw error;
 		} finally {
 			if (entry.pending === pending) {
@@ -332,20 +435,56 @@ export class AssetManager implements Disposable {
 		}
 	}
 
-	/**
-	 * Resets the load state before releasing a ready value through its loader.
-	 *
-	 * @param id - Asset ID to release from its typed store.
-	 * @param entry - Load record whose current attempt is being invalidated.
-	 */
-	#unloadEntry(id: AssetId, entry: AssetEntry): void {
-		const wasReady = entry.status === AssetStatus.Ready;
-
+	/** Resets the load state before releasing a ready value through its loader. */
+	#unloadEntry(entry: AssetEntry): void {
+		const loader = entry.loader;
+		entry.loader = undefined;
 		entry.pending = undefined;
 		entry.status = AssetStatus.Unloaded;
 
-		if (wasReady) {
-			this.#loaders.get(entry.extension)?.release(id);
+		if (loader !== undefined) {
+			try {
+				loader.release(entry.id);
+			} finally {
+				this.#releaseInputs(entry.source?.inputs);
+			}
 		}
+	}
+
+	/** Each attempt owns its inputs until it fails or its published value is released. */
+	#releaseInputs(inputs?: readonly AssetEntry[]): void {
+		if (inputs === undefined) {
+			return;
+		}
+
+		let errors: unknown[] | undefined;
+		for (const input of inputs) {
+			input.users--;
+			if (input.users === 0 && !input.direct && input.status !== AssetStatus.Failed) {
+				try {
+					this.#unloadEntry(input);
+				} catch (error) {
+					(errors ??= []).push(error);
+				}
+			}
+		}
+
+		if (this.#disposed && this.#entries.length === 0) {
+			this.#trimStores();
+		}
+
+		if (errors) {
+			throw new AggregateError(errors, 'Asset dependency disposal failed');
+		}
+	}
+
+	/** Keep inputs of unfinished decoders addressable until their final release. */
+	#trimStores(): void {
+		let length = this.#owners.length;
+		while (length > 0 && this.#owners[length - 1] === undefined) {
+			length--;
+		}
+		this.#owners.length = length;
+		this.#values.length = length;
 	}
 }

@@ -97,6 +97,8 @@ const VIEW_BINDING = 0;
 const DRAW_BINDING = 1;
 const POSITION_LOCATION = 5;
 const MIN_MULTI_DRAWS = 4;
+/** Multi-draw stores each index buffer byte offset in an Int32Array. */
+const MAX_MULTI_DRAW_OFFSET = 0x7fff_ffff;
 
 const srgb = (value: number): number =>
 	value < 0.0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055;
@@ -605,14 +607,14 @@ class WebGlBackend implements GraphicsBackend {
 					other.source.indexFormat !== indexFormat ||
 					other.vertex.slab !== geometry.vertex.slab ||
 					other.index?.slab !== geometry.index?.slab ||
-					(other.index?.offset ?? 0) > 0x7fff_ffff
+					(other.index?.offset ?? 0) > MAX_MULTI_DRAW_OFFSET
 				) {
 					break;
 				}
 				end++;
 			}
 
-			if (end - start >= MIN_MULTI_DRAWS && (geometry.index?.offset ?? 0) <= 0x7fff_ffff) {
+			if (end - start >= MIN_MULTI_DRAWS && (geometry.index?.offset ?? 0) <= MAX_MULTI_DRAW_OFFSET) {
 				const commands = new DrawCommands(end - start);
 				for (let index = start; index < end; index++) {
 					const { batch, instances, primitive } = draws[index];

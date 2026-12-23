@@ -10,7 +10,7 @@ import { component, i32, u32 } from '@dark-star/ecs';
  */
 export const Sprite2 = component({ sprite: u32 }).meta({
 	displayName: '2D Sprite',
-	name: '@dark-star/render-components/Sprite2',
+	name: '@dark-star/graphics/Sprite2',
 	description: 'References a sprite asset for an entity with a 2D transform.'
 });
 
@@ -24,7 +24,7 @@ export const Sprite2 = component({ sprite: u32 }).meta({
  */
 export const DrawOrder2 = component({ order: i32 }).meta({
 	displayName: '2D Draw Order',
-	name: '@dark-star/render-components/DrawOrder2',
+	name: '@dark-star/graphics/DrawOrder2',
 	description: 'Stores the relative draw order of a 2D renderable within a view.'
 });
 
@@ -38,7 +38,7 @@ export const DrawOrder2 = component({ order: i32 }).meta({
  */
 export const TileMap2 = component({ map: u32 }).meta({
 	displayName: '2D Tile Map',
-	name: '@dark-star/render-components/TileMap2',
+	name: '@dark-star/graphics/TileMap2',
 	description: 'References a tile map and places it through the entity’s 2D transform.'
 });
 
@@ -52,6 +52,6 @@ export const TileMap2 = component({ map: u32 }).meta({
  */
 export const Text2 = component({ layout: u32 }).meta({
 	displayName: '2D Text',
-	name: '@dark-star/render-components/Text2',
+	name: '@dark-star/graphics/Text2',
 	description: 'References text layout data for an entity with a 2D transform.'
 });

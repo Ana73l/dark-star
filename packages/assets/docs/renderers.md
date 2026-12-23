@@ -179,4 +179,4 @@ export const BabylonModelAssets = resource(
 );
 ```
 
-Register paths through the world-local manager and put their IDs into `Mesh.asset` when spawning renderable entities. A rendering system can declare `read(ThreeModelAssets)` or `read(BabylonModelAssets)` and pass an ID from its mesh column to `models.get(mesh.asset[row])`. The same component field works with either backend. [Render components](/dark-star/plugins/render-components/) · [Assets plugin setup](/dark-star/plugins/assets/)
+Register paths through the world-local manager and put their IDs into `Mesh.asset` when spawning renderable entities. A rendering system can declare `read(ThreeModelAssets)` or `read(BabylonModelAssets)` and pass an ID from its mesh column to `models.get(mesh.asset[row])`. The same component field works with either backend. [Graphics](/dark-star/plugins/graphics/) · [Assets plugin setup](/dark-star/plugins/assets/)

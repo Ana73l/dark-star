@@ -1,0 +1,213 @@
+---
+title: '@dark-star/graphics'
+description: Build procedural meshes and materials and share 2D and 3D render components across ECS systems.
+---
+
+import InstallTabs from '../../../components/InstallTabs.astro';
+
+`@dark-star/graphics` provides shared entity data for 2D and 3D rendering. Gameplay systems and renderers can use the same mesh handles, lights, and animation settings. The package also builds procedural meshes from simple shapes or custom vertex buffers.
+
+## Install
+
+Add the package to a project that already uses `@dark-star/ecs` and [`@dark-star/assets`](/dark-star/plugins/assets/).
+
+<InstallTabs packages="@dark-star/graphics" />
+
+Install the package and its peer dependencies together in a new project.
+
+<InstallTabs packages="@dark-star/ecs @dark-star/assets @dark-star/graphics" />
+
+## Usage
+
+Pass `Graphics` to `addPlugin()` before building the world. Import the render descriptors from `@dark-star/graphics` to use them in entities and queries. Register the transforms your renderer uses alongside it, such as [`Transforms2`](/dark-star/plugins/transforms2/) or [`Transforms3`](/dark-star/plugins/transforms3/).
+
+```js
+import { createWorld, EntityCommands } from '@dark-star/ecs';
+import { Graphics, PerspectiveCamera3 } from '@dark-star/graphics';
+
+const world = await createWorld()
+	.addPlugin(Graphics)
+	.build();
+
+await world.execute([EntityCommands], (commands) => {
+	commands.spawn([PerspectiveCamera3], (camera) => {
+		camera.fovY = Math.PI / 3;
+		camera.near = 0.1;
+		camera.far = 100;
+	});
+});
+```
+
+Pair the projection with a position and rotation to place the camera in the world. The renderer owns the output and supplies the numeric handles for assets and runtime state. Install `Graphics` in the shared bootstrap when building a multithreaded world. [Multithreading](/dark-star/guides/ecs/threading/)
+
+## Procedural meshes
+
+A mesh pairs geometry with a material. For a single shape, pass both to `mesh(geometry, material)`. For a model with several parts, call `mesh()` and add each part in its own local position. The builder's `build()` method takes a snapshot, so later edits to the builder leave the finished mesh unchanged.
+
+A rover can reuse the same wheel four times. Each wheel needs its own position, while all four share the same vertices and rubber material.
+
+```js
+import { AssetManager } from '@dark-star/assets';
+import { cylinder, material, mesh, registerGraphicsLoaders } from '@dark-star/graphics';
+
+const assets = new AssetManager();
+const stores = registerGraphicsLoaders(assets);
+const paint = material({ color: 0x4466cc, metallic: 0.4, roughness: 0.25 });
+const rubber = material({ color: 0x242424, roughness: 0.95 });
+const tire = cylinder({ radius: 0.4, height: 0.25 });
+const wheel = mesh(tire, rubber)
+	.rotateZ(Math.PI / 2);
+
+const rover = mesh()
+	.box({ width: 1.5, height: 0.5, depth: 3, position: [0, 0.6, 0] }, paint)
+	.add(wheel.translate(-0.875, 0.4, -1))
+	.add(wheel.translate(0.875, 0.4, -1))
+	.add(wheel.translate(-0.875, 0.4, 1))
+	.add(wheel.translate(0.875, 0.4, 1))
+	.build();
+
+const { roverId } = await assets.preload({ roverId: rover });
+const parts = stores.meshes.get(roverId)?.parts;
+```
+
+`Graphics` registers ECS components. Call `registerGraphicsLoaders(assets)` once per asset manager to install the CPU loaders. Declaring a shape records its dimensions, and loading the mesh generates the vertex buffers. To defer that work, use `const ids = assets.register({ rover })` first and `await assets.load(ids.rover)` when the mesh is needed.
+
+Each loaded part contains a geometry ID, a material ID, and a column-major transform. Use `stores.geometries.get(part.geometry)` and `stores.materials.get(part.material)` to read the corresponding values. IDs belong to the manager that loaded them. A renderer needs to support these stores to draw the mesh.
+
+Call `assets.unload(roverId)` to release the rover. The manager keeps its geometry, materials, and textures alive while another loaded asset still uses them. Call `assets.dispose()` when the application is finished with the manager.
+
+### Shapes and placement
+
+Each shape has a standalone factory and a matching builder method. For example, `box(options)` creates reusable geometry, while `.box(options, paint)` adds a painted box to the mesh. Use `.add(geometry, material)` to reuse a shape or `.add(meshDescriptor)` to include an entire mesh with its existing materials.
+
+| Shape | Dimensions and subdivisions | Orientation |
+| --- | --- | --- |
+| `box()` | `width`, `height`, `depth` | Centered on the origin with flat faces. |
+| `sphere()` | `radius`, `segments`, `rings` | The poles lie on Y. |
+| `cylinder()` | `radius`, `height`, `segments` | Closed at both ends along Y. |
+| `cone()` | `radius`, `height`, `segments` | Flat base with the tip pointing up along Y. |
+| `capsule()` | `radius`, `height`, `segments`, `rings` | `height` measures the straight section along Y. The caps add two radii. |
+| `plane()` | `width`, `depth` | Horizontal surface facing +Y. |
+| `quad()` | `width`, `height` | Vertical surface facing +Z. |
+| `torus()` | `radius`, `tubeRadius`, `segments`, `tubeSegments` | Ring around Y. The main radius reaches the center of the tube. |
+
+Width, height, and depth default to 1. Round shapes default to a radius of 0.5 and 32 segments. Spheres use 16 rings and capsules use 8 per hemisphere. The torus uses 12 tube segments and a tube radius equal to a quarter of the main radius.
+
+Supply `scale`, `rotation`, and `position` on a shape to apply them in that order. Scale accepts a nonzero number or an XYZ tuple. Rotation uses an XYZW quaternion, and position uses an XYZ tuple.
+
+For a reusable placement, call `scale()`, `rotateX()`, `rotateY()`, `rotateZ()`, or `translate()` on a shape or finished mesh. Each operation returns a new descriptor and applies after the previous operation. Rotation angles are in radians. A mesh keeps the placement on each part, while loading a transformed shape directly produces transformed vertices and new bounds.
+
+### Materials and textures
+
+`material()` describes a lit surface with metallic and roughness values from 0 to 1. The default material is white, nonmetallic, and fully rough. Use `unlit()` for surfaces such as indicator lights that keep their base color regardless of scene lighting.
+
+```js
+import { material, texture, unlit } from '@dark-star/graphics';
+
+const paint = material({
+	color: 0x5588ff,
+	baseColorTexture: texture('/textures/paint.png'),
+	normalTexture: texture('/textures/paint-normal.png'),
+	roughness: 0.4
+});
+const indicator = unlit({ color: [1, 0.25, 0, 1] });
+```
+
+Packed `0xRRGGBB` colors use sRGB. Loading converts them to linear RGB. Tuples use linear RGB or RGBA values from 0 to 1, with alpha defaulting to 1. A material sets the shared color, while the `Tint` component lets an individual entity vary it.
+
+Both material types accept `baseColorTexture` and `doubleSided`. Lit materials also accept `emissive`, `emissiveTexture`, `metallicRoughnessTexture`, `normalTexture`, and `occlusionTexture`. Reuse a texture descriptor across materials to load the image once per manager.
+
+`texture(url)` and `model(url)` store the supplied URL string. Install decoders with `assets.addLoader(TextureType, loader)` or `assets.addLoader(ModelType, loader)` before loading those assets. Plain URL strings in `assets.register()` still use the manager's extension-based loaders.
+
+### Custom geometry
+
+`geometry()` wraps tightly packed typed arrays, so an application that already generates vertices can share its buffers with the asset manager. Keep the arrays unchanged for as long as the descriptor or loaded geometry is in use.
+
+```js
+import { geometry, mesh, unlit } from '@dark-star/graphics';
+
+const triangle = geometry({
+	positions: Float32Array.of(-1, 0, 0, 1, 0, 0, 0, 1, 0),
+	uvs: Float32Array.of(0, 1, 1, 1, 0.5, 0)
+});
+const marker = mesh(triangle, unlit({ color: 0xff9900 }));
+```
+
+`positions` holds XYZ triples. Optional `Float32Array` attributes provide XYZ normals, XYZW tangents, UV pairs in `uvs` and `uvs2`, and linear RGBA vertex colors in `colors`. Each attribute must have one entry per vertex.
+
+Supply `indices` as a `Uint16Array` or `Uint32Array` of triangle triples in counterclockwise order when viewed from the front. Without indices, each group of three consecutive vertices forms a triangle. The loader checks the buffers and computes `bounds.min` and `bounds.max` from the positions.
+
+## Components
+
+Components with fields use [structure of arrays (SoA)](/dark-star/guides/ecs/components/#structure-of-arrays-components). Tags and relationships are labeled in the tables.
+
+### Visibility and color
+
+| Component | Fields | Meaning |
+| --- | --- | --- |
+| `RenderLayers` | `mask: u32` | A view includes the entity when its mask shares a bit with this mask. |
+| `Tint` | `r`, `g`, `b`, `a: f32` | Linear RGB and opacity multipliers. Use `1` for each channel to preserve the source color. |
+
+### Sprites, tile maps, and text
+
+| Component | Fields | Meaning |
+| --- | --- | --- |
+| `Sprite2` | `sprite: u32` | Sprite asset drawn using the entity's 2D transform. |
+| `DrawOrder2` | `order: i32` | Relative draw order within the 2D view and pass. Lower values draw first. |
+| `TileMap2` | `map: u32` | Tile map data, including its grid, layers, and tileset references. |
+| `Text2` | `layout: u32` | Laid-out text data with glyph positions and font references. |
+| `Billboard3` | `sprite: u32`, `facing: u8` | Sprite drawn in 3D. Set `facing` to `BillboardFacing.Camera` or `BillboardFacing.Upright`. |
+
+Pair `Sprite2` with [`Position2`](/dark-star/plugins/transforms2/#position2) for 2D rendering. Pair `Billboard3` with [`Position3`](/dark-star/plugins/transforms3/#position3) to place a sprite in a 3D scene. The two components can reference the same sprite asset. `BillboardFacing.Upright` preserves the scene's up axis as the sprite turns toward the camera.
+
+### Meshes, models, and materials
+
+| Component | Fields | Meaning |
+| --- | --- | --- |
+| `Mesh` | `asset: u32` | Handle to a single mesh or a multi-part model. The entity supplies the root transform. |
+| `MaterialOverride3` | `materialSet: u32` | Material handles keyed by the asset's material slots. Slots without an override retain their default materials. |
+| `TransformParent3` | Relationship | Links a child to the parent whose transform it inherits. |
+
+Place `Mesh` on a root entity to render an asset's parts together. The asset holds its mesh nodes, local transforms, and default material slots. A part controlled independently by gameplay can use its own entity with `Mesh` and `TransformParent3(parent)`. Use the parent's registered entity ID, give each child one transform parent, and keep the hierarchy acyclic. Material values and texture handles live in the renderer's material assets. Use `Tint` for a color multiplier that varies per instance.
+
+### Cameras
+
+| Component | Fields | Meaning |
+| --- | --- | --- |
+| `ActiveCamera` | Tag | Selects a camera for presentation. |
+| `CameraViewport` | `x`, `y`, `width`, `height: f32`, `order: i32` | Normalized output rectangle and draw order for cameras sharing an output. |
+| `OrthographicCamera2` | `height: f32` | Visible vertical span in world units for a 2D view. |
+| `PerspectiveCamera3` | `fovY`, `near`, `far: f32` | Vertical field of view in radians and clipping distances in world units. |
+| `OrthographicCamera3` | `height`, `near`, `far: f32` | Visible vertical span and clipping distances in world units. |
+
+Attach the matching transform components to set the camera's position and orientation. The viewport aspect ratio determines the horizontal extent of the projection.
+
+For renderers with viewport support, add `CameraViewport` to the camera entity. Measure `x` and `y` from the top-left corner of the output. For example, `x = 0.5`, `y = 0`, `width = 0.5`, and `height = 1` cover the right half of the output. Lower `order` values draw first. Omit the component for a full-output view at order `0`.
+
+### Lights and shadows
+
+| Component | Fields | Meaning |
+| --- | --- | --- |
+| `Light3` | `r`, `g`, `b`, `intensity: f32` | Linear RGB color and light strength. |
+| `DirectionalLight3` | Tag | Light with a direction set by the entity's rotation. |
+| `PointLight3` | `range: f32` | Light from the entity's position with a distance cutoff in world units. |
+| `SpotLight3` | `range`, `innerCone`, `outerCone: f32` | Cone from the entity's position and rotation. Cone angles are half-angles in radians. |
+| `ShadowCaster3` | Tag | Makes a renderable eligible to cast shadows. |
+| `LightShadow3` | `mapSize: u16`, `depthBias`, `normalBias: f32` | Shadow map edge length in texels, depth comparison bias, and world-space normal offset. |
+
+Use `Light3` with one light kind. Set `LightShadow3` on the light entity and `ShadowCaster3` on the entities that should appear in its shadow pass.
+
+### Animation and particles
+
+| Component | Fields | Meaning |
+| --- | --- | --- |
+| `AnimationPlayback` | `clip: u32`, `startTime: f64`, `startOffset`, `speed: f32`, `loop: bool` | Clip handle, playback clock anchor in seconds, clip offset in seconds, rate multiplier, and repeat flag. |
+| `SkinPose3` | `pose: u32` | Joint pose supplied by an animation or procedural system. |
+| `MorphWeights3` | `weights: u32` | Weight buffer ordered by the asset's morph targets. |
+| `ParticleEmitter` | `effect: u32`, `rateScale: f32`, `emitting: bool` | Particle effect, emission rate multiplier, and whether to emit new particles. |
+
+`AnimationPlayback` can reference a sprite, model-node, or skeletal clip. Set `startTime` from the clock the renderer uses to sample the clip. This keeps the playback anchor stable as the clock advances and lets instances start at different offsets. `SkinPose3` and `MorphWeights3` let systems supply deformation data directly through renderer resources.
+
+## API reference
+
+[`@dark-star/graphics` API reference](/dark-star/api/dark-star/graphics/)

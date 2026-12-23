@@ -6,7 +6,7 @@ import {
 import type { Archetype, Column, Component, DataComponent, EntityId, RelationshipComponent } from '@dark-star/entities';
 import type { ComponentEditValue, EntitySpawnBatch } from '@dark-star/entities/internal';
 
-import type { ComponentResolver } from './command-types';
+import { MAX_COMMAND_BYTES, type ComponentResolver } from './command-types';
 
 /**
  * @internal
@@ -405,7 +405,7 @@ export class SpawnBatch implements EntitySpawnBatch {
 	 * @returns The backing storage available for the batch.
 	 */
 	#ensureCapacity(count: number, layout: SpawnLayout): SpawnStorage {
-		assert(count * layout.stride <= 0x7fff_ffff, 'Spawn payload is too large');
+		assert(count * layout.stride <= MAX_COMMAND_BYTES, 'Spawn payload is too large');
 
 		const previous = this.#storage;
 		const compatible = previous?.layout.matches(layout);
@@ -414,7 +414,7 @@ export class SpawnBatch implements EntitySpawnBatch {
 		}
 
 		const capacity = compatible
-			? Math.max(count, Math.min(previous!.capacity * 2, Math.floor(0x7fff_ffff / Math.max(1, layout.stride))))
+			? Math.max(count, Math.min(previous!.capacity * 2, Math.floor(MAX_COMMAND_BYTES / Math.max(1, layout.stride))))
 			: count;
 		const storage = layout.allocate(capacity);
 		if (this.count > 0) {

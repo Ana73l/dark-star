@@ -10,7 +10,7 @@ import { component, f32, tag, u16 } from '@dark-star/ecs';
  */
 export const Light3 = component({ r: f32, g: f32, b: f32, intensity: f32 }).meta({
 	displayName: '3D Light',
-	name: '@dark-star/render-components/Light3',
+	name: '@dark-star/graphics/Light3',
 	description: 'Stores linear RGB color and intensity shared by all 3D light kinds.'
 });
 
@@ -23,7 +23,7 @@ export const Light3 = component({ r: f32, g: f32, b: f32, intensity: f32 }).meta
  */
 export const DirectionalLight3 = tag().meta({
 	displayName: '3D Directional Light',
-	name: '@dark-star/render-components/DirectionalLight3',
+	name: '@dark-star/graphics/DirectionalLight3',
 	description: 'Marks a light that casts parallel rays along its entity’s orientation.'
 });
 
@@ -36,7 +36,7 @@ export const DirectionalLight3 = tag().meta({
  */
 export const PointLight3 = component({ range: f32 }).meta({
 	displayName: '3D Point Light',
-	name: '@dark-star/render-components/PointLight3',
+	name: '@dark-star/graphics/PointLight3',
 	description: 'Stores the distance cutoff of a light that radiates from a 3D position.'
 });
 
@@ -51,7 +51,7 @@ export const PointLight3 = component({ range: f32 }).meta({
  */
 export const SpotLight3 = component({ range: f32, innerCone: f32, outerCone: f32 }).meta({
 	displayName: '3D Spot Light',
-	name: '@dark-star/render-components/SpotLight3',
+	name: '@dark-star/graphics/SpotLight3',
 	description: 'Stores a spotlight’s distance cutoff and inner and outer cone half-angles.'
 });
 
@@ -64,7 +64,7 @@ export const SpotLight3 = component({ range: f32, innerCone: f32, outerCone: f32
  */
 export const ShadowCaster3 = tag().meta({
 	displayName: '3D Shadow Caster',
-	name: '@dark-star/render-components/ShadowCaster3',
+	name: '@dark-star/graphics/ShadowCaster3',
 	description: 'Marks a renderable as eligible to appear in shadow passes.'
 });
 
@@ -78,6 +78,6 @@ export const ShadowCaster3 = tag().meta({
  */
 export const LightShadow3 = component({ mapSize: u16, depthBias: f32, normalBias: f32 }).meta({
 	displayName: '3D Light Shadow',
-	name: '@dark-star/render-components/LightShadow3',
+	name: '@dark-star/graphics/LightShadow3',
 	description: 'Stores shadow-map resolution and depth and normal bias for a 3D light.'
 });

@@ -3,7 +3,7 @@ import { archetype } from '@dark-star/entities';
 import type { Archetype, Component, ComponentId, ComponentWriteData, EntityId, Registry, SpawnShape } from '@dark-star/entities';
 
 import { CommandPayloadCodec, NO_PAYLOAD } from './command-payloads';
-import { CommandType } from './command-types';
+import { CommandType, MAX_COMMAND_BYTES } from './command-types';
 import type { ComponentResolver } from './command-types';
 import { ComponentEditList } from './component-edits';
 import { SpawnBatch, SpawnLayout } from './spawn-batch';
@@ -34,6 +34,14 @@ type EntityDiff = {
  * Byte size of the packet header holding record count and stride.
  */
 const COMMAND_HEADER_BYTES = 8;
+
+/**
+ * @internal
+ *
+ * Largest batch size encodable in a spawn record's unsigned 32-bit count.
+ */
+const MAX_SPAWN_COUNT = 0xffff_ffff;
+
 /**
  * @internal
  *
@@ -405,7 +413,7 @@ export class CommandStream {
 			}
 		}
 
-		assert(size <= 0x7fff_ffff, 'Command packet is too large');
+		assert(size <= MAX_COMMAND_BYTES, 'Command packet is too large');
 		const buffer = new SharedArrayBuffer(size);
 		const view = new DataView(buffer);
 		const bytes = new Uint8Array(buffer);
@@ -441,7 +449,7 @@ export class CommandStream {
 				continue;
 			}
 
-			assert(entity.count <= 0xffff_ffff, 'Spawn count exceeds the worker packet limit');
+			assert(entity.count <= MAX_SPAWN_COUNT, 'Spawn count exceeds the worker packet limit');
 			view.setInt32(offset + COMMAND_TYPE_OFFSET, CommandType.SpawnBatch, LITTLE_ENDIAN);
 			view.setInt32(offset + COMMAND_PAYLOAD_OFFSET, spawnOffset, LITTLE_ENDIAN);
 			view.setBigInt64(offset + COMMAND_ENTITY_OFFSET, entity.first, LITTLE_ENDIAN);

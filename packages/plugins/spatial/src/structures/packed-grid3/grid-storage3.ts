@@ -2,6 +2,18 @@ import { assert } from '@dark-star/ecs';
 
 import type { Bounds3 } from '../../spatial3/bounds3';
 
+/** @internal Grid coordinates and storage offsets use signed 32-bit integers. */
+export const INT32_MIN = -0x8000_0000;
+export const INT32_MAX = 0x7fff_ffff;
+
+/** @internal Largest handle or compact membership that fits in one unsigned word. */
+export const UINT32_MAX = 0xffff_ffff;
+
+const MIN_GRID_CAPACITY = 16;
+const INITIAL_RESERVE_THRESHOLD = 65_536;
+const MAX_INITIAL_RESERVE = 16_384;
+const INITIAL_RESERVE_FRACTION = 1 / 32;
+
 /**
  * @internal
  *
@@ -26,16 +38,18 @@ export const allocateGridBuffer = (bytes: number): ArrayBufferLike =>
  */
 export const gridCapacity = (required: number, current = 0): number => {
 	assert(
-		Number.isSafeInteger(required) && required >= 0 && required <= 0x7fff_ffff,
+		Number.isSafeInteger(required) && required >= 0 && required <= INT32_MAX,
 		'Invalid grid capacity'
 	);
-	const reserve =
-		current === 0 && required > 65_536 ? Math.min(16_384, Math.ceil(required / 32)) : 0;
-	return Math.min(0x7fff_ffff, Math.max(required + reserve, current * 2, 16));
+	const reserve = current === 0 && required > INITIAL_RESERVE_THRESHOLD
+		? Math.min(MAX_INITIAL_RESERVE, Math.ceil(required * INITIAL_RESERVE_FRACTION))
+		: 0;
+
+	return Math.min(INT32_MAX, Math.max(required + reserve, current * 2, MIN_GRID_CAPACITY));
 };
 
 /** @internal Cell address reserved for entries outside the packed grid. */
-export const GRID_OVERFLOW = 0xffff_ffff;
+export const GRID_OVERFLOW = UINT32_MAX;
 
 /**
  * @internal
@@ -55,7 +69,7 @@ export const GRID_COMPACT_ROWS = 2 ** 32 / GRID_ROW_STRIDE;
  * preserve the high row bits of wide entries with arithmetic division.
  */
 export const gridRow = (entry: number): number =>
-	entry <= 0xffff_ffff ? entry >>> 3 : Math.floor(entry / GRID_ROW_STRIDE);
+	entry <= UINT32_MAX ? entry >>> 3 : Math.floor(entry / GRID_ROW_STRIDE);
 
 /**
  * @internal
@@ -342,12 +356,12 @@ export class GridRegion3 {
 		this.maxY = Math.floor(maxY / cellSize);
 		this.maxZ = Math.floor(maxZ / cellSize);
 		assert(
-			this.minX >= -0x8000_0000 &&
-				this.minY >= -0x8000_0000 &&
-				this.minZ >= -0x8000_0000 &&
-				this.maxX <= 0x7fff_ffff &&
-				this.maxY <= 0x7fff_ffff &&
-				this.maxZ <= 0x7fff_ffff,
+			this.minX >= INT32_MIN &&
+				this.minY >= INT32_MIN &&
+				this.minZ >= INT32_MIN &&
+				this.maxX <= INT32_MAX &&
+				this.maxY <= INT32_MAX &&
+				this.maxZ <= INT32_MAX,
 			'Spatial grid bounds exceed the cell coordinate range'
 		);
 
@@ -356,7 +370,7 @@ export class GridRegion3 {
 		this.depth = this.maxZ - this.minZ + 1;
 		this.count = this.width * this.height * this.depth;
 		assert(
-			Number.isSafeInteger(this.count) && this.count > 0 && this.count < 0x7fff_ffff,
+			Number.isSafeInteger(this.count) && this.count > 0 && this.count < INT32_MAX,
 			'Spatial grid region exceeds the cell capacity'
 		);
 	}

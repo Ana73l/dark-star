@@ -51,7 +51,7 @@
 	"peerDependencies": {
 		"@dark-star/assets": "^0.0.1",
 		"@dark-star/ecs": "^0.0.1",
-		"@dark-star/render-components": "^0.0.1",
+		"@dark-star/graphics": "^0.0.1",
 		"@dark-star/spatial": "^0.0.1",
 		"@dark-star/transforms3": "^0.0.1"
 	},
@@ -59,7 +59,7 @@
 		"@dark-star/assets": "workspace:*",
 		"@dark-star/ecs": "workspace:*",
 		"@dark-star/geometry3": "workspace:*",
-		"@dark-star/render-components": "workspace:*",
+		"@dark-star/graphics": "workspace:*",
 		"@dark-star/spatial": "workspace:*",
 		"@dark-star/transforms3": "workspace:*"
 	},

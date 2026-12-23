@@ -21,7 +21,7 @@ export const AnimationPlayback = component({
 	loop: bool
 }).meta({
 	displayName: 'Animation Playback',
-	name: '@dark-star/render-components/AnimationPlayback',
+	name: '@dark-star/graphics/AnimationPlayback',
 	description: 'Stores a clip handle, clock anchor, time offset, speed, and loop mode.'
 });
 
@@ -35,7 +35,7 @@ export const AnimationPlayback = component({
  */
 export const SkinPose3 = component({ pose: u32 }).meta({
 	displayName: '3D Skin Pose',
-	name: '@dark-star/render-components/SkinPose3',
+	name: '@dark-star/graphics/SkinPose3',
 	description: 'References externally supplied joint data for a skinned mesh or model.'
 });
 
@@ -49,6 +49,6 @@ export const SkinPose3 = component({ pose: u32 }).meta({
  */
 export const MorphWeights3 = component({ weights: u32 }).meta({
 	displayName: '3D Morph Weights',
-	name: '@dark-star/render-components/MorphWeights3',
+	name: '@dark-star/graphics/MorphWeights3',
 	description: 'References externally supplied morph target weights in asset order.'
 });

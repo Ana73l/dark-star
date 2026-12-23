@@ -1,6 +1,7 @@
 import { assert } from '@dark-star/misc';
 
-import type { AssetId } from './asset-paths';
+import type { AssetDependencies } from './asset-descriptor';
+import type { AssetId, AssetIds } from './asset-paths';
 import { AssetStatus, type AssetEntry } from './asset-state';
 import type { AssetStoreView } from './asset-store';
 
@@ -38,6 +39,30 @@ export interface AssetLoader<T> {
 }
 
 /**
+ * Creates a value from a descriptor once all of its inputs are ready.
+ *
+ * @remarks
+ * Read each dependency from its loader's typed store using the supplied ID.
+ * A list of descriptors becomes a list of IDs in the same order. The manager
+ * keeps those inputs alive through disposal of the value that uses them.
+ *
+ * @typeParam TData - Configuration supplied to the asset factory.
+ * @typeParam TDependencies - Named input descriptors declared by the factory.
+ * @typeParam T - Value published to this loader's store.
+ */
+export interface AssetDescriptorLoader<
+	TData extends object,
+	TDependencies extends AssetDependencies<keyof TDependencies>,
+	T
+> {
+	/** Creates the asset synchronously or returns a promise for the result. */
+	load(data: Readonly<TData>, dependencies: Readonly<AssetIds<TDependencies>>): T | Promise<T>;
+
+	/** Releases resources owned by this value, including results of invalidated loads. */
+	dispose?(value: T): void;
+}
+
+/**
  * Operations the manager uses to dispatch and release assets across loader groups.
  *
  * @internal
@@ -47,13 +72,12 @@ export interface RegisteredLoader {
 	 * Publishes the decoded value while the supplied promise is the entry's
 	 * current load.
 	 *
-	 * @param id - Asset ID under which to store the value.
-	 * @param entry - URL and load state of the registered asset.
+	 * @param entry - Source and load state of the registered asset.
 	 * @param pending - Promise identifying this load attempt.
 	 * @returns A promise that resolves after publication or rejects on failure
 	 * or invalidation.
 	 */
-	load(id: AssetId, entry: AssetEntry, pending: Promise<void>): Promise<void>;
+	load(entry: AssetEntry, pending: Promise<void>): Promise<void>;
 
 	/**
 	 * Removes and releases a published value.
@@ -64,47 +88,38 @@ export interface RegisteredLoader {
 }
 
 /**
- * Binds a format loader to the typed map shared by its group.
+ * Binds either kind of decoder to its group's typed store.
  *
- * @typeParam T - Decoded value stored in the group's map.
+ * @typeParam T - Decoded value published to the store.
  * @internal
  */
 export class StoreLoader<T> implements RegisteredLoader {
-	/** Decoder and optional disposal hook supplied for this format. */
-	readonly #loader: AssetLoader<T>;
-	/** Ready values shared with other loaders in this group. */
-	readonly #store: AssetStoreView<T>;
-
-	/**
-	 * Creates a loader that publishes into the group's existing map.
-	 *
-	 * @param loader - Implementation that decodes and disposes format values.
-	 * @param store - Typed store shared by the loader group.
-	 */
-	public constructor(loader: AssetLoader<T>, store: AssetStoreView<T>) {
-		this.#loader = loader;
-		this.#store = store;
-	}
+	public constructor(
+		private readonly store: AssetStoreView<T>,
+		private readonly decode: (entry: AssetEntry) => T | Promise<T>,
+		private readonly dispose?: (value: T) => void
+	) {}
 
 	/** {@inheritDoc RegisteredLoader.load} */
-	public async load(id: AssetId, entry: AssetEntry, pending: Promise<void>): Promise<void> {
-		const value = await this.#loader.load(new URL(entry.url));
+	public async load(entry: AssetEntry, pending: Promise<void>): Promise<void> {
+		const value = await this.decode(entry);
 
 		if (entry.pending !== pending) {
-			this.#loader.dispose?.(value);
-			assert(false, `Load invalidated for ${entry.url}`);
+			this.dispose?.(value);
+			assert(false, `Load invalidated for ${entry.name}`);
 		}
 
-		this.#store.set(id, value);
+		this.store.set(entry.id, value);
+		entry.loader = this;
 		entry.status = AssetStatus.Ready;
 	}
 
 	/** {@inheritDoc RegisteredLoader.release} */
 	public release(id: AssetId): void {
-		const value = this.#store.get(id);
-		if (this.#store.delete(id)) {
-			// A successful deletion confirms that the map held a value for this ID.
-			this.#loader.dispose?.(value as T);
+		const value = this.store.get(id);
+		if (this.store.delete(id)) {
+			// Ownership distinguishes a published undefined value from an absent ID.
+			this.dispose?.(value as T);
 		}
 	}
 }

@@ -1,3 +1,7 @@
+import type { AssetDependencies } from './asset-descriptor';
+import type { RegisteredLoader } from './asset-loader';
+import type { AssetId, AssetIds } from './asset-paths';
+
 /**
  * Lifecycle states returned by an asset manager for a registered ID.
  *
@@ -7,7 +11,7 @@
  * ready value.
  */
 export const AssetStatus = {
-	/** The URL is registered and the ID can be loaded. */
+	/** The asset is registered and the ID can be loaded. */
 	Unloaded: 0,
 	/** A load for the ID is in progress. */
 	Loading: 1,
@@ -21,15 +25,36 @@ export const AssetStatus = {
 export type AssetStatus = (typeof AssetStatus)[keyof typeof AssetStatus];
 
 /**
+ * The manager resolves dependency IDs once, preserving the names and list
+ * order for the loader. Input entries are retained while a load uses them.
+ * @internal
+ */
+export interface DescriptorSource {
+	readonly data: object;
+	readonly dependencies: AssetIds<AssetDependencies>;
+	readonly inputs: readonly AssetEntry[];
+}
+
+/**
  * Mutable load state for a registered asset ID.
  *
  * @internal
  */
 export interface AssetEntry {
-	/** Resolved URL used as the manager's deduplication key. */
-	readonly url: string;
-	/** Lowercase extension without a leading dot, or an empty string. */
-	readonly extension: string;
+	/** Numeric handle in the owning manager. */
+	readonly id: AssetId;
+	/** Resolved URL or declared asset type. */
+	readonly name: string;
+	/** Lowercase extension for URL entries, including the empty extension. */
+	readonly extension?: string;
+	/** Loader inputs for assets declared with a descriptor. */
+	readonly source?: DescriptorSource;
+	/** Whether the caller has directly requested this asset. */
+	direct: boolean;
+	/** Number of incoming references from loading or ready assets. */
+	users: number;
+	/** Binding that owns the ready value, retained through asynchronous disposal. */
+	loader?: RegisteredLoader;
 	/** Lifecycle state reported by the manager for this ID. */
 	status: AssetStatus;
 	/** Current load promise, whose identity determines which result can be published. */

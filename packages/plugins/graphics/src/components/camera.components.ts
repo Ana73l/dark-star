@@ -7,7 +7,7 @@ import { component, f32, i32, tag } from '@dark-star/ecs';
  */
 export const ActiveCamera = tag().meta({
 	displayName: 'Active Camera',
-	name: '@dark-star/render-components/ActiveCamera',
+	name: '@dark-star/graphics/ActiveCamera',
 	description: 'Marks an entity as a camera selected for presentation.'
 });
 
@@ -33,7 +33,7 @@ export const CameraViewport = component({
 	order: i32
 }).meta({
 	displayName: 'Camera Viewport',
-	name: '@dark-star/render-components/CameraViewport',
+	name: '@dark-star/graphics/CameraViewport',
 	description: 'Stores a camera viewport in normalized output coordinates and its draw order.'
 });
 
@@ -47,7 +47,7 @@ export const CameraViewport = component({
  */
 export const OrthographicCamera2 = component({ height: f32 }).meta({
 	displayName: '2D Orthographic Camera',
-	name: '@dark-star/render-components/OrthographicCamera2',
+	name: '@dark-star/graphics/OrthographicCamera2',
 	description: 'Stores the vertical world-space span of a 2D orthographic view.'
 });
 
@@ -62,7 +62,7 @@ export const OrthographicCamera2 = component({ height: f32 }).meta({
  */
 export const PerspectiveCamera3 = component({ fovY: f32, near: f32, far: f32 }).meta({
 	displayName: '3D Perspective Camera',
-	name: '@dark-star/render-components/PerspectiveCamera3',
+	name: '@dark-star/graphics/PerspectiveCamera3',
 	description: 'Stores a vertical perspective field of view and 3D clipping distances.'
 });
 
@@ -77,6 +77,6 @@ export const PerspectiveCamera3 = component({ fovY: f32, near: f32, far: f32 }).
  */
 export const OrthographicCamera3 = component({ height: f32, near: f32, far: f32 }).meta({
 	displayName: '3D Orthographic Camera',
-	name: '@dark-star/render-components/OrthographicCamera3',
+	name: '@dark-star/graphics/OrthographicCamera3',
 	description: 'Stores a vertical orthographic span and 3D clipping distances.'
 });

@@ -1,5 +1,7 @@
+import type { AssetDescriptor } from './asset-descriptor';
+
 /**
- * Numeric handle assigned to a URL by an asset manager.
+ * Numeric handle assigned to a URL or descriptor by an asset manager.
  *
  * @remarks
  * IDs start at `1` and fit in a `u32` ECS field. Each ID belongs to the
@@ -9,12 +11,12 @@
 export type AssetId = number;
 
 /**
- * Named asset URLs with optional nested groups.
+ * Named asset URLs and descriptors with optional nested groups.
  *
  * @remarks
- * Keys organize the returned IDs. A leaf is a URL string, and relative
- * URLs resolve against the asset manager's base URL. The file extension
- * in the resolved URL's pathname selects the loader when the asset loads.
+ * Keys organize the returned IDs. Relative URLs resolve against the asset
+ * manager's base URL. A descriptor selects its loader by type and occupies
+ * one leaf regardless of how many dependencies it has.
  *
  * @example
  * ```ts
@@ -25,21 +27,23 @@ export type AssetId = number;
  * ```
  */
 export type AssetPaths = {
-	readonly [name: string]: string | AssetPaths;
+	readonly [name: string]: string | AssetDescriptor | AssetPaths;
 };
 
 /**
  * The result of registering a tree of asset paths.
  *
  * @remarks
- * Preserves each key and level of nesting while replacing every URL leaf
- * with its {@link AssetId}.
+ * Preserves each key and level of nesting while replacing every URL or
+ * descriptor with its {@link AssetId}.
  *
  * @typeParam T - Asset paths whose shape to preserve.
  */
-export type AssetIds<T> = T extends string
+export type AssetIds<T> = T extends string | AssetDescriptor
 	? AssetId
-	: { [K in keyof T]: AssetIds<T[K]> };
+	: T extends readonly AssetDescriptor[]
+		? { readonly [K in keyof T]: AssetId }
+		: { [K in keyof T]: AssetIds<T[K]> };
 
 /**
  * Asset IDs to load as one operation.

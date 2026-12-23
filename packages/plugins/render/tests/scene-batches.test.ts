@@ -1,7 +1,7 @@
 import { AssetManager } from '@dark-star/assets';
 import { createWorld, Entity, EntityCommands, NIL_ID, query, write } from '@dark-star/ecs';
 import { Aabb3, Geometry3 } from '@dark-star/geometry3';
-import { Mesh, RenderComponents, RenderLayers, Tint } from '@dark-star/render-components';
+import { Graphics, Mesh, RenderLayers, Tint } from '@dark-star/graphics';
 import {
 	FrustumQueryBatch3,
 	PackedGrid3,
@@ -83,7 +83,7 @@ describe('persistent scene batches', () => {
 		await assets.preload(ids);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		world.revisions.enable();
 		await world.execute([EntityCommands], (commands) => {
@@ -136,7 +136,7 @@ describe('persistent scene batches', () => {
 		await assets.load(shape);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		await world.execute([EntityCommands], (commands) => {
 			commands.spawn([Mesh, Position3, Tint], (mesh, _, tint) => {
@@ -163,7 +163,7 @@ describe('persistent scene batches', () => {
 		await assets.preload(ids);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		world.revisions.enable();
 		const pages = new MeshPages(store, world.registry);
@@ -210,7 +210,7 @@ describe('persistent scene batches', () => {
 		await assets.load(ids.shape);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		world.revisions.enable();
 		const pages = new MeshPages(store, world.registry);
@@ -329,7 +329,7 @@ describe('persistent scene batches', () => {
 		await assets.load(ids.first);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		world.revisions.enable();
 		const pages = new MeshPages(store, world.registry);
@@ -400,7 +400,7 @@ describe('persistent scene batches', () => {
 		await assets.load(shape);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		world.revisions.enable();
 		const pages = new MeshPages(store, world.registry);
@@ -462,7 +462,7 @@ describe('persistent scene batches', () => {
 		const spatial = spatialIndex3(PackedGrid3, gridOptions, MeshSpatialSource);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.addPlugin(Spatial3([spatial]))
 			.build();
 		const index = world.resources.get(spatial);
@@ -542,7 +542,7 @@ describe('persistent scene batches', () => {
 		const spatial = spatialIndex3(PackedGrid3, gridOptions, MeshSpatialSource);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.addPlugin(Spatial3([spatial]))
 			.build();
 		const index = world.resources.get(spatial);
@@ -598,7 +598,7 @@ describe('persistent scene batches', () => {
 		await assets.load(shape);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.addPlugin(Geometry3)
 			.addPlugin(Spatial3(PackedGrid3, gridOptions))
 			.build();
@@ -664,7 +664,7 @@ describe('persistent scene batches', () => {
 		await assets.load(shape);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.addPlugin(Geometry3)
 			.addPlugin(Spatial3(PackedGrid3, gridOptions))
 			.build();
@@ -734,7 +734,7 @@ describe('persistent scene batches', () => {
 		await assets.preload(ids);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		world.revisions.enable();
 		const pages = new MeshPages(store, world.registry, lods);
@@ -808,7 +808,7 @@ describe('persistent scene batches', () => {
 		await assets.load(ids.base);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		world.revisions.enable();
 		let uploading: ModelAsset | undefined;
@@ -965,7 +965,7 @@ describe('page visibility', () => {
 		await assets.preload(ids);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		world.revisions.enable();
 		const count = 200_000;
@@ -1038,7 +1038,7 @@ describe('compact instance extraction', () => {
 		await assets.load(shape);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		world.revisions.enable();
 		await world.execute([EntityCommands], (commands) => {
@@ -1094,7 +1094,7 @@ describe('compact instance extraction', () => {
 		await assets.load(shape);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		world.revisions.enable();
 		await world.execute([EntityCommands], (commands) => {
@@ -1150,7 +1150,7 @@ describe('compact instance extraction', () => {
 		await assets.load(shape);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.build();
 		world.revisions.enable();
 		await world.execute([EntityCommands], (commands) => {
@@ -1220,7 +1220,7 @@ describe('compact instance extraction', () => {
 		await assets.load(shape);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.registerComponent(SpatialStatic)
 			.build();
 		world.revisions.enable();
@@ -1343,7 +1343,7 @@ describe('compact instance extraction', () => {
 		await Promise.all([assets.load(ids.shape), assets.load(ids.other), assets.load(ids.low)]);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.registerComponent(SpatialStatic)
 			.build();
 		world.revisions.enable();
@@ -1475,7 +1475,7 @@ describe('compact instance extraction', () => {
 		await assets.load(ids.shape);
 		await using world = await createWorld()
 			.addPlugin(Transforms3)
-			.addPlugin(RenderComponents)
+			.addPlugin(Graphics)
 			.addPlugin(Geometry3)
 			.addPlugin(Spatial3(PackedGrid3, gridOptions))
 			.build();

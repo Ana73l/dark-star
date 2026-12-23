@@ -5,7 +5,7 @@ description: Register a world-local asset manager and share numeric asset IDs wi
 
 import InstallTabs from '../../../components/InstallTabs.astro';
 
-`AssetsPlugin` registers the `Assets` resource for a world. Use it to load files in main-world resources and pass numeric asset IDs to systems or components.
+`AssetsPlugin` registers the `Assets` resource for a world. Use it to load files and [generated assets](/dark-star/guides/assets/#asset-descriptors) in the main world and pass numeric asset IDs to systems or components.
 
 ## Install
 
@@ -70,7 +70,7 @@ The main world owns the manager, loader registry, and decoded values. ECS worker
 | Access | Methods |
 | --- | --- |
 | `read(Assets)` | Inspect an ID with `status()`. |
-| `write(Assets)` | Register loaders and paths, start loads with `load()` or `preload()`, or release a value with `unload()`. |
+| `write(Assets)` | Register loaders, URLs and descriptors, start loads with `load()` or `preload()`, or release a value with `unload()`. |
 
 ### Loader resources
 

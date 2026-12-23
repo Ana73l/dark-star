@@ -33,6 +33,8 @@ const EXIT_INCREMENTAL = 1 / 3;
 const ROWS_PER_JOB = 4_096;
 const MIN_CANDIDATES = 2 * ROWS_PER_JOB;
 const RETAINED_SCRATCH_FLOATS = 65_536;
+const UINT8_MAX = 0xff;
+const UINT16_MAX = 0xffff;
 
 const integers = (length: number) => new Uint32Array(new SharedArrayBuffer(length * 4));
 const floats = (length: number) => new Float32Array(new SharedArrayBuffer(length * 4));
@@ -435,12 +437,14 @@ export class InstanceExtraction implements ResourcePartitions<InstancePartition>
 		}
 		// Zero marks a rejected row. Model indices are dense regardless of the asset IDs.
 		const models = layer.totals.length / Stat.Size;
-		const bytes = models <= 255 ? 1 : models <= 65535 ? 2 : 4;
+		const bytes = models <= UINT8_MAX
+			? Uint8Array.BYTES_PER_ELEMENT
+			: models <= UINT16_MAX ? Uint16Array.BYTES_PER_ELEMENT : Uint32Array.BYTES_PER_ELEMENT;
 		if (cursor && (cursor > layer.chosen.length || layer.chosen.BYTES_PER_ELEMENT < bytes)) {
 			const buffer = new SharedArrayBuffer(capacity(cursor) * bytes);
-			layer.chosen = bytes === 1
+			layer.chosen = bytes === Uint8Array.BYTES_PER_ELEMENT
 				? new Uint8Array(buffer)
-				: bytes === 2 ? new Uint16Array(buffer) : new Uint32Array(buffer);
+				: bytes === Uint16Array.BYTES_PER_ELEMENT ? new Uint16Array(buffer) : new Uint32Array(buffer);
 			this.#pending = true;
 		}
 		state[State.Pages] = used;

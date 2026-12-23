@@ -40,7 +40,7 @@ const model = (blended) => ({
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
 import { createWorld, Entity, EntityCommands, query, read, resource, write } from '@dark-star/ecs';
-import { ActiveCamera, CameraViewport, Mesh, OrthographicCamera3, RenderComponents, Tint } from '@dark-star/render-components';
+import { ActiveCamera, CameraViewport, Graphics, Mesh, OrthographicCamera3, Tint } from '@dark-star/graphics';
 import { PackedGrid3, Spatial3, spatialIndex3 } from '@dark-star/spatial';
 import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
 
@@ -61,7 +61,7 @@ try {
 	const world = await createWorld()
 		.addPlugin(AssetsPlugin)
 		.addPlugin(Transforms3)
-		.addPlugin(RenderComponents)
+		.addPlugin(Graphics)
 		.addPlugin(Spatial3([spatial]))
 		.addPlugin(Render({ canvas, spatial, backend: RenderBackend[backend], opaqueDepthOrder: true }))
 		.registerResource(registered)

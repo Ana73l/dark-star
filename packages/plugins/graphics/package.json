@@ -1,7 +1,7 @@
 {
-	"name": "@dark-star/render-components",
+	"name": "@dark-star/graphics",
 	"version": "0.0.1",
-	"description": "Shared 2D and 3D rendering components for Dark Star ECS.",
+	"description": "Procedural meshes, materials and shared rendering components for Dark Star ECS.",
 	"author": "ana73l",
 	"keywords": [
 		"ecs",
@@ -16,7 +16,7 @@
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/Ana73l/dark-star.git",
-		"directory": "packages/plugins/render-components"
+		"directory": "packages/plugins/graphics"
 	},
 	"bugs": {
 		"url": "https://github.com/Ana73l/dark-star/issues"
@@ -44,6 +44,7 @@
 		"build:esm": "node ../../../scripts/build-package.cjs esm"
 	},
 	"peerDependencies": {
+		"@dark-star/assets": "^0.0.1",
 		"@dark-star/ecs": "^0.0.1"
 	},
 	"declarationImports": {
@@ -51,6 +52,7 @@
 		"@dark-star/schema": "@dark-star/ecs"
 	},
 	"devDependencies": {
+		"@dark-star/assets": "workspace:*",
 		"@dark-star/ecs": "workspace:*"
 	},
 	"publishConfig": {

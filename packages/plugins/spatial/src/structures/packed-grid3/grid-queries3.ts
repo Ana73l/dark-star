@@ -10,9 +10,12 @@ import {
 
 import type { GridCellMasks3 } from './grid-cell-masks3';
 import type { GridLayer3 } from './grid-layer3';
-import { gridRow } from './grid-storage3';
+import { gridRow, INT32_MIN, UINT32_MAX } from './grid-storage3';
 
 const FRUSTUM_GROUP_SIZE = 8;
+const LINEAR_SCAN_THRESHOLD = 32;
+const QUERY_TOLERANCE = 8 * Number.EPSILON;
+const MAX_CELL_MAGNITUDE = -INT32_MIN;
 
 /**
  * Classifies an inclusive run of cells along X against the planes left by its parent.
@@ -180,13 +183,13 @@ export class GridQueries3 {
 			return;
 		}
 
-		if (linear || layer.count <= 32) {
+		if (linear || layer.count <= LINEAR_SCAN_THRESHOLD) {
 			this.#nearestRows(x, y, z, mask, base, hit, linear || radius === 0, layer.count);
 			return;
 		}
 
 		const { region, extent, offsets, ends, packed, rows, cellSize: size } = layer;
-		const padding = 8 * Number.EPSILON * 0x8000_0000 * size;
+		const padding = QUERY_TOLERANCE * MAX_CELL_MAGNITUDE * size;
 		const reach = hit.handle < 0 ? radius : Math.min(radius, Math.sqrt(hit.distance));
 		const searchPadding =
 			padding + 4 * Number.EPSILON * Math.max(Math.abs(x), Math.abs(y), Math.abs(z), reach);
@@ -450,7 +453,7 @@ export class GridQueries3 {
 		}
 		const { minX, minY, minZ, width, height } = region;
 		const { masks, bounds } = rows;
-		const pad = 8 * Number.EPSILON * size * 0x8000_0000;
+		const pad = QUERY_TOLERANCE * size * MAX_CELL_MAGNITUDE;
 		const spanX = span[0] + 1,
 			spanY = span[1] + 1,
 			spanZ = span[2] + 1;
@@ -583,7 +586,7 @@ export class GridQueries3 {
 		const cellVolume =
 			Math.max(0, x1 - x0 + 1) * Math.max(0, y1 - y0 + 1) * Math.max(0, z1 - z0 + 1);
 		if (
-			layer.count <= 32 ||
+			layer.count <= LINEAR_SCAN_THRESHOLD ||
 			cellVolume > layer.count ||
 			(hasCells &&
 				x0 === extent[0] &&
@@ -700,7 +703,7 @@ export class GridQueries3 {
 		}
 		const { masks } = layer.rows;
 		if (
-			layer.count <= 32 ||
+			layer.count <= LINEAR_SCAN_THRESHOLD ||
 			(entry < Infinity &&
 				(!Number.isFinite(exit) ||
 					((exit - entry) * (Math.abs(dx) + Math.abs(dy) + Math.abs(dz))) / size >
@@ -757,7 +760,7 @@ export class GridQueries3 {
 			this.#rayCell(cell, ray, mask, base, marks, cellMasks, out, hit);
 			const next = Math.min(nextX, nextY, nextZ);
 			const stop = Math.min(exit, hit?.distance ?? Infinity);
-			const tolerance = 8 * Number.EPSILON * Math.max(1, Math.abs(next), Math.abs(stop));
+			const tolerance = QUERY_TOLERANCE * Math.max(1, Math.abs(next), Math.abs(stop));
 			if (!Number.isFinite(next) || next > stop + tolerance) {
 				break;
 			}
@@ -971,7 +974,7 @@ export class GridQueries3 {
 		if (!this.#rayMarks || count > capacity) {
 			this.#rayMarks = new Uint32Array(Math.max(count, capacity * 2));
 		}
-		if (++this.#raySequence > 0xffff_ffff) {
+		if (++this.#raySequence > UINT32_MAX) {
 			this.#rayMarks.fill(0);
 			this.#raySequence = 1;
 		}

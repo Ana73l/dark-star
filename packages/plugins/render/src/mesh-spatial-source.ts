@@ -1,5 +1,5 @@
 import { Entity, query, read } from '@dark-star/ecs';
-import { Mesh } from '@dark-star/render-components';
+import { Mesh } from '@dark-star/graphics';
 import {
 	SpatialStatic,
 	withSpatialPages,

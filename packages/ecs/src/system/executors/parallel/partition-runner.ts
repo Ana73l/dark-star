@@ -17,6 +17,9 @@ import type { System } from '../../system';
 import type { SystemParameterBindings } from '../../system-parameter-bindings';
 import { parametersConflict } from '../../system-schedule';
 
+/** @internal Largest resource partition count representable by the worker job counters. */
+const MAX_PARTITION_COUNT = 0x7fff_ffff;
+
 /**
  * @internal
  * Resolves ordinary parameters and binds any resource partition to its local instance.
@@ -202,7 +205,7 @@ export class PartitionRunner {
     public prepare(): number {
         const collection = this.#descriptor.getPartitions(this.#instance);
         const count = collection.length;
-        assert(Number.isInteger(count) && count >= 0 && count <= 0x7fffffff, 'Invalid resource partition count');
+		assert(Number.isInteger(count) && count >= 0 && count <= MAX_PARTITION_COUNT, 'Invalid resource partition count');
 
         this.#collection = collection;
         this.#count = count;

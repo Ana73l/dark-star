@@ -12,7 +12,7 @@ import { component, relationship, u8, u32 } from '@dark-star/ecs';
  */
 export const Mesh = component({ asset: u32 }).meta({
 	displayName: 'Mesh',
-	name: '@dark-star/render-components/Mesh',
+	name: '@dark-star/graphics/Mesh',
 	description: 'References a single mesh or a multi-part model rooted at the entity’s 3D transform.'
 });
 
@@ -27,7 +27,7 @@ export const Mesh = component({ asset: u32 }).meta({
  */
 export const MaterialOverride3 = component({ materialSet: u32 }).meta({
 	displayName: '3D Material Override',
-	name: '@dark-star/render-components/MaterialOverride3',
+	name: '@dark-star/graphics/MaterialOverride3',
 	description: 'References material slot overrides for a mesh or model entity.'
 });
 
@@ -41,7 +41,7 @@ export const MaterialOverride3 = component({ materialSet: u32 }).meta({
  */
 export const TransformParent3 = relationship().meta({
 	displayName: '3D Transform Parent',
-	name: '@dark-star/render-components/TransformParent3',
+	name: '@dark-star/graphics/TransformParent3',
 	description: 'Links a child entity to its parent for 3D transform inheritance.'
 });
 
@@ -64,6 +64,6 @@ export const BillboardFacing = {
  */
 export const Billboard3 = component({ sprite: u32, facing: u8 }).meta({
 	displayName: '3D Billboard',
-	name: '@dark-star/render-components/Billboard3',
+	name: '@dark-star/graphics/Billboard3',
 	description: 'References a sprite and facing mode for a billboard in a 3D scene.'
 });

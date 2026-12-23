@@ -13,6 +13,9 @@ import type { ColumnLayout } from './column';
  */
 const ENTITY_BYTES = BigUint64Array.BYTES_PER_ELEMENT;
 
+/** @internal The page header stores the row count and capacity as unsigned 16-bit integers. */
+const MAX_PAGE_CAPACITY = 0xffff;
+
 /**
  * @internal
  *
@@ -57,7 +60,7 @@ export const calculateMaxPageCapacity = (components: DataComponent[]): number =>
     }
 
     let low = 1;
-    let high = 0xffff;
+	let high = MAX_PAGE_CAPACITY;
     let best = 1;
 
     while (low <= high) {

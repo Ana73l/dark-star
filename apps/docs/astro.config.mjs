@@ -11,7 +11,7 @@ const pluginPackages = [
 	'transforms2', 'transforms3',
 	'geometry2', 'geometry3',
 	'kinematics2', 'kinematics3',
-	'render-components', 'input', 'spatial'
+	'graphics', 'input', 'spatial'
 ];
 
 const guide = [

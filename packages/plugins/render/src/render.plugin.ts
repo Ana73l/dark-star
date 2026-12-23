@@ -11,7 +11,7 @@ import { InstanceExtraction } from './scene/instance-extraction';
  *
  * @remarks
  * Registers the renderer, visibility and instance extraction systems. Add
- * `AssetsPlugin`, `Transforms3`, and `RenderComponents` to the world before
+ * `AssetsPlugin`, `Transforms3`, and `Graphics` to the world before
  * adding `Render`. Tag camera entities with `ActiveCamera` and use
  * `CameraViewport` to place their views on the canvas. Assign a registered model
  * ID to `Mesh.asset`. The entity begins drawing once the model is decoded and its

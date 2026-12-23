@@ -131,7 +131,7 @@ const blue = Buffer.from(
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
 import { createWorld, EntityCommands, query, read, resource, write } from '@dark-star/ecs';
-import { ActiveCamera, Mesh, OrthographicCamera3, RenderComponents } from '@dark-star/render-components';
+import { ActiveCamera, Graphics, Mesh, OrthographicCamera3 } from '@dark-star/graphics';
 import { Position3, Rotation3, Scale3, Transforms3 } from '@dark-star/transforms3';
 
 import { Render, RenderBackend } from './src/index.ts';
@@ -259,7 +259,7 @@ try {
 	const world = await createWorld()
 		.addPlugin(AssetsPlugin)
 		.addPlugin(Transforms3)
-		.addPlugin(RenderComponents)
+		.addPlugin(Graphics)
 		.addPlugin(Render({ canvas, backend: RenderBackend[backend] }))
 		.registerResource(Ids)
 		.onStartup([write(Assets), read(Ids), EntityCommands], async (assets, ids, commands) => {

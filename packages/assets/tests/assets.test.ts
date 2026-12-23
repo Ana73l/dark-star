@@ -27,6 +27,57 @@ describe('AssetManager', () => {
 		expect(audio.get(ids.sound)).toBe(1);
 	});
 
+	it('isolates interleaved IDs and revisions across loader groups as the registry grows', async () => {
+		using assets = new AssetManager('https://example.com/');
+		const text = { load: async (url: URL) => url.pathname };
+		const notes = assets.addLoaders({ txt: text, md: text });
+		const { first } = await assets.preload({ first: 'first.txt' });
+		const sounds = assets.addLoaders({ ogg: { load: async () => 0 } });
+		const { sound, last } = await assets.preload({ sound: 'click.ogg', last: 'last.md' });
+
+		expect([first, sound, last]).toEqual([1, 2, 3]);
+		expect(notes.get(first)).toBe('/first.txt');
+		expect(notes.get(sound)).toBeUndefined();
+		expect(notes.get(last)).toBe('/last.md');
+		expect(sounds.get(first)).toBeUndefined();
+		expect(sounds.get(sound)).toBe(0);
+		expect(sounds.get(last)).toBeUndefined();
+
+		for (const id of [0, last + 1, 0xffff_ffff]) {
+			expect(assets.status(id)).toBeUndefined();
+			expect(notes.get(id)).toBeUndefined();
+			await expect(assets.load(id)).rejects.toThrow('Unknown asset ID');
+			assets.unload(id);
+		}
+
+		assets.unload(sound);
+		expect(sounds.get(sound)).toBeUndefined();
+		expect(notes.get(last)).toBe('/last.md');
+		await assets.load(sound);
+		expect(sounds.get(sound)).toBe(0);
+		expect(sounds.revision).toBe(3);
+		expect(notes.revision).toBe(2);
+	});
+
+	it('releases a published undefined value exactly once per load', async () => {
+		const assets = new AssetManager('https://example.com/');
+		const dispose = vi.fn();
+		const store = assets.addLoaders({ bin: { load: async () => undefined, dispose } });
+		const { empty } = await assets.preload({ empty: 'empty.bin' });
+
+		expect(assets.status(empty)).toBe(AssetStatus.Ready);
+		expect(store.revision).toBe(1);
+		assets.unload(empty);
+		assets.unload(empty);
+		expect(store.revision).toBe(2);
+		expect(dispose.mock.calls).toEqual([[undefined]]);
+
+		await assets.load(empty);
+		assets.dispose();
+		expect(store.revision).toBe(4);
+		expect(dispose.mock.calls).toEqual([[undefined], [undefined]]);
+	});
+
 	it('disposes a superseded decode without changing the new load', async () => {
 		const assets = new AssetManager('https://example.com/');
 		const first = Promise.withResolvers<string>();

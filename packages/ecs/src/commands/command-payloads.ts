@@ -4,6 +4,8 @@ import type { Component, ComponentWriteData } from '@dark-star/entities';
 import { alignmentOf, createMutableSchemaViewClassAoS, createReadonlySchemaViewClassAoS, sizeOf } from '@dark-star/schema';
 import type { MutableSchemaViewAoS, ReadonlySchemaViewAoS, Schema, SchemaViewConstructorAoS } from '@dark-star/schema';
 
+import { MAX_COMMAND_BYTES } from './command-types';
+
 /**
  * @internal
  *
@@ -165,7 +167,7 @@ export class CommandPayloadWriter {
 		}
 
 		const address = (this.#pageCount - 1) * PAGE_BYTES + offset;
-		assert(address <= 0x7fff_ffff, 'Worker command payload exceeds the supported address range');
+		assert(address <= MAX_COMMAND_BYTES, 'Worker command payload exceeds the supported address range');
 
 		const mask = offset + layout.size;
 		const { writer, fields } = layout;

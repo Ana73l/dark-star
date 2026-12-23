@@ -1,6 +1,6 @@
 # @dark-star/assets
 
-Asset loading and typed stores for games and applications. Register asset URLs as numeric IDs, then load files as needed. Use the asset manager on its own or in a world built with [`@dark-star/ecs`](https://github.com/Ana73l/dark-star).
+Asset loading and typed stores for games and applications. Register files and generated assets together, then load them by numeric ID. Use the asset manager on its own or in a world built with [`@dark-star/ecs`](https://github.com/Ana73l/dark-star).
 
 ## Install
 
@@ -63,6 +63,29 @@ console.log(text.get(ids.briefing));
 
 Pass a base URL to `new AssetManager(baseURL)` to resolve relative paths against a specific location.
 
+### Generated assets
+
+Define a reusable descriptor with `assetType()` and install a loader on each manager that uses it. The loader can return a value or a promise.
+
+```js
+import { AssetManager, assetType } from '@dark-star/assets';
+
+const Ramp = assetType('terrain/ramp');
+const slope = Ramp({ length: 64, rise: 8 });
+
+const assets = new AssetManager();
+const ramps = assets.addLoader(Ramp, {
+	load({ length, rise }) {
+		return Float32Array.from({ length: length + 1 }, (_, x) => x * rise / length);
+	}
+});
+
+const ids = await assets.preload({ slope });
+const heights = ramps.get(ids.slope);
+```
+
+Reuse a descriptor to share its ID within a manager. The [asset guide](https://ana73l.github.io/dark-star/guides/assets/#asset-descriptors) covers typed dependencies and shared lifetimes.
+
 ### ECS plugin
 
 Add `AssetsPlugin` to your world builder to register the `Assets` resource. Resource factories can install loaders or register the game's asset paths. Store the returned IDs in a resource so systems can read them.
@@ -101,7 +124,9 @@ Systems can declare `read(TextAssets)` and `read(GameAssetIds)`, then call `text
 | Method | Use |
 | --- | --- |
 | `addLoaders(loaders)` | Register loaders by extension and get a typed store for their values. |
-| `register(paths)` | Return the same keys and groups as the supplied `AssetPaths`, with each URL replaced by its ID. |
+| `addLoader(type, loader)` | Register a descriptor loader and get its typed store. |
+| `register(paths)` | Return the same keys and groups as the supplied `AssetPaths`, with each URL or descriptor replaced by its ID. |
+| `preload(paths)` | Register a group of URLs and descriptors, load them and return their IDs. |
 | `load(id)`, `preload(selection)` | Load an individual asset, a group from the registered IDs, or a list of selections. |
 | `status(id)` | Read the asset's current `AssetStatus`. |
 | `unload(id)` | Release a value and keep its ID available for a later load. |

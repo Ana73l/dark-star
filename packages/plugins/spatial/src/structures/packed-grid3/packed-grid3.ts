@@ -26,12 +26,16 @@ import {
 	gridCapacity,
 	gridRow,
 	GridRegion3,
-	GRID_OVERFLOW
+	GRID_OVERFLOW,
+	UINT32_MAX
 } from './grid-storage3';
 import type { GridPages3 } from './grid-storage3';
 import { gridFrustum, type GridFrustum3 } from './frustum-query-batch3';
 import { GridQueries3 } from './grid-queries3';
 import type { NearestHit3 } from './grid-queries3';
+
+/** A fully matched page needs no offset into the list of individual rows. */
+const WHOLE_PAGE = UINT32_MAX;
 
 /**
  * Configuration of a bounded three-dimensional packed uniform grid.
@@ -178,7 +182,7 @@ const appendVisibleRows = (
 			bits &= -1 << (start - first);
 		}
 		if (first + 32 > end) {
-			bits &= 0xffff_ffff >>> (first + 32 - end);
+			bits &= UINT32_MAX >>> (first + 32 - end);
 		}
 		while (bits) {
 			out[write++] = first + 31 - Math.clz32(bits & -bits) - start;
@@ -397,7 +401,7 @@ export class PackedGrid3 implements SpatialStructure3<readonly PackedGrid3Change
 		assert(Number.isSafeInteger(workers) && workers >= 1, 'Invalid spatial worker count');
 		this.#moving.prepare(workers);
 		this.#stationary.prepare(workers);
-		assert(this.count <= 0xffff_ffff, 'Spatial grid handle capacity exceeded');
+		assert(this.count <= UINT32_MAX, 'Spatial grid handle capacity exceeded');
 	}
 
 	/**
@@ -1283,7 +1287,7 @@ export class PackedGrid3 implements SpatialStructure3<readonly PackedGrid3Change
 			const page = order[i];
 			const whole = counts[page] === pages.counts[page];
 			this.#writePage(out, layer, page, whole, next);
-			offsets[page] = whole ? 0xffff_ffff : next;
+			offsets[page] = whole ? WHOLE_PAGE : next;
 			if (!whole) {
 				next += counts[page];
 			}
@@ -1293,7 +1297,7 @@ export class PackedGrid3 implements SpatialStructure3<readonly PackedGrid3Change
 		for (let i = start; i < end; i++) {
 			const row = handles[i] - base;
 			const page = indices[row];
-			if (offsets[page] !== 0xffff_ffff) {
+			if (offsets[page] !== WHOLE_PAGE) {
 				out.rows[offsets[page]++] = row - pages.starts[page];
 			}
 		}

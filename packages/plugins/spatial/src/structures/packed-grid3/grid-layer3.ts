@@ -28,7 +28,8 @@ import {
 	gridRows,
 	GRID_COMPACT_ROWS,
 	GRID_OVERFLOW,
-	GRID_ROW_STRIDE
+	GRID_ROW_STRIDE,
+	INT32_MAX
 } from './grid-storage3';
 import type { GridRegion3, GridPages3, GridRows3 } from './grid-storage3';
 
@@ -500,7 +501,7 @@ export class GridLayer3 {
 				changes = PageChange.All;
 			}
 		}
-		assert(count <= 0x7fff_ffff, 'Spatial grid entry capacity exceeded');
+		assert(count <= INT32_MAX, 'Spatial grid entry capacity exceeded');
 		const capacity = previousRows.ids.length;
 		if (
 			count > capacity ||
@@ -812,12 +813,12 @@ export class GridLayer3 {
 				? Math.min(32, Math.ceil(this.count / this.region.count / 4))
 				: 0;
 		let total = this.#assignCells(partitions, spare);
-		if (total > 0x7fff_ffff && spare) {
+		if (total > INT32_MAX && spare) {
 			// Optional padding must never reduce the supported membership count.
 			total = this.#assignCells(partitions, 0);
 		}
 		let overflow = 0;
-		assert(total <= 0x7fff_ffff, 'Spatial grid membership capacity exceeded');
+		assert(total <= INT32_MAX, 'Spatial grid membership capacity exceeded');
 
 		for (let partition = 0; partition < partitions; partition++) {
 			overflowOffsets[partition] = overflow;

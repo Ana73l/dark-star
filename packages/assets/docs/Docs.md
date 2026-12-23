@@ -1,6 +1,6 @@
 # Asset loading
 
-A game can register the files for a level at startup and load each one when it is needed. `@dark-star/assets` assigns numeric IDs to URLs and stores decoded values in typed stores. Use the same ID when preloading an asset, assigning it to an entity, or reading it from a store.
+A level can combine files from a server with terrain generated from a few parameters. `@dark-star/assets` assigns numeric IDs to both and keeps the loaded values in typed stores. Use the same ID when preloading an asset, assigning it to an entity, or reading it from a store.
 
 ## Install
 
@@ -45,6 +45,91 @@ const briefing = briefings.get(ids.levels.arena);
 
 Relative paths resolve against the current location by default. Pass a base URL to `new AssetManager(baseURL)` to resolve paths against another location, such as a directory on your asset server. Loader keys use extensions without a leading dot. Paths that resolve to the same URL share an ID and a decoded value.
 
+## Asset descriptors
+
+An asset descriptor records how to produce an asset. For example, a ramp needs a length and a rise, while a flood map needs the ramp's elevations and a water level. Both can be declared before a world exists because creating a descriptor only records its inputs.
+
+Define each type with a unique, case-sensitive name. Pass configuration as the first argument to its factory and any dependencies as the second. When loading the flood map, the manager first generates the ramp and passes its numeric ID to the flood map loader. The loader can then read the elevations from the ramp store.
+
+<!-- language-tabs -->
+
+#### JavaScript
+
+```js
+import { AssetManager, assetType } from '@dark-star/assets';
+
+const Ramp = assetType('terrain/ramp');
+const FloodMap = assetType('terrain/flood-map');
+
+const ramp = Ramp({ length: 64, rise: 8 });
+const flood = FloodMap({ waterLevel: 3 }, { ramp });
+
+const assets = new AssetManager();
+const ramps = assets.addLoader(Ramp, {
+	load({ length, rise }) {
+		return Float32Array.from({ length: length + 1 }, (_, x) => x * rise / length);
+	}
+});
+const floods = assets.addLoader(FloodMap, {
+	load({ waterLevel }, { ramp }) {
+		const heights = ramps.get(ramp);
+		if (!heights) {
+			throw new Error('Missing ramp elevations');
+		}
+
+		return Uint8Array.from(heights, (height) => Number(height < waterLevel));
+	}
+});
+
+const ids = await assets.preload({ flood });
+const flooded = floods.get(ids.flood);
+```
+
+#### TypeScript
+
+```ts
+import { AssetManager, assetType } from '@dark-star/assets';
+
+const Ramp = assetType<{ length: number; rise: number }>('terrain/ramp');
+const FloodMap = assetType<
+	{ waterLevel: number },
+	{ ramp: ReturnType<typeof Ramp> }
+>('terrain/flood-map');
+
+const ramp = Ramp({ length: 64, rise: 8 });
+const flood = FloodMap({ waterLevel: 3 }, { ramp });
+
+const assets = new AssetManager();
+const ramps = assets.addLoader(Ramp, {
+	load({ length, rise }) {
+		return Float32Array.from({ length: length + 1 }, (_, x) => x * rise / length);
+	}
+});
+const floods = assets.addLoader(FloodMap, {
+	load({ waterLevel }, { ramp }) {
+		const heights = ramps.get(ramp);
+		if (!heights) {
+			throw new Error('Missing ramp elevations');
+		}
+
+		return Uint8Array.from(heights, (height) => Number(height < waterLevel));
+	}
+});
+
+const ids = await assets.preload({ flood });
+const flooded = floods.get(ids.flood);
+```
+
+<!-- /language-tabs -->
+
+Each dependency can be a descriptor or an ordered list of descriptors. The loader receives IDs under the same keys and in the same order. Only the dependency argument creates these links, so the manager can skip scanning configuration data such as large vertex buffers.
+
+The factory takes a shallow snapshot of plain configuration objects and copies dependency lists. Keep nested objects and typed arrays unchanged while the descriptor is in use. Reusing the same descriptor shares an ID within a manager. Calling the factory twice creates two distinct assets, even with identical options.
+
+### Sharing a dependency
+
+Two flood maps at different water levels can share the same ramp. Loading both generates the elevations once. Unloading the first map keeps the ramp available to the second, and unloading the last map releases the ramp. Loading the ramp directly with `load()` or `preload()` keeps it available until its own ID is unloaded as well.
+
 ## Load and release values
 
 Use one store for formats that produce the same type of value. For example, an image store can use one loader for both `png` and `webp`. The loader's return type determines the type of the store's `get(id)` result. The store returns `undefined` when it has no ready value for the ID.
@@ -52,6 +137,7 @@ Use one store for formats that produce the same type of value. For example, an i
 | Operation | Purpose |
 | --- | --- |
 | `load(id)` | Load one asset when needed. Concurrent calls for the same ID share the pending load. |
+| `preload(paths)` | Register and load a group of URLs and descriptors, returning their IDs. |
 | `preload(selection)` | Load a group or a list of IDs before use, such as `assets.preload(ids.levels)`. |
 | `status(id)` | Check whether an ID is `AssetStatus.Unloaded`, `Loading`, `Ready`, or `Failed`. |
 | `unload(id)` | Release the decoded value. The ID remains available for a later load. |

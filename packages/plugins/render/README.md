@@ -7,26 +7,26 @@ Render 3D meshes from [`@dark-star/ecs`](https://github.com/Ana73l/dark-star) co
 Install the renderer with its peer dependencies. A project that already uses `@dark-star/ecs` can add the remaining packages together.
 
 ```sh
-npm install @dark-star/render @dark-star/assets @dark-star/render-components @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3
+npm install @dark-star/render @dark-star/assets @dark-star/graphics @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3
 ```
 
 ```sh
-pnpm add @dark-star/render @dark-star/assets @dark-star/render-components @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3
+pnpm add @dark-star/render @dark-star/assets @dark-star/graphics @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3
 ```
 
 Import each component or resource from the package that defines it. The renderer uses `@dark-star/spatial` internally even when the world has no spatial index.
 
 ## Usage
 
-Add `AssetsPlugin`, `Transforms3`, and `RenderComponents` in the world bootstrap. `Render({ canvas })` registers the renderer resource and draw system that use them. This example uses a canvas with the ID `game` and a model served at `/assets/rover.glb`.
+Add `AssetsPlugin`, `Transforms3`, and `Graphics` in the world bootstrap. `Render({ canvas })` registers the renderer resource and draw system that use them. This example uses a canvas with the ID `game` and a model served at `/assets/rover.glb`.
 
 ```js
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
 import { createWorld, EntityCommands, read, resource, write } from '@dark-star/ecs';
-import { Render } from '@dark-star/render';
 import {
-	ActiveCamera, DirectionalLight3, Light3, Mesh, PerspectiveCamera3, RenderComponents
-} from '@dark-star/render-components';
+	ActiveCamera, DirectionalLight3, Graphics, Light3, Mesh, PerspectiveCamera3
+} from '@dark-star/graphics';
+import { Render } from '@dark-star/render';
 import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
 
 const GameAssetIds = resource([Assets], (assets) =>
@@ -36,7 +36,7 @@ const GameAssetIds = resource([Assets], (assets) =>
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms3)
-	.addPlugin(RenderComponents)
+	.addPlugin(Graphics)
 	.addPlugin(Render({ canvas: document.querySelector('#game') }))
 	.registerResource(GameAssetIds)
 	.onStartup([write(Assets), read(GameAssetIds), EntityCommands], async (assets, ids, commands) => {
@@ -84,8 +84,8 @@ In a multithreaded world, use the same bootstrap on every thread. Pass the canva
 import { AssetsPlugin } from '@dark-star/assets/ecs';
 import { createWorld } from '@dark-star/ecs';
 import { Geometry3 } from '@dark-star/geometry3';
+import { Graphics } from '@dark-star/graphics';
 import { Render } from '@dark-star/render';
-import { RenderComponents } from '@dark-star/render-components';
 import { PackedGrid3, Spatial3, SpatialIndex3 } from '@dark-star/spatial';
 import { Transforms3 } from '@dark-star/transforms3';
 
@@ -99,7 +99,7 @@ const grid = {
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms3)
-	.addPlugin(RenderComponents)
+	.addPlugin(Graphics)
 	.addPlugin(Geometry3)
 	.addPlugin(Spatial3(PackedGrid3, grid))
 	.addPlugin(Render({ canvas, spatial: SpatialIndex3 }))
@@ -115,8 +115,8 @@ For a dedicated index, `MeshSpatialSource` reads `Position3` columns directly fr
 ```ts
 import { AssetsPlugin } from '@dark-star/assets/ecs';
 import { createWorld } from '@dark-star/ecs';
+import { Graphics } from '@dark-star/graphics';
 import { MeshSpatialSource, Render } from '@dark-star/render';
-import { RenderComponents } from '@dark-star/render-components';
 import { PackedGrid3, Spatial3, spatialIndex3 } from '@dark-star/spatial';
 import { Transforms3 } from '@dark-star/transforms3';
 
@@ -130,7 +130,7 @@ const visibility = spatialIndex3(PackedGrid3, {
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms3)
-	.addPlugin(RenderComponents)
+	.addPlugin(Graphics)
 	.addPlugin(Spatial3([visibility]))
 	.addPlugin(Render({ canvas, spatial: visibility }))
 	.build();
@@ -146,7 +146,7 @@ Each entity tagged `ActiveCamera` with a supported projection and transform draw
 
 ```js
 import { EntityCommands } from '@dark-star/ecs';
-import { ActiveCamera, CameraViewport, OrthographicCamera3 } from '@dark-star/render-components';
+import { ActiveCamera, CameraViewport, OrthographicCamera3 } from '@dark-star/graphics';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 
 await world.execute([EntityCommands], (commands) => {

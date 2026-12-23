@@ -24,34 +24,51 @@ export interface AssetStore<T> {
 }
 
 /**
- * Stores a loader group's ready values and tracks publication changes.
+ * Reads a loader group's values from the manager's shared arrays.
+ *
+ * @remarks
+ * Each ID has one slot across all loader groups. The owner identifies the
+ * group that published the value, so a group can safely read its own type
+ * and track its revision independently of other groups.
  *
  * @internal
  */
 export class AssetStoreView<T> implements AssetStore<T> {
-	readonly #values = new Map<AssetId, T>();
+	readonly #owners: (AssetStoreView<unknown> | undefined)[];
+	readonly #values: unknown[];
 	#revision = 0;
+
+	public constructor(owners: (AssetStoreView<unknown> | undefined)[], values: unknown[]) {
+		this.#owners = owners;
+		this.#values = values;
+	}
 
 	public get revision(): number {
 		return this.#revision;
 	}
 
 	public get(id: AssetId): T | undefined {
-		return this.#values.get(id);
+		const index = id - 1;
+		return this.#owners[index] === this ? (this.#values[index] as T) : undefined;
 	}
 
 	/** Publishes a ready value. */
 	public set(id: AssetId, value: T): void {
-		this.#values.set(id, value);
+		const index = id - 1;
+		this.#owners[index] = this;
+		this.#values[index] = value;
 		this.#revision++;
 	}
 
 	/** Removes a ready value and advances the revision when the value existed. */
 	public delete(id: AssetId): boolean {
-		if (!this.#values.delete(id)) {
+		const index = id - 1;
+		if (this.#owners[index] !== this) {
 			return false;
 		}
 
+		this.#owners[index] = undefined;
+		this.#values[index] = undefined;
 		this.#revision++;
 		return true;
 	}

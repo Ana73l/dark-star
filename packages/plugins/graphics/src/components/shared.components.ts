@@ -10,7 +10,7 @@ import { bool, component, f32, u32 } from '@dark-star/ecs';
  */
 export const RenderLayers = component({ mask: u32 }).meta({
 	displayName: 'Render Layers',
-	name: '@dark-star/render-components/RenderLayers',
+	name: '@dark-star/graphics/RenderLayers',
 	description: 'Stores the visibility mask used to select an entity for render views.'
 });
 
@@ -25,7 +25,7 @@ export const RenderLayers = component({ mask: u32 }).meta({
  */
 export const Tint = component({ r: f32, g: f32, b: f32, a: f32 }).meta({
 	displayName: 'Tint',
-	name: '@dark-star/render-components/Tint',
+	name: '@dark-star/graphics/Tint',
 	description: 'Stores per-entity linear RGB and opacity multipliers.'
 });
 
@@ -41,6 +41,6 @@ export const Tint = component({ r: f32, g: f32, b: f32, a: f32 }).meta({
  */
 export const ParticleEmitter = component({ effect: u32, rateScale: f32, emitting: bool }).meta({
 	displayName: 'Particle Emitter',
-	name: '@dark-star/render-components/ParticleEmitter',
+	name: '@dark-star/graphics/ParticleEmitter',
 	description: 'References a particle effect and controls its emission rate and active state.'
 });

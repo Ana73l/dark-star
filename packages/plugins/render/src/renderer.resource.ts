@@ -10,7 +10,7 @@ import {
 	PerspectiveCamera3,
 	RenderLayers,
 	Tint
-} from '@dark-star/render-components';
+} from '@dark-star/graphics';
 import type { FrustumQueryBatch3 } from '@dark-star/spatial';
 import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
