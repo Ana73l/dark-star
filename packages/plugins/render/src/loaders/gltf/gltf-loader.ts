@@ -5,6 +5,7 @@ import { compose, identity } from '../../matrix';
 import {
 	AnimationChannel,
 	AlphaMode,
+	DEFAULT_ALPHA_CUTOFF,
 	Interpolation,
 	TextureFilter,
 	TextureWrap,
@@ -16,6 +17,7 @@ import {
 	type TextureImage
 } from '../../model';
 import { modelBounds } from '../../model-traversal';
+import { decodeBitmap, fetchFile } from '../texture';
 import { Accessors } from './accessors';
 import { readDds } from './dds';
 import type { GltfDocument, GltfTextureInfo } from './document';
@@ -30,13 +32,6 @@ const GlbChunkType = {
 	Json: 0x4e4f_534a,
 	Binary: 0x004e_4942
 } as const;
-
-const fetchFile = async (url: URL): Promise<Response> => {
-	const response = await fetch(url);
-	assert(response.ok, 'Could not load ' + url.href + ' (' + response.status + ')');
-
-	return response;
-};
 
 const readDocument = (
 	bytes: ArrayBuffer
@@ -180,10 +175,7 @@ const readTextures = async (
 				const blob = response
 					? await response.blob()
 					: new Blob([reader.bytes(image.bufferView!)], { type: image.mimeType });
-				return createImageBitmap(blob, {
-					colorSpaceConversion: 'none',
-					premultiplyAlpha: 'none'
-				});
+				return decodeBitmap(blob);
 			});
 			leases.set(id, entry);
 		}
@@ -279,7 +271,7 @@ const material = (source: NonNullable<GltfDocument['materials']>[number] = {}): 
 				: source.alphaMode === 'MASK'
 					? AlphaMode.Mask
 					: AlphaMode.Opaque,
-		alphaCutoff: source.alphaCutoff ?? 0.5,
+		alphaCutoff: source.alphaCutoff ?? DEFAULT_ALPHA_CUTOFF,
 		doubleSided: source.doubleSided ?? false,
 		unlit: source.extensions?.KHR_materials_unlit !== undefined,
 		baseColorTexture: binding(pbr?.baseColorTexture),

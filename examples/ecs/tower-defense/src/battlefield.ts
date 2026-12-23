@@ -1,6 +1,7 @@
-import { archetype } from '@dark-star/ecs';
+import { archetype, read } from '@dark-star/ecs';
 import type { World } from '@dark-star/ecs';
-import { Position3 } from '@dark-star/transforms3';
+import { ActiveCamera, CameraUp, Mesh, OrbitCamera3, PerspectiveCamera3, Tint } from '@dark-star/graphics';
+import { Position3, Rotation3 } from '@dark-star/transforms3';
 
 import { BuildPad } from './building/build-pad.tag';
 import { createTower } from './building/tower';
@@ -16,12 +17,10 @@ import {
 	ROAD_HALF_WIDTH,
 	SECTOR_NAMES
 } from './enemy-ai/path-data';
-import { Material } from './renderer/material.component';
-import { Mesh, MeshAsset } from './renderer/mesh.component';
-import { ActiveCamera } from './renderer/active-camera.tag';
-import { Camera, INITIAL_ORBIT } from './renderer/camera';
-import { OrbitCamera } from './renderer/orbit-camera.component';
-import { PerspectiveCamera } from './renderer/perspective-camera.component';
+import { BattlefieldMeshes } from './scene/battlefield-meshes.singleton';
+import { Camera } from './scene/camera';
+import { CameraControls } from './scene/camera-controls.component';
+import { PlacementCursor, PlacementGrid } from './scene/overlay.system';
 import { CAMPAIGN_SECTOR } from './terrain/campaign-terrain';
 import { DEFENSE_HEIGHT } from './terrain/defense-terrain';
 
@@ -29,9 +28,9 @@ export const INITIAL_ENEMY_COUNT = 200_000;
 const FORMATION_SIZE = 16;
 const FORMATION_GAP = 2;
 
-const BuildPadShape = archetype(BuildPad, Position3, Mesh, Material);
-const TerrainShape = archetype(Position3, Mesh, Material);
-const CameraShape = archetype(ActiveCamera, OrbitCamera, PerspectiveCamera);
+const BuildPadShape = archetype(BuildPad, Position3, Mesh);
+const TerrainShape = archetype(Position3, Mesh);
+const CameraShape = archetype(ActiveCamera, CameraControls, OrbitCamera3, PerspectiveCamera3, Position3, Rotation3);
 
 /**
  * Sets a spawn rate for the population and the average time an enemy spends on the map.
@@ -55,16 +54,23 @@ export const createWaveConfig = (enemyCount = 0) => ({
  * @param stress - Whether to use the stress battlefield scale.
  */
 export const populateTerrainAndCamera = (world: World, stress: boolean): void => {
-	world.registry.createEntity(TerrainShape, (position, mesh, material) => {
+	const meshes = read(BattlefieldMeshes).resolve(world);
+	world.registry.createEntity(TerrainShape, (position, mesh) => {
 		position.x = position.y = position.z = 0;
-		mesh.asset = MeshAsset.Terrain;
-		material.red = material.green = material.blue = 1;
+		mesh.asset = meshes.terrain;
 	});
-	world.registry.createEntity(CameraShape, (orbit, perspective) => {
-		Object.assign(orbit, INITIAL_ORBIT);
-		perspective.fov = 2 * Math.PI / 7;
-		new Camera(orbit).focusSector(CAMPAIGN_SECTOR, stress);
+	world.registry.createEntity(CameraShape, (controls, orbit, perspective, _position, rotation) => {
+		orbit.upAxis = CameraUp.Y;
+		rotation.w = 1;
+		perspective.far = 16_000;
+		perspective.near = 1;
+		perspective.fovY = 2 * Math.PI / 7;
+		new Camera(orbit, controls).focusSector(CAMPAIGN_SECTOR, stress);
 	});
+	if (!stress) {
+		world.registry.createEntity([PlacementGrid, Position3, Mesh]);
+		world.registry.createEntity([PlacementCursor, Position3, Mesh, Tint]);
+	}
 };
 
 /**
@@ -74,6 +80,7 @@ export const populateTerrainAndCamera = (world: World, stress: boolean): void =>
  */
 const populateDefenses = (world: World): void => {
 	const { registry } = world;
+	const meshes = read(BattlefieldMeshes).resolve(world);
 	for (let sector = 0; sector < SECTOR_NAMES.length; sector++) {
 		for (const side of [-1, 1]) {
 			const flank = offsetRoad(getRoad(sector), side * (ROAD_HALF_WIDTH + 11));
@@ -83,16 +90,15 @@ const populateDefenses = (world: World): void => {
 				for (let slot = 0; slot < 4; slot++) {
 					const fraction = (slot + 0.5) / 4;
 					const x = from.x + (to.x - from.x) * fraction;
-					const y = from.y + (to.y - from.y) * fraction;
+					const z = from.z + (to.z - from.z) * fraction;
 					if (slot === 2 && (side === 1 || index % 2 === 0)) {
-						createTower(registry, x, y, DEFENSE_HEIGHT, (-side * Math.PI) / 2);
+						createTower(world, x, DEFENSE_HEIGHT, z, side === 1 ? 0 : Math.PI);
 					} else {
-						registry.createEntity(BuildPadShape, (position, mesh, material) => {
+						registry.createEntity(BuildPadShape, (position, mesh) => {
 							position.x = x;
-							position.y = y;
-							position.z = DEFENSE_HEIGHT;
-							mesh.asset = MeshAsset.Pad;
-							material.red = material.green = material.blue = 1;
+							position.y = DEFENSE_HEIGHT;
+							position.z = z;
+							mesh.asset = meshes.pad;
 						});
 					}
 				}
@@ -113,12 +119,13 @@ export const populateBattlefield = (world: World, enemyCount: number): void => {
 	}
 
 	populateDefenses(world);
+	const meshes = read(BattlefieldMeshes).resolve(world);
 
 	// Stagger neighboring lanes and leave extra space between groups of vehicles.
 	world.registry.createEntity(
 		enemyCount,
 		EnemyShape,
-		(position, rotation, velocity, speed, health, armor, reward, path, progress, waypoint, mesh, material, index) => {
+		(position, rotation, velocity, speed, health, armor, reward, path, progress, waypoint, mesh, index) => {
 			const lane = index % PATH_COUNT;
 			const { waypoints, distances, length } = getPath(lane);
 			const laneCount = Math.ceil((enemyCount - lane) / PATH_COUNT);
@@ -151,8 +158,7 @@ export const populateBattlefield = (world: World, enemyCount: number): void => {
 			path.value = lane;
 			progress.value = segmentIndex / (waypoints.length - 1);
 			waypoint.value = segmentIndex + 1;
-			mesh.asset = MeshAsset.Enemy;
-			material.red = material.green = material.blue = 1;
+			mesh.asset = meshes.enemy;
 		}
 	);
 };

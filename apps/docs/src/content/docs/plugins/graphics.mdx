@@ -42,7 +42,7 @@ Pair the projection with a position and rotation to place the camera in the worl
 
 ## Procedural meshes
 
-A mesh pairs geometry with a material. For a single shape, pass both to `mesh(geometry, material)`. For a model with several parts, call `mesh()` and add each part in its own local position. The builder's `build()` method takes a snapshot, so later edits to the builder leave the finished mesh unchanged.
+A mesh pairs geometry with a material. Start with `mesh()`, add a shape for each part, then call `build()` to capture a reusable descriptor. The builder keeps its parts, so adding another shape and building again creates a variant while the original stays unchanged.
 
 A rover can reuse the same wheel four times. Each wheel needs its own position, while all four share the same vertices and rubber material.
 
@@ -55,7 +55,9 @@ const stores = registerGraphicsLoaders(assets);
 const paint = material({ color: 0x4466cc, metallic: 0.4, roughness: 0.25 });
 const rubber = material({ color: 0x242424, roughness: 0.95 });
 const tire = cylinder({ radius: 0.4, height: 0.25 });
-const wheel = mesh(tire, rubber)
+const wheel = mesh()
+	.add(tire, rubber)
+	.build()
 	.rotateZ(Math.PI / 2);
 
 const rover = mesh()
@@ -70,9 +72,9 @@ const { roverId } = await assets.preload({ roverId: rover });
 const parts = stores.meshes.get(roverId)?.parts;
 ```
 
-`Graphics` registers ECS components. Call `registerGraphicsLoaders(assets)` once per asset manager to install the CPU loaders. Declaring a shape records its dimensions, and loading the mesh generates the vertex buffers. To defer that work, use `const ids = assets.register({ rover })` first and `await assets.load(ids.rover)` when the mesh is needed.
+The standalone `registerGraphicsLoaders(assets)` helper installs CPU loaders for tools and applications that need access to the generated data. The `Render` plugin installs its own loaders for the world's asset manager. Use one setup per manager because each asset type has a single loader.
 
-Each loaded part contains a geometry ID, a material ID, and a column-major transform. Use `stores.geometries.get(part.geometry)` and `stores.materials.get(part.material)` to read the corresponding values. IDs belong to the manager that loaded them. A renderer needs to support these stores to draw the mesh.
+Each loaded part contains a geometry ID, a material ID, and a column-major transform. Use `stores.geometries.get(part.geometry)` and `stores.materials.get(part.material)` to read the corresponding values. IDs belong to the manager that loaded them.
 
 Call `assets.unload(roverId)` to release the rover. The manager keeps its geometry, materials, and textures alive while another loaded asset still uses them. Call `assets.dispose()` when the application is finished with the manager.
 
@@ -97,6 +99,63 @@ Supply `scale`, `rotation`, and `position` on a shape to apply them in that orde
 
 For a reusable placement, call `scale()`, `rotateX()`, `rotateY()`, `rotateZ()`, or `translate()` on a shape or finished mesh. Each operation returns a new descriptor and applies after the previous operation. Rotation angles are in radians. A mesh keeps the placement on each part, while loading a transformed shape directly produces transformed vertices and new bounds.
 
+### Drawing a mesh
+
+The native `@dark-star/render` plugin draws both procedural meshes and imported models through the same `Mesh.asset` field. Assign the numeric ID returned by the world's asset manager. Reuse it across entities so each instance can have its own position while sharing the uploaded geometry.
+
+```js
+import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
+import { createWorld, EntityCommands, write } from '@dark-star/ecs';
+import { ActiveCamera, Graphics, Mesh, OrbitCamera3, PerspectiveCamera3, mesh, unlit } from '@dark-star/graphics';
+import { Render } from '@dark-star/render';
+import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
+
+const canvas = document.createElement('canvas');
+document.body.append(canvas);
+
+const paint = unlit({ color: 0x44cc66 });
+const enemy = mesh()
+	.box({ width: 2, height: 1, depth: 1 }, paint)
+	.build();
+
+const world = await createWorld()
+	.addPlugin(AssetsPlugin)
+	.addPlugin(Transforms3)
+	.addPlugin(Graphics)
+	.addPlugin(Render({ canvas }))
+	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
+		const ids = await assets.preload({ enemy });
+
+		commands.spawn(
+			[ActiveCamera, OrbitCamera3, PerspectiveCamera3, Position3, Rotation3],
+			(orbit, camera) => {
+				orbit.distance = 5;
+				orbit.pitch = Math.PI / 6;
+				camera.fovY = Math.PI / 3;
+				camera.near = 0.1;
+				camera.far = 100;
+			}
+		);
+
+		commands.spawn([Mesh, Position3], (part) => {
+			part.asset = ids.enemy;
+		});
+	})
+	.build();
+
+let previous = performance.now();
+
+const frame = async (now) => {
+	await world.tick((now - previous) / 1000);
+	previous = now;
+	requestAnimationFrame(frame);
+};
+
+requestAnimationFrame(frame);
+```
+
+`preload()` finishes after the CPU data is ready. The renderer schedules GPU uploads when a mesh first appears in a view, so drawing can begin a few ticks later. Unloading the asset releases its draw data and lets the manager release any unused inputs.
+
 ### Materials and textures
 
 `material()` describes a lit surface with metallic and roughness values from 0 to 1. The default material is white, nonmetallic, and fully rough. Use `unlit()` for surfaces such as indicator lights that keep their base color regardless of scene lighting.
@@ -117,7 +176,88 @@ Packed `0xRRGGBB` colors use sRGB. Loading converts them to linear RGB. Tuples u
 
 Both material types accept `baseColorTexture` and `doubleSided`. Lit materials also accept `emissive`, `emissiveTexture`, `metallicRoughnessTexture`, `normalTexture`, and `occlusionTexture`. Reuse a texture descriptor across materials to load the image once per manager.
 
-`texture(url)` and `model(url)` store the supplied URL string. Install decoders with `assets.addLoader(TextureType, loader)` or `assets.addLoader(ModelType, loader)` before loading those assets. Plain URL strings in `assets.register()` still use the manager's extension-based loaders.
+`Render` loads images from `texture(url)` and glTF or GLB files from `model(url)`. Relative paths resolve against the asset manager's base URL. Reuse a texture descriptor across materials to share the decoded image.
+
+For a standalone manager, install the decoders for the file types in use with `assets.addLoader(TextureType, loader)` or `assets.addLoader(ModelType, loader)`. Plain URL strings in `assets.register()` use the manager's extension-based loaders.
+
+### Automatic levels of detail
+
+A rover that fills the screen needs more triangles than one that covers a few pixels on a minimap. Call `.autoLods()` to let `@dark-star/render` generate simpler versions of a mesh or imported model when the asset loads. Each camera picks a level independently, so every entity keeps the same `Mesh.asset` ID.
+
+```js
+import { mesh, model } from '@dark-star/graphics';
+
+const rover = model('/models/rover.glb')
+	.autoLods();
+const beacon = mesh()
+	.sphere({ radius: 0.5 })
+	.autoLods()
+	.build();
+```
+
+By default, the renderer estimates the object's diameter in framebuffer pixels from its bounds, scale and camera projection. A small margin around each threshold keeps the model from switching back and forth as the camera moves.
+
+| Projected diameter | Target share of original triangles |
+| --- | --- |
+| Above 128 px | 100% |
+| Up to 128 px | 50% |
+| Up to 48 px | 20% |
+| Up to 16 px | 5% |
+
+For a fixed viewing distance, pass levels in order from nearest to farthest. Each `ratio` refers to the original triangle count. To tune the screen sizes instead, replace each `distance` with a `maxProjectedDiameter` in descending order.
+
+```js
+import { model } from '@dark-star/graphics';
+
+const tower = model('/models/tower.glb')
+	.autoLods(
+		{ distance: 40, ratio: 0.5 },
+		{ distance: 100, ratio: 0.15 }
+	);
+```
+
+Use one kind of threshold per asset and choose strictly decreasing ratios between 0 and 1. Calling `.lods()` with explicit models replaces the automatic settings, and calling `.autoLods()` replaces an explicit list.
+
+The renderer loads the WebAssembly simplifier from its `meshoptimizer` peer dependency during asset loading. Generating levels adds work to `preload()` and stores extra geometry until the asset unloads. All instances share those levels, including the original materials and textures.
+
+Ratios are targets. Open edges, seams and the shape of the model can limit the reduction. The renderer keeps skinned primitives and primitives with morph targets unchanged, and skips any level that saves no triangles. For a distant silhouette with fewer materials or a different shader, supply an explicit model.
+
+### Explicit levels of detail
+
+A camera far from a rover may only need its silhouette. Supply a simpler mesh or imported model for each threshold. The entity keeps its original `Mesh.asset` ID, so a nearby camera and a distant camera can draw different versions of the same rover in one frame.
+
+```js
+import { mesh, model, unlit } from '@dark-star/graphics';
+
+const paint = unlit({ color: 0x4466cc });
+const silhouette = mesh()
+	.box({ width: 2, height: 1, depth: 3 }, paint)
+	.build();
+
+const rover = model('/models/rover.glb')
+	.lods(
+		{ distance: 40, model: model('/models/rover-low.glb') },
+		{ distance: 100, model: silhouette }
+	);
+
+const smallBeacon = mesh()
+	.sphere({ radius: 0.5, segments: 6, rings: 3 }, paint)
+	.build();
+
+const beacon = mesh()
+	.sphere({ radius: 0.5 }, paint)
+	.lods({ maxProjectedDiameter: 16, model: smallBeacon })
+	.build();
+```
+
+| Threshold | Order | Selection |
+| --- | --- | --- |
+| `distance` | Increasing positive world units | Switch at or beyond this distance from the camera to the entity. |
+| `maxProjectedDiameter` | Decreasing positive framebuffer pixels | Switch when the estimated diameter falls below this size. A margin near the threshold reduces flicker. |
+
+Choose one measurement per list and put all levels on the complete asset. Each alternative has its own local geometry and materials, so use the same origin and units across levels. Call `.lods(...levels)` before `.build()` for a procedural mesh or directly on `model(url)` for a file.
+
+Loading the base descriptor loads every alternative as a dependency. A failed dependency rejects the load. During GPU preparation the renderer can use another ready level until the preferred one is available. For independent file streaming, configure URL levels through `Render({ canvas, lods })` and load their IDs separately.
 
 ### Custom geometry
 
@@ -130,7 +270,9 @@ const triangle = geometry({
 	positions: Float32Array.of(-1, 0, 0, 1, 0, 0, 0, 1, 0),
 	uvs: Float32Array.of(0, 1, 1, 1, 0.5, 0)
 });
-const marker = mesh(triangle, unlit({ color: 0xff9900 }));
+const marker = mesh()
+	.add(triangle, unlit({ color: 0xff9900 }))
+	.build();
 ```
 
 `positions` holds XYZ triples. Optional `Float32Array` attributes provide XYZ normals, XYZW tangents, UV pairs in `uvs` and `uvs2`, and linear RGBA vertex colors in `colors`. Each attribute must have one entry per vertex.
@@ -179,10 +321,62 @@ Place `Mesh` on a root entity to render an asset's parts together. The asset hol
 | `OrthographicCamera2` | `height: f32` | Visible vertical span in world units for a 2D view. |
 | `PerspectiveCamera3` | `fovY`, `near`, `far: f32` | Vertical field of view in radians and clipping distances in world units. |
 | `OrthographicCamera3` | `height`, `near`, `far: f32` | Visible vertical span and clipping distances in world units. |
+| `OrbitCamera3` | `targetX`, `targetY`, `targetZ`, `yaw`, `pitch`, `distance: f32`, `upAxis: u8` | Places the camera at a distance from a point in the world. |
+| `FollowCamera3` | `target: u64`, `offsetX`, `offsetY`, `offsetZ: f32` | Moves an orbit camera's target point with an entity. |
+| `FlyCamera3` | `yaw`, `pitch`, `right`, `up`, `forward: f32`, `upAxis: u8` | Moves a free camera along its local axes. |
 
 Attach the matching transform components to set the camera's position and orientation. The viewport aspect ratio determines the horizontal extent of the projection.
 
 For renderers with viewport support, add `CameraViewport` to the camera entity. Measure `x` and `y` from the top-left corner of the output. For example, `x = 0.5`, `y = 0`, `width = 0.5`, and `height = 1` cover the right half of the output. Lower `order` values draw first. Omit the component for a full-output view at order `0`.
+
+### Camera controls
+
+A camera can circle a model, track a vehicle, or fly through a level. Give it `ActiveCamera`, a 3D projection, `Position3` and `Rotation3`. With a controller attached, `@dark-star/render` calculates the pose before culling and drawing. Without a controller, the application sets the pose directly.
+
+Both controllers use radians. Positive yaw turns around the world up axis by the right-hand rule. At zero yaw and pitch, the camera faces negative Z with the default `CameraUp.Y`, or negative X with `CameraUp.Z`. Set `upAxis` to match the scene.
+
+#### Orbit a point
+
+`OrbitCamera3` looks toward `(targetX, targetY, targetZ)`. Move this point to pan, increase `pitch` to raise the camera, or reduce `distance` to move closer. Keep the distance nonnegative. For an orthographic camera, change `OrthographicCamera3.height` to zoom because its apparent scale stays constant with distance.
+
+To turn the [mesh example](#drawing-a-mesh) into a rotating preview, register this system and pass it in `Render({ canvas, after: [turntable] })`.
+
+```js
+import { query, read, Time, write } from '@dark-star/ecs';
+import { ActiveCamera, OrbitCamera3 } from '@dark-star/graphics';
+
+const turntable = query()
+	.with(ActiveCamera, OrbitCamera3)
+	.select(write(OrbitCamera3))
+	.system([read(Time)], (rows, time) => {
+		for (const [count, orbit] of rows) {
+			for (let row = 0; row < count; row++) {
+				orbit.yaw[row] += time.deltaSeconds * 0.5;
+			}
+		}
+	});
+```
+
+#### Follow an entity
+
+Add `FollowCamera3` to an orbit camera and store the tracked entity's full ID in `target`. The renderer adds the three offsets to the entity's world position before updating the orbit. For a character in a Y-up scene, an `offsetY` of 1.5 keeps the camera aimed 1.5 units above the character's origin.
+
+If the entity disappears or loses `Position3`, the orbit keeps its last target point. A new entity that reuses the same index has a different generation, so the camera stays put until assigned a valid target.
+
+#### Fly through a scene
+
+`FlyCamera3` starts at the camera's current position. Positive pitch points the camera upward. Set `right`, `up` and `forward` to signed speeds in world units per second along the rotated camera axes. The renderer multiplies these speeds by `Time.deltaSeconds` once per tick. Set a speed to zero when movement stops. If an entity has both controllers, the orbit takes precedence.
+
+#### Read the camera pose
+
+The native renderer exposes two systems for ordering. Pass systems that change the controls or move a tracked entity in `Render`'s `after` list. To use the resulting pose in the same frame, chain `.after(renderer.updateCameras)` and `.before(renderer.prepare)` on the consuming system.
+
+For picking, `CameraProjection3` from `@dark-star/render` converts between world positions and coordinates within one viewport. Call `set(position, rotation, lens, aspect)` with the camera's transform, projection component and viewport width divided by height. The center is `(0, 0)` and the top-right corner is `(1, 1)`.
+
+- `ray(x, y)` returns a normalized ray from the near plane to the far plane for [spatial queries](/dark-star/plugins/spatial/).
+- `project(x, y, z)` returns viewport coordinates and forward depth in world units. Points outside the clipping depth range return `undefined`.
+
+The helper copies the camera values and reuses a separate result object for each method. Copy the fields before the next call if the application needs to keep them.
 
 ### Lights and shadows
 

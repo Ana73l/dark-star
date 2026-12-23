@@ -66,6 +66,17 @@ export class AssetManager implements Disposable {
 	}
 
 	/**
+	 * Resolves a file location against the same base as {@link AssetManager.register}.
+	 * Descriptor loaders can use this for embedded paths without registering a second asset.
+	 *
+	 * @param path - Relative or absolute URL supplied by the asset author.
+	 * @returns A new URL including any query string and fragment.
+	 */
+	public resolveURL(path: string): URL {
+		return new URL(path, this.#baseURL);
+	}
+
+	/**
 	 * Installs format loaders with a shared output type.
 	 *
 	 * @remarks
@@ -305,7 +316,7 @@ export class AssetManager implements Disposable {
 
 	/** Resolves the URL before looking up its ID, including query and fragment. */
 	#registerPath(path: string): AssetEntry {
-		const url = new URL(path, this.#baseURL);
+		const url = this.resolveURL(path);
 		const existing = this.#sources.get(url.href);
 		if (existing !== undefined) {
 			return existing;

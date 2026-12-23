@@ -1,15 +1,17 @@
 import type { AssetManager } from '@dark-star/assets';
 import { assert } from '@dark-star/ecs';
 
+import type { ModelAsset } from './model';
 import type { ModelLod } from './render-options';
 
-interface LodConfig {
+export interface LodConfig {
 	readonly projected: boolean;
-	readonly levels: readonly { asset: number; threshold: number }[];
+	/** Explicit alternatives have asset IDs. Generated models belong to their base asset. */
+	readonly levels: readonly { asset: number | ModelAsset; threshold: number }[];
 }
 
 /** World-local asset IDs and the thresholds used to select them. */
-export type ModelLods = ReadonlyMap<number, LodConfig>;
+export type ModelLods = Pick<ReadonlyMap<number, LodConfig>, 'get'>;
 
 /** Registers LOD URLs with the same asset manager consumers use for their models. */
 export const registerModelLods = (

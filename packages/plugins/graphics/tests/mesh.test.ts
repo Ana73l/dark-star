@@ -62,7 +62,10 @@ describe('mesh composition', () => {
 		const { meshes, geometries } = registerGraphicsLoaders(assets);
 
 		const rim = cylinder({ height: 0.3 });
-		const wheel = mesh(rim, material({ metallic: 0.8 })).rotateZ(Math.PI / 2);
+		const wheel = mesh()
+			.add(rim, material({ metallic: 0.8 }))
+			.build()
+			.rotateZ(Math.PI / 2);
 
 		const axle = mesh()
 			.add(wheel.translate(-1, 0, 0))
@@ -145,13 +148,13 @@ describe('mesh composition', () => {
 		expect(() => mesh().build()).toThrow('at least one part');
 
 		// @ts-expect-error A composite already has a material for each part.
-		expect(() => mesh().add(mesh(box()), material())).toThrow('already defines');
+		expect(() => mesh().add(mesh().box().build(), material())).toThrow('already defines');
 
 		// @ts-expect-error A material cannot be used as geometry.
 		expect(() => mesh().add(material())).toThrow('geometry');
 
 		// @ts-expect-error The optional second argument is a material.
-		expect(() => mesh(box(), texture('panel.png'))).toThrow('material descriptor');
+		expect(() => mesh().add(box(), texture('panel.png'))).toThrow('material descriptor');
 	});
 });
 
@@ -205,8 +208,10 @@ describe('materials and file dependencies', () => {
 		});
 
 		const ids = assets.register({
-			a: mesh(shape, paint),
-			b: mesh(shape, unlit({ baseColorTexture: map })),
+			a: mesh().add(shape, paint).build(),
+			b: mesh()
+				.add(shape, unlit({ baseColorTexture: map }))
+				.build(),
 			map,
 			paint,
 			shape
@@ -242,7 +247,9 @@ describe('materials and file dependencies', () => {
 	it('can retry loading a textured mesh after installing the missing decoder', async () => {
 		using assets = new AssetManager();
 		const { meshes } = registerGraphicsLoaders(assets);
-		const panel = mesh(box(), unlit({ baseColorTexture: texture('/panel.png') }));
+		const panel = mesh()
+			.box({}, unlit({ baseColorTexture: texture('/panel.png') }))
+			.build();
 		const { id } = assets.register({ id: panel });
 
 		await expect(assets.load(id)).rejects.toThrow();
@@ -256,7 +263,7 @@ describe('materials and file dependencies', () => {
 
 	it('keeps IDs local to each manager and dispatches model references to the installed loader', async () => {
 		const vehicle = model('/vehicle.glb');
-		const crate: MeshDescriptor = mesh(box());
+		const crate: MeshDescriptor = mesh().box().build();
 
 		for (const offset of [false, true]) {
 			using assets = new AssetManager();
@@ -285,5 +292,146 @@ describe('materials and file dependencies', () => {
 
 		// @ts-expect-error Model assets cannot be bound as textures.
 		expect(() => unlit({ baseColorTexture: model('/unit.glb') })).toThrow('texture descriptor');
+	});
+});
+
+describe('automatic levels of detail', () => {
+	it('snapshots targets through transforms and replaces earlier builder settings', async () => {
+		using assets = new AssetManager();
+		const { meshes } = registerGraphicsLoaders(assets);
+		const target = { distance: 25, ratio: 0.4 };
+		const low = mesh().quad().build();
+		const builder = mesh().sphere().lods({ distance: 100, model: low });
+		const original = builder.autoLods(target).build().translate(3, 0, 0);
+		target.ratio = 0.8;
+		const manual = builder.lods({ distance: 5, model: low }).build();
+		const ids = await assets.preload({ original, manual, low });
+
+		expect(original.dependencies.lodModels).toBeUndefined();
+		expect(meshes.get(ids.original)?.autoLods).toEqual([{ distance: 25, ratio: 0.4 }]);
+		expect(Object.isFrozen(original.data.autoLods?.[0])).toBe(true);
+		expect(meshes.get(ids.manual)?.autoLods).toBeUndefined();
+		expect(meshes.get(ids.manual)?.lods).toEqual([{ distance: 5, model: ids.low }]);
+	});
+
+	it('uses the same projected defaults for files and meshes without mutating either source', () => {
+		const file = model('high.glb');
+		const generated = file.autoLods();
+		const manual = generated.lods({ distance: 20, model: model('low.glb') });
+		const levels = [
+			{ maxProjectedDiameter: 128, ratio: 0.5 },
+			{ maxProjectedDiameter: 48, ratio: 0.2 },
+			{ maxProjectedDiameter: 16, ratio: 0.05 }
+		];
+
+		expect(file.data).toEqual({ url: 'high.glb' });
+		expect(generated.data.autoLods).toEqual(levels);
+		expect(mesh().sphere().autoLods().build().data.autoLods).toEqual(levels);
+		expect(manual.data.autoLods).toBeUndefined();
+		expect(manual.autoLods().dependencies?.lodModels).toBeUndefined();
+	});
+
+	it('rejects invalid ratios, mixed units, unordered levels and nested chains', () => {
+		const base = model('high.glb');
+		for (const ratio of [-1, 0, 1, 2, NaN, Infinity]) {
+			expect(() => base.autoLods({ distance: 4, ratio })).toThrow('ratios');
+		}
+		const first = { distance: 4, ratio: 0.5 };
+		expect(() => base.autoLods(first, { distance: 8, ratio: 0.5 })).toThrow('ratios');
+		expect(() => base.autoLods(first, { distance: 8, ratio: 0.8 })).toThrow('ratios');
+		expect(() => base.autoLods(first, { distance: 2, ratio: 0.2 })).toThrow('distances');
+		expect(() => base.autoLods(first, { maxProjectedDiameter: 5, ratio: 0.1 })).toThrow();
+		expect(() => mesh().autoLods({ maxProjectedDiameter: Infinity, ratio: 0.2 })).toThrow();
+		expect(() => mesh().add(mesh().box().autoLods().build())).toThrow('complete mesh');
+		expect(() => base.lods({ distance: 8, model: base.autoLods() })).toThrow('base mesh');
+	});
+});
+
+describe('explicit levels of detail', () => {
+	it('snapshots thresholds and keeps shared alternatives loaded while any base needs them', async () => {
+		using assets = new AssetManager();
+		const { meshes } = registerGraphicsLoaders(assets);
+		const distant = mesh().quad().build();
+		const level = { distance: 25, model: distant };
+		const builder = mesh().sphere().lods(level);
+		const first = builder.build();
+
+		level.distance = 100;
+
+		const second = builder.lods({ maxProjectedDiameter: 12, model: distant }).build();
+		const ids = assets.register({ first, second, distant });
+
+		await assets.preload([ids.first, ids.second]);
+
+		expect(meshes.get(ids.first)?.lods).toEqual([{ distance: 25, model: ids.distant }]);
+		expect(meshes.get(ids.second)?.lods).toEqual([
+			{ maxProjectedDiameter: 12, model: ids.distant }
+		]);
+
+		assets.unload(ids.first);
+		expect(meshes.get(ids.distant)).toBeDefined();
+
+		assets.unload(ids.second);
+		expect(meshes.get(ids.distant)).toBeUndefined();
+	});
+
+	it('preserves alternative order and leaves the original imported model unchanged', async () => {
+		using assets = new AssetManager();
+		registerGraphicsLoaders(assets);
+		const files = assets.addLoader(ModelType, {
+			load: ({ url, lods }, { lodModels }) => ({ url, lods, lodModels })
+		});
+		const original = model('/rover.glb');
+		const middle = model('/rover-low.gltf');
+		const far = mesh().box().build();
+		const variant = original.lods(
+			{ distance: 10, model: middle },
+			{ distance: 30, model: far }
+		);
+		const ids = assets.register({ original, variant, middle, far });
+
+		await assets.preload(ids.variant);
+
+		expect(original.data.lods).toBeUndefined();
+		expect(files.get(ids.original)).toBeUndefined();
+		expect(files.get(ids.variant)).toEqual({
+			url: '/rover.glb',
+			lods: [{ distance: 10 }, { distance: 30 }],
+			lodModels: [ids.middle, ids.far]
+		});
+	});
+
+	it('rejects invalid levels before registration and prevents nested selection', () => {
+		const low = mesh().quad().build();
+		const builder = mesh().box();
+		const base = model('actor.glb');
+
+		expect(() => builder.lods()).toThrow('at least one');
+		for (const value of [-1, 0, NaN, Infinity]) {
+			expect(() => builder.lods({ distance: value, model: low })).toThrow();
+			expect(() => base.lods({ maxProjectedDiameter: value, model: low })).toThrow();
+		}
+		expect(() =>
+			builder.lods({ distance: 8, model: low }, { distance: 8, model: low })
+		).toThrow();
+		expect(() =>
+			base.lods(
+				{ maxProjectedDiameter: 8, model: low },
+				{ maxProjectedDiameter: 16, model: low }
+			)
+		).toThrow();
+		expect(() =>
+			base.lods({ distance: 8, model: low }, { maxProjectedDiameter: 1, model: low })
+		).toThrow();
+
+		const nested = builder.lods({ distance: 10, model: low }).build();
+
+		expect(() => base.lods({ distance: 5, model: nested })).toThrow('base mesh');
+		expect(() => mesh().add(nested)).toThrow('complete mesh');
+
+		// @ts-expect-error A texture cannot replace a complete model.
+		expect(() => builder.lods({ distance: 10, model: texture('map.png') })).toThrow(
+			'mesh or model'
+		);
 	});
 });

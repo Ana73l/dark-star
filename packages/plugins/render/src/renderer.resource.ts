@@ -1,4 +1,4 @@
-import type { AssetManager } from '@dark-star/assets';
+import type { AssetId, AssetManager, AssetStore } from '@dark-star/assets';
 import { assert, Entity, query, read, type EntityId, type ParametersOf, type World } from '@dark-star/ecs';
 import {
 	ActiveCamera,
@@ -18,9 +18,9 @@ import { VIEW_FLOATS, ViewUniformOffset, type Frame } from './graphics/frame';
 import { ModelUploads } from './graphics/model-uploads';
 import { createWebGl2 } from './graphics/webgl2/backend';
 import { createWebGpu } from './graphics/webgpu/backend';
-import { GltfLoader } from './loaders/gltf/gltf-loader';
+import { registerRenderAssets } from './loaders/render-assets';
 import type { ModelAsset } from './model';
-import { registerModelLods } from './model-lods';
+import type { ModelLods } from './model-lods';
 import { RenderBackend, type RenderOptions } from './render-options';
 import { CameraView } from './scene/camera-view';
 import type { InstanceExtraction } from './scene/instance-extraction';
@@ -76,11 +76,12 @@ export type MeshRows = Rows<typeof meshes>;
 
 /** @internal Owns presentation and all GPU resources created for a world. */
 export class Renderer implements Disposable {
+	public cpuMilliseconds = 0;
+
+	readonly #models: AssetStore<ModelAsset>;
+	readonly #lods: ModelLods;
 	readonly #pages: MeshPages;
 	readonly #canvas: HTMLCanvasElement | undefined;
-	readonly #backendChoice: RenderBackend;
-	readonly #webglMultiDraw: boolean;
-	readonly #webgpuOcclusion: boolean;
 	readonly #opaqueDepthOrder: boolean;
 	readonly #cameras = new Map<EntityId, CameraView>();
 	readonly #frame: CameraFrame = { width: 0, height: 0, fullscreen: false, views: [] };
@@ -91,26 +92,26 @@ export class Renderer implements Disposable {
 	#lightRevision = 0;
 	readonly #modelReady = (model: ModelAsset) => this.#uploads?.ready(model) === true;
 
+	#started = 0;
 	#uploads?: ModelUploads;
 
 	public constructor(
 		assets: AssetManager,
-		options: RenderOptions,
+		private readonly options: RenderOptions,
 		public readonly world: World
 	) {
 		this.#canvas = options.canvas;
-		this.#backendChoice = options.backend ?? RenderBackend.Auto;
-		this.#webglMultiDraw = options.webglMultiDraw ?? false;
-		this.#webgpuOcclusion = options.webgpuOcclusion ?? false;
 		this.#opaqueDepthOrder = options.opaqueDepthOrder ?? false;
 
-		const gltf = new GltfLoader(
+		const { models, lods } = registerRenderAssets(
+			assets,
 			(model) => this.#release(model),
-			undefined,
-			() => this.#uploads?.backend.supportsBlockTextures === true
+			() => this.#uploads?.backend.supportsBlockTextures === true,
+			options.lods
 		);
-		const models = assets.addLoaders({ glb: gltf, gltf });
-		const lods = options.lods && registerModelLods(assets, options.lods);
+
+		this.#models = models;
+		this.#lods = lods;
 		this.#pages = new MeshPages(models, world.registry, lods, this.#modelReady);
 	}
 
@@ -124,8 +125,8 @@ export class Renderer implements Disposable {
 
 		this.world.revisions.enable();
 
-		if (this.#backendChoice !== RenderBackend.WebGL2) {
-			const backend = await createWebGpu(canvas, this.#webgpuOcclusion);
+		if (this.options.backend !== RenderBackend.WebGL2) {
+			const backend = await createWebGpu(canvas, this.options);
 
 			if (backend !== undefined) {
 				this.#uploads = new ModelUploads(backend);
@@ -133,16 +134,18 @@ export class Renderer implements Disposable {
 			}
 
 			assert(
-				this.#backendChoice !== RenderBackend.WebGPU,
+				this.options.backend !== RenderBackend.WebGPU,
 				'WebGPU is unavailable for this canvas'
 			);
 		}
 
-		this.#uploads = new ModelUploads(createWebGl2(canvas, this.#webglMultiDraw));
+		this.#uploads = new ModelUploads(createWebGl2(canvas, this.options));
 	}
 
 	/** Capture the active cameras in the same order used for visibility and drawing. */
 	public prepare(cameraRows: Rows<typeof cameras>): readonly CameraView[] {
+		this.cpuMilliseconds = 0;
+		this.#started = performance.now();
 		const uploads = this.#uploads;
 		const canvas = this.#canvas;
 		const frame = this.#frame;
@@ -190,7 +193,7 @@ export class Renderer implements Disposable {
 				const entity = entities[row];
 				let view = this.#cameras.get(entity);
 				if (!view) {
-					const scene = new SceneBatches(this.#pages);
+					const scene = new SceneBatches(this.#pages, this.world.threads.ecsCount < 2);
 					view = new CameraView(entity, scene, this.#opaqueDepthOrder);
 					this.#cameras.set(entity, view);
 				}
@@ -296,6 +299,34 @@ export class Renderer implements Disposable {
 				view.scene.finishUploads();
 			}
 		}
+		this.cpuMilliseconds = performance.now() - this.#started;
+	}
+
+	public get gpuMilliseconds(): number | undefined {
+		return this.#uploads?.backend.gpuMilliseconds;
+	}
+
+	/** Count the asset's batches, including generated levels that share its ID. */
+	public countInstances(asset: AssetId): number {
+		const model = this.#models.get(asset);
+		const levels = this.#lods.get(asset)?.levels;
+		let count = 0;
+		for (const view of this.#frame.views) {
+			for (const batch of view.batches) {
+				if (batch.model === model) {
+					count += batch.count;
+				} else if (levels) {
+					for (const level of levels) {
+						if (level.asset === batch.model) {
+							count += batch.count;
+							break;
+						}
+					}
+				}
+			}
+		}
+
+		return count;
 	}
 
 	public [Symbol.dispose](): void {

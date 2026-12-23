@@ -9,11 +9,14 @@
         "typecheck": "tsc -p tsconfig.json --noEmit"
     },
     "dependencies": {
+        "@dark-star/assets": "workspace:*",
         "@dark-star/ecs": "workspace:*",
         "@dark-star/geometry2": "workspace:*",
         "@dark-star/geometry3": "workspace:*",
+        "@dark-star/graphics": "workspace:*",
         "@dark-star/input": "workspace:*",
         "@dark-star/kinematics3": "workspace:*",
+        "@dark-star/render": "workspace:*",
         "@dark-star/spatial": "workspace:*",
         "@dark-star/transforms2": "workspace:*",
         "@dark-star/transforms3": "workspace:*"

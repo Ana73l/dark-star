@@ -5,7 +5,7 @@ export const DEFENSE_HEIGHT = 22;
 export const TERRACE_INSET = ROAD_HALF_WIDTH + 4;
 export const TERRACE_OUTSET = ROAD_HALF_WIDTH + 62;
 
-type Point = Pick<PathWaypoint, 'x' | 'y'>;
+type Point = Pick<PathWaypoint, 'x' | 'z'>;
 
 export type Terrace = readonly [innerStart: Point, innerEnd: Point, outerEnd: Point, outerStart: Point];
 

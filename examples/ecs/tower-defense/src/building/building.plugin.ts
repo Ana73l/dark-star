@@ -1,7 +1,7 @@
 import { plugin } from '@dark-star/ecs';
 
 import { updatePause } from '../core/update-pause.system';
-import { controlCamera } from '../renderer/camera.system';
+import { controlCamera } from '../scene/camera.system';
 
 import { BuildGrid, CellStatus } from './build-grid';
 import { BuildModeRequested } from './build-mode-requested.event';

@@ -1,8 +1,11 @@
+import { AssetManager } from '@dark-star/assets';
+import { geometry, mesh, model, unlit } from '@dark-star/graphics';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createBatch, InstanceWinding, TRANSLATION_VARIANT } from '../src/graphics/frame';
 import { meshPreparation, meshShader, vertexLayout } from '../src/graphics/mesh-layout';
 import { GltfLoader } from '../src/loaders/gltf/gltf-loader';
+import { registerRenderAssets } from '../src/loaders/render-assets';
 import { IndexFormat, modelBytes, VERTEX_FLOATS } from '../src/model';
 
 const exampleGlb = (unlit = false): ArrayBuffer => {
@@ -61,6 +64,40 @@ const exampleGlb = (unlit = false): ArrayBuffer => {
 };
 
 describe('native model loading', () => {
+	it('prepares matching GPU inputs for an imported and a generated triangle', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const { models } = registerRenderAssets(assets, vi.fn(), () => false);
+		const triangle = geometry({
+			positions: Float32Array.of(-1, -1, 0, 1, -1, 0, 0, 1, 0),
+			uvs: Float32Array.of(0, 0, 1, 0, 0.5, 1),
+			indices: Uint16Array.of(0, 1, 2)
+		});
+		const fetch = vi.spyOn(globalThis, 'fetch');
+
+		try {
+			for (const flat of [false, true]) {
+				fetch.mockResolvedValueOnce(new Response(exampleGlb(flat)));
+				const generated = mesh()
+					.add(triangle.translate(3, 0, 0), flat ? unlit() : undefined)
+					.build();
+				const ids = await assets.preload({ generated, imported: model('triangle.glb') });
+				const a = models.get(ids.generated)!;
+				const b = models.get(ids.imported)!;
+				const left = createBatch(a).primitives[0];
+				const right = createBatch(b).primitives[0];
+
+				expect(a.bounds).toEqual(b.bounds);
+				expect(modelBytes(a, left.geometry.vertices)).toEqual(
+					modelBytes(b, right.geometry.vertices)
+				);
+				expect(left.geometry.indices).toEqual(right.geometry.indices);
+				expect(meshPreparation(left)).toEqual(meshPreparation(right));
+			}
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
 	it('decodes an interleaved GLB and prepares all primitives under the model root', async () => {
 		const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(exampleGlb()));
 

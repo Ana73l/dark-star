@@ -49,16 +49,19 @@ This example creates a camera projection. Pair it with a position and rotation t
 
 ## Procedural meshes
 
-Use `mesh(geometry, material)` for a single part. For a model with multiple parts, start with `mesh()` and finish with `build()`. Reusing the same descriptor lets the parts share geometry or a material.
+Start with `mesh()`, add one or more shapes, then call `build()` to capture the descriptor. Reusing the same descriptor lets the parts share geometry or a material.
 
 ```js
 import { AssetManager } from '@dark-star/assets';
-import { material, mesh, registerGraphicsLoaders, sphere, unlit } from '@dark-star/graphics';
+import { material, mesh, registerGraphicsLoaders, unlit } from '@dark-star/graphics';
 
 const assets = new AssetManager();
 const stores = registerGraphicsLoaders(assets);
 const steel = material({ color: 0x617487, metallic: 0.8, roughness: 0.35 });
-const beacon = mesh(sphere({ radius: 0.2 }), unlit({ color: 0xff6600 }));
+const light = unlit({ color: 0xff6600 });
+const beacon = mesh()
+	.sphere({ radius: 0.2 }, light)
+	.build();
 const tower = mesh()
 	.cylinder({ radius: 0.5, height: 3 }, steel)
 	.add(beacon.translate(0, 1.7, 0))
@@ -70,7 +73,51 @@ const parts = stores.meshes.get(towerId)?.parts;
 
 `registerGraphicsLoaders()` installs CPU loaders for geometry, materials, and meshes. Each loaded part holds a geometry ID, a material ID, and a local transform. Use the same manager to look up those IDs. Call `assets.unload(towerId)` to release the tower and `assets.dispose()` when the manager is no longer needed.
 
-File descriptors from `texture(url)` and `model(url)` require application or renderer loaders for `TextureType` and `ModelType`. Drawing procedural meshes requires a renderer that consumes these stores.
+When using [`@dark-star/render`](../render/README.md), add `AssetsPlugin`, `Transforms3`, `Graphics`, and `Render({ canvas })` to the world. The renderer installs its own loaders for procedural meshes, `texture(url)`, `model(url)`, and plain glTF and GLB URLs. Reserve `registerGraphicsLoaders()` for standalone managers, where file descriptors require decoders for `TextureType` and `ModelType`.
+
+## Automatic levels of detail
+
+Call `.autoLods()` on a mesh builder or imported model to have `@dark-star/render` generate lower-detail geometry when the asset loads. Cameras choose a level independently while entities keep the original asset ID.
+
+```js
+import { mesh, model } from '@dark-star/graphics';
+
+const rover = model('/models/rover.glb')
+	.autoLods();
+const beacon = mesh()
+	.sphere()
+	.autoLods(
+		{ distance: 40, ratio: 0.5 },
+		{ distance: 100, ratio: 0.15 }
+	)
+	.build();
+```
+
+The defaults target 50%, 20% and 5% of the original triangles at projected diameters of 128, 48 and 16 framebuffer pixels. Custom levels take strictly decreasing ratios between 0 and 1 and either increasing `distance` values or decreasing `maxProjectedDiameter` values. Choose one measurement per asset.
+
+The native renderer simplifies rigid geometry and shares materials and textures across levels. Seams and open edges can limit the reduction. Use explicit levels to swap materials or replace a distant mesh with a silhouette.
+
+## Explicit levels of detail
+
+Each alternative replaces the entire model for a camera. Supply increasing distances in world units or decreasing `maxProjectedDiameter` values in pixels. The asset manager loads these alternatives with the base descriptor.
+
+```js
+import { mesh, model, unlit } from '@dark-star/graphics';
+
+const paint = unlit({ color: 0x44cc66 });
+const distant = mesh()
+	.box({ width: 2 }, paint)
+	.build();
+
+const enemy = mesh()
+	.box({ width: 2 }, paint)
+	.sphere({ radius: 0.4, position: [0, 0.5, 0] }, paint)
+	.lods({ distance: 80, model: distant })
+	.build();
+
+const imported = model('/models/enemy.glb')
+	.lods({ maxProjectedDiameter: 24, model: distant });
+```
 
 ## Components
 
@@ -80,10 +127,13 @@ File descriptors from `texture(url)` and `model(url)` require application or ren
 | 2D rendering | `Sprite2`, `DrawOrder2`, `TileMap2`, `Text2` |
 | 3D rendering | `Mesh`, `MaterialOverride3`, `Billboard3`, `TransformParent3` |
 | Cameras | `ActiveCamera`, `CameraViewport`, `OrthographicCamera2`, `PerspectiveCamera3`, `OrthographicCamera3` |
+| 3D camera controls | `OrbitCamera3`, `FollowCamera3`, `FlyCamera3` |
 | Lights and shadows | `Light3`, `DirectionalLight3`, `PointLight3`, `SpotLight3`, `ShadowCaster3`, `LightShadow3` |
 | Animation and particles | `AnimationPlayback`, `SkinPose3`, `MorphWeights3`, `ParticleEmitter` |
 
 `CameraViewport` describes a camera's output rectangle for renderers with viewport support. Its coordinates and dimensions are fractions of the output, measured from the top left. Lower `order` values draw first when cameras share an output.
+
+Use `OrbitCamera3` to circle a point, add `FollowCamera3` to track an entity, or use `FlyCamera3` to move freely. Both controllers default to `CameraUp.Y`. Choose `CameraUp.Z` for worlds with an XY ground plane. The [native renderer](../render/README.md#camera-controls) updates `Position3` and `Rotation3` from these components before drawing.
 
 Asset fields hold numeric handles supplied by the renderer. Set `Mesh.asset` to a single mesh or a multi-part model. The entity supplies the root transform for the asset's mesh nodes. `MaterialOverride3` refers to a material set that replaces selected slots of the asset. Texture references and surface properties such as roughness and shininess live in the materials.
 

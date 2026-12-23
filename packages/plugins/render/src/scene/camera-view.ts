@@ -1,4 +1,4 @@
-import { assert, type EntityId } from '@dark-star/ecs';
+import type { EntityId } from '@dark-star/ecs';
 import type { FrustumPages3, FrustumView3 } from '@dark-star/spatial';
 
 import {
@@ -25,7 +25,7 @@ import { OpaqueDepthOrder } from './opaque-depth-order';
 import { SceneBatches, type LodProjection } from './scene-batches';
 
 const ALL_RENDER_LAYERS = 0xffff_ffff;
-const CAMERA_INPUTS = 13;
+const CAMERA_INPUTS = 14;
 
 /** Stores the projection, visibility, and draw state for one active camera. */
 export class CameraView implements ViewFrame, FrustumView3 {
@@ -85,6 +85,11 @@ export class CameraView implements ViewFrame, FrustumView3 {
 		return this.#cameraChanged;
 	}
 
+	/** Available before worker selection, including on viewport-only resizes. */
+	public get lodProjection(): Readonly<LodProjection> {
+		return this.#lodProjection;
+	}
+
 	public get batches(): SceneBatches['active'] {
 		return this.scene.active;
 	}
@@ -118,6 +123,7 @@ export class CameraView implements ViewFrame, FrustumView3 {
 		inputs[10] = lens?.far[row] ?? ortho!.far[row];
 		inputs[11] = lens ? 1 : 0;
 		inputs[12] = layersMask;
+		inputs[13] = this.height;
 
 		this.#cameraChanged = !this.#cameraInputs.every((value, index) => value === inputs[index]);
 		if (!this.#cameraChanged) {
@@ -137,19 +143,8 @@ export class CameraView implements ViewFrame, FrustumView3 {
 		cameraView(this.#viewMatrix, this.#camera);
 
 		if (lens) {
-			assert(
-				lens.fovY[row] > 0 &&
-					lens.fovY[row] < Math.PI &&
-					lens.near[row] > 0 &&
-					lens.far[row] > lens.near[row],
-				'Invalid perspective camera projection'
-			);
 			perspective(this.#projection, aspect, lens.fovY[row], lens.near[row], lens.far[row]);
 		} else if (ortho) {
-			assert(
-				ortho.height[row] > 0 && ortho.far[row] > ortho.near[row],
-				'Invalid orthographic camera projection'
-			);
 			orthographic(
 				this.#projection,
 				aspect,
@@ -161,6 +156,7 @@ export class CameraView implements ViewFrame, FrustumView3 {
 
 		multiply(this.#viewProjection, this.#projection, this.#viewMatrix);
 		this.#lodProjection.perspective = !!lens;
+		this.#lodProjection.pixelsPerUnit = this.#projection[5] * this.height;
 		frustumPlanes(this.planes, this.#viewProjection);
 		this.view.set(this.#viewProjection);
 		this.view[ViewUniformOffset.Eye] = x;
@@ -186,14 +182,11 @@ export class CameraView implements ViewFrame, FrustumView3 {
 			this.viewRevision++;
 		}
 
-		const pixelsPerUnit = this.#projection[5] * this.height;
-		const projectionChanged = pixelsPerUnit !== this.#lodProjection.pixelsPerUnit;
-		this.#lodProjection.pixelsPerUnit = pixelsPerUnit;
 		if (!compact) {
 			this.scene.update(
 				this.planes,
 				this.#viewLayers,
-				this.#cameraChanged || projectionChanged,
+				this.#cameraChanged,
 				this.#eye,
 				this.#lodProjection,
 				candidates

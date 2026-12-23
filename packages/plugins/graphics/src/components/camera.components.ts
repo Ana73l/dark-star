@@ -1,4 +1,4 @@
-import { component, f32, i32, tag } from '@dark-star/ecs';
+import { component, f32, i32, tag, u8, u64 } from '@dark-star/ecs';
 
 /**
  * Selects a camera entity for presentation.
@@ -9,6 +9,87 @@ export const ActiveCamera = tag().meta({
 	displayName: 'Active Camera',
 	name: '@dark-star/graphics/ActiveCamera',
 	description: 'Marks an entity as a camera selected for presentation.'
+});
+
+/** World axis used as vertical by the 3D camera controllers. */
+export const CameraUp = {
+	/** Y is vertical. At zero yaw and pitch the camera looks along negative Z. */
+	Y: 0,
+	/** Z is vertical. At zero yaw and pitch the camera looks along negative X. */
+	Z: 1
+} as const;
+export type CameraUp = (typeof CameraUp)[keyof typeof CameraUp];
+
+/**
+ * Places a camera at a fixed distance from a world-space target.
+ *
+ * @remarks
+ * Pan by moving `targetX`, `targetY` and `targetZ`. The nonnegative `distance`
+ * is measured in world units. Positive `yaw` rotates around the selected
+ * {@link CameraUp} axis by the right-hand rule. Positive `pitch` raises the
+ * camera above the target. Both angles are in radians.
+ *
+ * Pair with {@link ActiveCamera}, a 3D projection, Position3 and Rotation3.
+ * The controller writes both transforms each tick. Add {@link FollowCamera3}
+ * to track a moving entity, or omit it to control the target directly.
+ */
+export const OrbitCamera3 = component({
+	targetX: f32,
+	targetY: f32,
+	targetZ: f32,
+	yaw: f32,
+	pitch: f32,
+	distance: f32,
+	upAxis: u8
+}).meta({
+	displayName: '3D Orbit Camera',
+	name: '@dark-star/graphics/OrbitCamera3',
+	description: 'Orbits a world-space target at a given distance, yaw and pitch.'
+});
+
+/**
+ * Sets an {@link OrbitCamera3} target from another entity's Position3.
+ *
+ * @remarks
+ * Store the full entity ID in `target`. The offsets are in world units and
+ * stay aligned with the world axes as the target turns. If the entity no
+ * longer exists or loses Position3, the orbit keeps its last target point.
+ */
+export const FollowCamera3 = component({
+	target: u64,
+	offsetX: f32,
+	offsetY: f32,
+	offsetZ: f32
+}).meta({
+	displayName: '3D Follow Camera',
+	name: '@dark-star/graphics/FollowCamera3',
+	description: 'Tracks an entity with a world-space offset for an orbit camera.'
+});
+
+/**
+ * Steers a free camera using absolute angles and camera-local speeds.
+ *
+ * @remarks
+ * Set `yaw` around the {@link CameraUp} axis and `pitch` above the horizon,
+ * both in radians. The signed `right`, `up` and `forward` speeds are measured
+ * in world units per second along the rotated camera axes. Set a speed to
+ * zero to stop moving along that axis. Position3 supplies the starting point.
+ *
+ * Pair with {@link ActiveCamera}, a 3D projection, Position3 and Rotation3.
+ * Choose one controller per camera. {@link OrbitCamera3} takes precedence
+ * if both are present.
+ */
+export const FlyCamera3 = component({
+	yaw: f32,
+	pitch: f32,
+	right: f32,
+	up: f32,
+	forward: f32,
+	upAxis: u8
+}).meta({
+	displayName: '3D Fly Camera',
+	name: '@dark-star/graphics/FlyCamera3',
+	description: 'Steers a camera with yaw, pitch and local movement speeds.'
 });
 
 /**

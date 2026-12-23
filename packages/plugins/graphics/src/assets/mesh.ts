@@ -35,6 +35,17 @@ import {
 	type Transformable
 } from '../geometry/transform';
 
+import type { ModelDescriptor } from './files';
+import {
+	describeAutoLods,
+	describeLods,
+	MESH_KEY,
+	resolveLods,
+	type AutoLodLevel,
+	type LodLevel,
+	type LodPlan,
+	type LodThreshold
+} from './lods';
 import { defaultMaterial, MaterialType, type MaterialDescriptor } from './material';
 
 /**
@@ -46,6 +57,12 @@ export type MeshSource = {
 	 * One column-major matrix per part, relative to the mesh origin.
 	 */
 	readonly transforms: readonly Matrix4[];
+
+	/** Explicit selection thresholds, one per alternative model. */
+	readonly lods?: readonly LodThreshold[];
+
+	/** Triangle targets for generating alternatives from this mesh on load. */
+	readonly autoLods?: readonly AutoLodLevel[];
 };
 
 /**
@@ -65,6 +82,9 @@ export type MeshInputs = {
 	 * Surface assigned to each part, including any default surfaces.
 	 */
 	readonly materials: readonly MaterialDescriptor[];
+
+	/** Complete alternatives in threshold order, retained by the base mesh. */
+	readonly lodModels?: readonly (MeshDescriptor | ModelDescriptor)[];
 };
 
 /**
@@ -74,7 +94,7 @@ export type MeshInputs = {
  * {@link registerGraphicsLoaders} installs {@link loadMesh} for this type.
  * Use {@link mesh} to declare a mesh with matching part and dependency lists.
  */
-export const MeshType = assetType<MeshSource, MeshInputs>('@dark-star/graphics/mesh');
+export const MeshType = assetType<MeshSource, MeshInputs>(MESH_KEY);
 
 /**
  * A reusable mesh declaration containing local transforms and asset references.
@@ -124,6 +144,12 @@ export interface MeshAsset {
 	 * Parts in declaration order, including the expanded parts of nested meshes.
 	 */
 	readonly parts: readonly MeshPart[];
+
+	/** Complete replacements for this mesh, with IDs in the same asset manager. */
+	readonly lods?: readonly LodLevel<AssetId>[];
+
+	/** Automatic targets for a renderer to apply after assembling all parts. */
+	readonly autoLods?: readonly AutoLodLevel[];
 }
 
 /**
@@ -139,8 +165,8 @@ export interface MeshAsset {
  * @throws If the number of transforms, geometries or materials differs.
  */
 export const loadMesh = (
-	{ transforms }: MeshSource,
-	{ geometries, materials }: AssetIds<MeshInputs>
+	{ transforms, lods, autoLods }: MeshSource,
+	{ geometries, materials, lodModels }: AssetIds<MeshInputs>
 ): MeshAsset => {
 	assert(
 		transforms.length === geometries.length && transforms.length === materials.length,
@@ -155,7 +181,13 @@ export const loadMesh = (
 		})
 	);
 
-	return Object.freeze({ parts: Object.freeze(parts) });
+	const levels = resolveLods(lods, lodModels);
+
+	return Object.freeze({
+		parts: Object.freeze(parts),
+		...(levels && { lods: levels }),
+		...(autoLods && { autoLods })
+	});
 };
 
 /**
@@ -167,10 +199,15 @@ export const loadMesh = (
  *
  * @param transforms - Owned list of local transforms in part order.
  * @param inputs - Source descriptors aligned with the transform list.
+ * @param settings - Optional explicit thresholds or automatic simplification targets.
  * @returns A mesh that can be reused or placed inside another mesh.
  */
-const describe = (transforms: Matrix4[], inputs: MeshInputs): MeshDescriptor => {
-	const asset = MeshType({ transforms: Object.freeze(transforms) }, inputs);
+const describe = (
+	transforms: Matrix4[],
+	inputs: MeshInputs,
+	settings?: LodPlan['settings']
+): MeshDescriptor => {
+	const asset = MeshType({ transforms: Object.freeze(transforms), ...settings }, inputs);
 
 	assert(asset.dependencies, 'Missing mesh inputs');
 
@@ -179,7 +216,8 @@ const describe = (transforms: Matrix4[], inputs: MeshInputs): MeshDescriptor => 
 	return transformable(asset, (next) =>
 		describe(
 			transforms.map((m) => multiply(next, m)),
-			dependencies
+			dependencies,
+			settings
 		)
 	) as MeshDescriptor;
 };
@@ -241,6 +279,9 @@ export class MeshBuilder {
 	 */
 	readonly #transforms: Matrix4[] = [];
 
+	/** Alternatives apply to the entire mesh, including all of its parts. */
+	#lods?: LodPlan;
+
 	/**
 	 * Appends one shape and its surface to the mesh.
 	 *
@@ -274,6 +315,10 @@ export class MeshBuilder {
 
 		if (isMesh(part)) {
 			assert(surface === undefined, 'A mesh already defines its materials');
+			assert(
+				!part.data.lods && !part.data.autoLods,
+				'Declare LOD levels on the complete mesh, not on individual parts'
+			);
 
 			const { geometries, materials } = part.dependencies;
 
@@ -395,6 +440,42 @@ export class MeshBuilder {
 	}
 
 	/**
+	 * Sets explicit replacements for the complete mesh. Calling this again
+	 * replaces the list without affecting previously built descriptors.
+	 *
+	 * @remarks
+	 * All levels use the entity transform. Local placements on this builder apply
+	 * to its own parts, so author each replacement with the same origin and units.
+	 * The asset manager loads all levels when the base mesh is requested.
+	 *
+	 * @param levels - Coarser meshes or imported models ordered by increasing
+	 * distance in world units or decreasing projected diameter in pixels.
+	 * @returns This builder for chaining.
+	 * @throws If the levels are empty, nested, unordered or mix both measurements.
+	 */
+	public lods(...levels: readonly LodLevel[]): this {
+		this.#lods = describeLods(levels);
+
+		return this;
+	}
+
+	/**
+	 * Generates coarser versions of the complete mesh when the renderer loads it.
+	 * The default levels target 50%, 20% and 5% of the original triangle count at
+	 * projected diameters of 128, 48 and 16 pixels. The last LOD call wins.
+	 *
+	 * @param levels - Decreasing triangle ratios paired with increasing distances
+	 * or decreasing projected diameters. Omit the list to use the defaults.
+	 * @returns This builder for chaining before {@link MeshBuilder.build}.
+	 * @throws If ratios or thresholds are invalid, unordered or use mixed units.
+	 */
+	public autoLods(...levels: readonly AutoLodLevel[]): this {
+		this.#lods = describeAutoLods(levels);
+
+		return this;
+	}
+
+	/**
 	 * Captures the current parts in an immutable mesh descriptor.
 	 *
 	 * @remarks
@@ -407,10 +488,15 @@ export class MeshBuilder {
 	public build(): MeshDescriptor {
 		assert(this.#transforms.length > 0, 'A mesh needs at least one part');
 
-		return describe(this.#transforms.slice(), {
-			geometries: this.#geometries,
-			materials: this.#materials
-		});
+		return describe(
+			this.#transforms.slice(),
+			{
+				geometries: this.#geometries,
+				materials: this.#materials,
+				...(this.#lods?.models && { lodModels: this.#lods.models })
+			},
+			this.#lods?.settings
+		);
 	}
 
 	/**
@@ -430,42 +516,16 @@ export class MeshBuilder {
 }
 
 /**
- * Starts a builder for a mesh with multiple parts.
- *
- * @returns An empty {@link MeshBuilder}. Call {@link MeshBuilder.build} after adding parts.
- */
-export function mesh(): MeshBuilder;
-
-/**
- * Creates a single-part mesh from a shape and its surface.
- *
- * @param geometry - Geometry to use, including any local placement.
- * @param material - Surface to apply. Defaults to {@link defaultMaterial}.
- * @returns A reusable mesh descriptor that can be registered or added to another mesh.
+ * Starts an empty builder for a single shape or a multipart mesh.
+ * Call {@link MeshBuilder.build} to create a reusable asset descriptor.
  *
  * @example
  * ```ts
- * import { box, mesh, unlit } from '@dark-star/graphics';
+ * import { mesh, unlit } from '@dark-star/graphics';
  *
- * const marker = mesh(box(), unlit({ color: 0xff8800 }));
+ * const marker = mesh()
+ * 	.box({}, unlit({ color: 0xff8800 }))
+ * 	.build();
  * ```
  */
-export function mesh(geometry: GeometryDescriptor, material?: MaterialDescriptor): MeshDescriptor;
-
-/**
- * Pairs geometry with a material to describe a drawable mesh. Pass a shape
- * to create a single part, or start with an empty builder to combine several
- * parts. Both forms defer vertex generation until the asset loads.
- */
-export function mesh(
-	geometry?: GeometryDescriptor,
-	material?: MaterialDescriptor
-): MeshBuilder | MeshDescriptor {
-	const builder = new MeshBuilder();
-
-	if (geometry === undefined) {
-		return builder;
-	}
-
-	return builder.add(geometry, material).build();
-}
+export const mesh = (): MeshBuilder => new MeshBuilder();

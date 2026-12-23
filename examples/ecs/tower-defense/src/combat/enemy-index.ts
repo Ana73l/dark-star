@@ -4,7 +4,7 @@ import { integrateVelocity3 } from '@dark-star/kinematics3';
 import { PackedGrid3, SpatialStatic, spatialIndex3, withSpatialPages, type Bounds3Columns } from '@dark-star/spatial';
 import { Position3 } from '@dark-star/transforms3';
 
-import { BATTLEFIELD_HEIGHT, BATTLEFIELD_WIDTH } from '../enemy-ai/path-data';
+import { BATTLEFIELD_DEPTH, BATTLEFIELD_WIDTH } from '../enemy-ai/path-data';
 import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
 
 import { Enemy } from './enemy.tag';
@@ -27,8 +27,8 @@ const stationary = query()
 export const EnemyIndex = spatialIndex3(PackedGrid3, {
 	cellSize: 28,
 	bounds: {
-		minX: 0, minY: 0, minZ: 0,
-		maxX: BATTLEFIELD_WIDTH, maxY: BATTLEFIELD_HEIGHT, maxZ: DEFENSE_HEIGHT
+		minX: 0, minY: 0, minZ: -BATTLEFIELD_DEPTH,
+		maxX: BATTLEFIELD_WIDTH, maxY: DEFENSE_HEIGHT, maxZ: 0
 	}
 }, [withSpatialPages(moving, points), withSpatialPages(stationary, points)]);
 

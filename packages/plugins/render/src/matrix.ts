@@ -1,3 +1,5 @@
+import { assert } from '@dark-star/ecs';
+
 import type { Bounds3 } from './model';
 
 const FRUSTUM_PLANE_COUNT = 6;
@@ -134,6 +136,11 @@ export const perspective = (
 	near: number,
 	far: number
 ): void => {
+	assert(
+		fovY > 0 && fovY < Math.PI && near > 0 && far > near && Number.isFinite(far),
+		'Invalid perspective camera projection'
+	);
+
 	const f = 1 / Math.tan(fovY / 2);
 	projection.fill(0);
 	projection[0] = f / aspect;
@@ -151,6 +158,11 @@ export const orthographic = (
 	near: number,
 	far: number
 ): void => {
+	assert(
+		height > 0 && Number.isFinite(height) && far > near && Number.isFinite(far - near),
+		'Invalid orthographic camera projection'
+	);
+
 	projection.fill(0);
 	projection[0] = 2 / (height * aspect);
 	projection[5] = 2 / height;

@@ -26,6 +26,9 @@ export const AlphaMode = {
 } as const;
 export type AlphaMode = (typeof AlphaMode)[keyof typeof AlphaMode];
 
+/** @internal glTF's default threshold for materials with masked alpha. */
+export const DEFAULT_ALPHA_CUTOFF = 0.5;
+
 /** @internal glTF and WebGL numeric values for texture wrap modes. */
 export const TextureWrap = {
 	Repeat: 10497,

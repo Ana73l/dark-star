@@ -10,12 +10,13 @@ import {
 	type ModelPrimitive,
 	type TextureAsset
 } from '../../model';
+import type { RenderOptions } from '../../render-options';
 import type { BufferStorage } from '../buffer-storage';
 import {
 	ColorTextureSlot,
 	DRAW_FLOATS,
 	FLOAT32_BYTES,
-	FRAME_CLEAR_COLOR,
+	frameClearColor,
 	INSTANCE_POSITION_FLOATS,
 	instanceVariant,
 	InstanceWinding,
@@ -55,6 +56,7 @@ import {
 } from './device';
 import { Occlusion, type OcclusionPacket } from './occlusion';
 import { mipShader, webGpuShader } from './shaders';
+import { GpuTimer } from './timer';
 
 const ShaderStage = { Vertex: 1, Fragment: 2 } as const;
 const DRAW_TEXTURE_COUNT = 5;
@@ -191,6 +193,7 @@ const addressMode = (value: number): string =>
 			? 'mirror-repeat'
 			: 'clamp-to-edge';
 
+const TIMESTAMP_FEATURE = 'timestamp-query';
 const BC_FEATURE = 'texture-compression-bc';
 const blockFormats = ['bc1-rgba-unorm', 'bc2-rgba-unorm', 'bc3-rgba-unorm'] as const;
 const bitmapFormat = (srgb: boolean): string => (srgb ? 'rgba8unorm-srgb' : 'rgba8unorm');
@@ -220,6 +223,9 @@ const bufferStorage = <TData extends Float32Array | Uint8Array<ArrayBuffer>>(
 });
 
 class WebGpuBackend implements GraphicsBackend {
+	readonly #clearColor;
+	readonly #timer?: GpuTimer;
+
 	public layoutRevision = 0;
 	readonly #models = new Map<ModelAsset, GpuModel>();
 	readonly #instances: InstanceArena<GpuBuffer>;
@@ -277,13 +283,17 @@ class WebGpuBackend implements GraphicsBackend {
 		public readonly context: GpuContext,
 		public readonly viewFormat: string,
 		public readonly viewLayout: object,
-		occlusion: boolean
+		options: RenderOptions
 	) {
+		this.#clearColor = frameClearColor(options.clearColor);
+		if (options.profile && device.features.has(TIMESTAMP_FEATURE)) {
+			this.#timer = new GpuTimer(device);
+		}
 		this.#instances = new InstanceArena(bufferStorage(device, BufferUsage.Vertex));
 		this.#vertices = new GeometryArena(bufferStorage(device, BufferUsage.Vertex));
 		this.#indices = new GeometryArena(bufferStorage(device, BufferUsage.Index));
 		this.#geometryStorage = new GeometryStorage(this.#vertices, this.#indices, true);
-		if (occlusion) {
+		if (options.webgpuOcclusion) {
 			this.#occlusion = new Occlusion(device);
 		}
 		void device.lost.then(() => {
@@ -509,7 +519,9 @@ class WebGpuBackend implements GraphicsBackend {
 		} else {
 			this.#drawViewports(commands, color, frame.views);
 		}
+		this.#timer?.resolve(commands);
 		this.device.queue.submit([commands.finish()]);
+		this.#timer?.read();
 		this.#depthOccluder = occluder;
 		return true;
 	}
@@ -630,8 +642,9 @@ class WebGpuBackend implements GraphicsBackend {
 	#beginPass(commands: GpuCommandEncoder, color: object, load: boolean): GpuPass {
 		const loadOp = load ? 'load' : 'clear';
 		return commands.beginRenderPass({
+			timestampWrites: this.#timer?.writes,
 			colorAttachments: [
-				{ view: color, clearValue: FRAME_CLEAR_COLOR, loadOp, storeOp: 'store' }
+				{ view: color, clearValue: this.#clearColor, loadOp, storeOp: 'store' }
 			],
 			depthStencilAttachment: {
 				view: this.#depthView,
@@ -644,7 +657,7 @@ class WebGpuBackend implements GraphicsBackend {
 
 	#clearViewport(pass: GpuPass): void {
 		if (!this.#viewportClear) {
-			const { r, g, b, a } = FRAME_CLEAR_COLOR;
+			const { r, g, b, a } = this.#clearColor;
 			const module = this.device.createShaderModule({
 				label: 'Dark Star viewport clear',
 				code: `@vertex fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -699,7 +712,7 @@ class WebGpuBackend implements GraphicsBackend {
 	): void {
 		const pass = commands.beginRenderPass({
 			colorAttachments: [
-				{ view: color, clearValue: FRAME_CLEAR_COLOR, loadOp: 'clear', storeOp: 'store' }
+				{ view: color, clearValue: this.#clearColor, loadOp: 'clear', storeOp: 'store' }
 			],
 			depthStencilAttachment: {
 				view: this.#depthView,
@@ -805,7 +818,12 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 	}
 
+	public get gpuMilliseconds(): number | undefined {
+		return this.#timer?.milliseconds;
+	}
+
 	public [Symbol.dispose](): void {
+		this.#timer?.[Symbol.dispose]();
 		for (const frame of this.#views.keys()) {
 			this.releaseView(frame);
 		}
@@ -1549,13 +1567,22 @@ const attributes = (widths: readonly number[], start: number) => {
 	});
 };
 
-const requestDevice = async (gpu: Gpu): Promise<GpuDevice | undefined> => {
+const requestDevice = async (gpu: Gpu, profile?: boolean): Promise<GpuDevice | undefined> => {
 	try {
 		const adapter = await gpu.requestAdapter();
 
-		return await adapter?.requestDevice({
+		if (!adapter) {
+			return undefined;
+		}
+
+		const requiredFeatures = adapter.features.has(BC_FEATURE) ? [BC_FEATURE] : [];
+		if (profile && adapter.features.has(TIMESTAMP_FEATURE)) {
+			requiredFeatures.push(TIMESTAMP_FEATURE);
+		}
+
+		return await adapter.requestDevice({
 			requiredLimits: { maxTextureDimension2D: adapter.limits.maxTextureDimension2D },
-			requiredFeatures: adapter.features.has(BC_FEATURE) ? [BC_FEATURE] : []
+			requiredFeatures
 		});
 	} catch {
 		return undefined;
@@ -1565,7 +1592,7 @@ const requestDevice = async (gpu: Gpu): Promise<GpuDevice | undefined> => {
 /** @internal Attempts device acquisition before binding the canvas to WebGPU. */
 export const createWebGpu = async (
 	canvas: HTMLCanvasElement,
-	occlusion: boolean
+	options: RenderOptions
 ): Promise<GraphicsBackend | undefined> => {
 	const gpu = (globalThis.navigator as (Navigator & { gpu?: Gpu }) | undefined)?.gpu;
 
@@ -1573,7 +1600,7 @@ export const createWebGpu = async (
 		return undefined;
 	}
 
-	const device = await requestDevice(gpu);
+	const device = await requestDevice(gpu, options.profile);
 
 	if (device === undefined) {
 		return undefined;
@@ -1595,7 +1622,7 @@ export const createWebGpu = async (
 		const viewLayout = device.createBindGroupLayout({
 			entries: [{ binding: 0, visibility: uniformVisibility, buffer: { type: 'uniform' } }]
 		});
-		return new WebGpuBackend(device, context, viewFormat, viewLayout, occlusion);
+		return new WebGpuBackend(device, context, viewFormat, viewLayout, options);
 	} catch (error) {
 		context.unconfigure();
 		device.destroy();

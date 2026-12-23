@@ -1,41 +1,49 @@
-import { assetType } from '@dark-star/assets';
+import { assetType, type AssetDescriptor } from '@dark-star/assets';
 import { assert } from '@dark-star/ecs';
 
-/**
- * @internal
- *
- * Creates a descriptor factory that preserves its literal loader key in TypeScript.
- * Texture and model sources both carry a URL, so this key distinguishes their types.
- *
- * @typeParam Key - Namespaced key used by the asset manager to select a decoder.
- * @param key - Stable key shared by every descriptor from this factory.
- * @returns A factory whose descriptors retain the specific file type.
- */
-const fileType = <Key extends string>(key: Key) => {
-    const create = assetType<{ url: string }>(key);
+import {
+	describeAutoLods,
+	describeLods,
+	MODEL_KEY,
+	type AutoLodLevel,
+	type LodLevel,
+	type LodPlan,
+	type LodThreshold
+} from './lods';
+import type { MeshDescriptor } from './mesh';
 
-    return create;
+/** A glTF or GLB location and the optional thresholds for its alternative models. */
+export type ModelSource = {
+	readonly url: string;
+	readonly lods?: readonly LodThreshold[];
+	/** Simplification targets for the decoded model, resolved by the renderer at load time. */
+	readonly autoLods?: readonly AutoLodLevel[];
+};
+
+/** Model dependencies loaded and retained for the lifetime of the base model. */
+export type ModelInputs = {
+	readonly lodModels?: readonly (MeshDescriptor | ModelDescriptor)[];
 };
 
 /**
  * Identifies external images created with {@link texture}.
  *
  * @remarks
- * Register an image decoder with `assets.addLoader(TextureType, loader)` before
- * loading a material that references an image. The decoder receives the URL
- * as written and owns the lifetime of the decoded image.
+ * The native renderer installs an image decoder for this type. Standalone
+ * managers can use `assets.addLoader(TextureType, loader)` to install their own.
+ * The decoder receives the original URL and owns the decoded image's lifetime.
  */
-export const TextureType = fileType('@dark-star/graphics/texture');
+export const TextureType = assetType<{ url: string }>('@dark-star/graphics/texture');
 
 /**
  * Identifies external models created with {@link model}.
  *
  * @remarks
- * Register a decoder with `assets.addLoader(ModelType, loader)` in each manager
- * that loads model descriptors. Plain URL registrations use extension loaders
- * independently of this key.
+ * The native renderer installs a glTF decoder for this type. Standalone managers
+ * can supply a decoder with `assets.addLoader(ModelType, loader)`. Plain URL
+ * registrations use extension loaders independently of this key.
  */
-export const ModelType = fileType('@dark-star/graphics/model');
+export const ModelType = assetType<ModelSource, ModelInputs>(MODEL_KEY);
 
 /**
  * An image reference that can be shared by multiple material texture slots.
@@ -47,7 +55,22 @@ export type TextureDescriptor = ReturnType<typeof TextureType>;
  * A model source whose URL is passed to the manager's {@link ModelType} loader.
  * The loader determines the representation of the decoded model.
  */
-export type ModelDescriptor = ReturnType<typeof ModelType>;
+export interface ModelDescriptor extends AssetDescriptor<ModelSource, ModelInputs> {
+	/**
+	 * Returns a new descriptor with explicit alternatives for the complete model.
+	 * Pass increasing distances or decreasing projected diameters in pixels.
+	 */
+	lods(...levels: readonly LodLevel[]): ModelDescriptor;
+
+	/**
+	 * Returns a new descriptor that generates simpler geometry from this file on load.
+	 * With no arguments the renderer targets 50%, 20% and 5% of the original triangles
+	 * at projected diameters of 128, 48 and 16 pixels. Replaces any previous LOD list.
+	 *
+	 * @param levels - Decreasing triangle ratios paired with distances or pixel diameters.
+	 */
+	autoLods(...levels: readonly AutoLodLevel[]): ModelDescriptor;
+}
 
 /**
  * Declares an image dependency for a lit or unlit material.
@@ -70,9 +93,9 @@ export type ModelDescriptor = ReturnType<typeof ModelType>;
  * ```
  */
 export const texture = (url: string): TextureDescriptor => {
-    assert(typeof url === 'string' && url.trim().length > 0, 'Expected a texture URL');
+	assert(typeof url === 'string' && url.trim().length > 0, 'Expected a texture URL');
 
-    return TextureType({ url });
+	return TextureType({ url });
 };
 
 /**
@@ -87,7 +110,26 @@ export const texture = (url: string): TextureDescriptor => {
  * @throws If the URL is empty or contains only whitespace.
  */
 export const model = (url: string): ModelDescriptor => {
-    assert(typeof url === 'string' && url.trim().length > 0, 'Expected a model URL');
+	assert(typeof url === 'string' && url.trim().length > 0, 'Expected a model URL');
 
-    return ModelType({ url });
+	const describe = (plan?: LodPlan): ModelDescriptor => {
+		const source = ModelType(
+			{ url, ...plan?.settings },
+			plan?.models && { lodModels: plan.models }
+		);
+
+		// Copy the non-enumerable asset marker as well as the public fields.
+		return Object.freeze(
+			Object.defineProperties(
+				{
+					lods: (...levels: readonly LodLevel[]) => describe(describeLods(levels)),
+					autoLods: (...levels: readonly AutoLodLevel[]) =>
+						describe(describeAutoLods(levels))
+				},
+				Object.getOwnPropertyDescriptors(source)
+			)
+		) as ModelDescriptor;
+	};
+
+	return describe();
 };

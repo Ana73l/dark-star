@@ -1,4 +1,5 @@
 import { assert } from '@dark-star/ecs';
+import type { Color3 } from '@dark-star/graphics';
 
 import { identity, normalTransform, type Matrix } from '../matrix';
 import {
@@ -18,6 +19,18 @@ export const FLOAT32_BYTES = Float32Array.BYTES_PER_ELEMENT;
 
 /** @internal Background color in linear RGBA. */
 export const FRAME_CLEAR_COLOR = { r: 0.035, g: 0.05, b: 0.075, a: 1 } as const;
+
+/** @internal Resolve the opaque clear color once at device creation. */
+export const frameClearColor = (color?: Color3) => {
+	if (!color) {
+		return FRAME_CLEAR_COLOR;
+	}
+
+	const [r, g, b] = color;
+	assert([r, g, b].every((v) => Number.isFinite(v) && v >= 0 && v <= 1), 'Expected linear RGB channels in [0, 1]');
+
+	return { r, g, b, a: 1 };
+};
 
 /** @internal Material texture slots sampled in sRGB. */
 export const ColorTextureSlot = { BaseColor: 0, Emissive: 4 } as const;
@@ -165,6 +178,7 @@ export interface OpaqueOrder {
 }
 
 export interface GraphicsBackend extends Disposable {
+	readonly gpuMilliseconds?: number;
 	/** Backends can defer a layout switch until a compatible pipeline is drawable. */
 	readonly layoutRevision?: number;
 	instanceLayout?(model: ModelAsset, preferred: InstanceLayout): InstanceLayout;

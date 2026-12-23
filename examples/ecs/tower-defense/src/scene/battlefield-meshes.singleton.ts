@@ -1,0 +1,15 @@
+import { singleton, u32 } from '@dark-star/ecs';
+
+/** World-local asset IDs shared with the systems that spawn battlefield entities on workers. */
+export const BattlefieldMeshes = singleton({
+	terrain: u32,
+	towerBase: u32,
+	turret: u32,
+	pad: u32,
+	enemy: u32,
+	distantEnemy: u32,
+	projectile: u32,
+	impact: u32,
+	buildGrid: u32,
+	buildCursor: u32
+});

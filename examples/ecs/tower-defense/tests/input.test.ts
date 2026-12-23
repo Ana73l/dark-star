@@ -5,8 +5,8 @@ import createGame from '../src/bootstrap';
 import { applyBrowserInput, connectHudInput } from '../src/browser/input';
 import { selectPlacement } from '../src/building/select-placement.system';
 import { MatchState } from '../src/core/match-state.component';
-import { CameraAction, CameraInput } from '../src/renderer/camera-input.event';
-import { controlCamera } from '../src/renderer/camera.system';
+import { CameraAction, CameraInput } from '../src/scene/camera-input.event';
+import { controlCamera } from '../src/scene/camera.system';
 
 afterEach(() => vi.unstubAllGlobals());
 

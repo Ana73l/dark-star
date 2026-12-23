@@ -24,6 +24,7 @@ import { meshes } from '../src/renderer.resource';
 import { CameraView } from '../src/scene/camera-view';
 import { InstanceExtraction } from '../src/scene/instance-extraction';
 import { Range } from '../src/scene/instance-partition';
+import { LocalExtraction, preferLocalPacking } from '../src/scene/local-extraction';
 import { MeshPages } from '../src/scene/mesh-pages';
 import { pageLod } from '../src/scene/page-visibility';
 import { SceneBatches } from '../src/scene/scene-batches';
@@ -899,6 +900,263 @@ describe('persistent scene batches', () => {
 	});
 });
 
+describe('single-threaded spatial extraction', () => {
+	it('packs uniform pages only while both position and tint change', async ({ onTestFinished }) => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = await assets.preload({ shape: 'shape.mesh' });
+		const spatial = spatialIndex3(PackedGrid3, gridOptions, MeshSpatialSource);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.addPlugin(Spatial3([spatial]))
+			.build();
+		world.revisions.enable();
+		const count = 65_536;
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(count, [Mesh, Position3, Tint], (mesh, _, tint) => {
+				mesh.asset = shape;
+				tint.b = 0.25;
+			});
+		});
+
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages, true);
+		const rows = meshes.resolve(world);
+		const visibility = new FrustumQueryBatch3();
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		const update = async () => {
+			await world.tick();
+			visibility.prepare(world.resources.get(spatial), [{ planes, padding: 1 }]);
+			visibility.finish();
+			const hits = visibility.result(0);
+			pages.update(rows, false, undefined, hits);
+			scene.update(planes, 1, false, undefined, undefined, hits);
+			scene.finishUploads();
+		};
+		await update();
+		const pack = vi.spyOn(LocalExtraction.prototype, 'pack');
+		onTestFinished(() => pack.mockRestore());
+
+		const positions = query().with(Mesh, Position3).select(write(Position3));
+		const tints = query().with(Mesh, Tint).select(write(Tint));
+		const move = (x: number) => world.execute([positions], (batches) => {
+			for (const [length, p] of batches) {
+				for (let row = 0; row < length; row++) {
+					p.x[row] = x;
+				}
+			}
+		});
+		const recolor = (blue: number) => world.execute([tints], (batches) => {
+			for (const [length, tint] of batches) {
+				for (let row = 0; row < length; row++) {
+					tint.b[row] = blue;
+				}
+			}
+		});
+
+		await move(0.25);
+		await recolor(0.75);
+		await update();
+		expect(pack).toHaveBeenCalledTimes(1);
+		const batch = scene.active[0];
+		expect(batch.count).toBe(count);
+		expect(batch.positions.data[0]).toBe(0.25);
+		expect(batch.attributes.data[batch.layout.tint + 2]).toBe(0.75);
+
+		await move(0.5);
+		await update();
+		expect(pack).toHaveBeenCalledTimes(1);
+		expect(batch.count).toBe(count);
+		expect(batch.positions.data[0]).toBe(0.5);
+		expect(batch.attributes.data[batch.layout.tint + 2]).toBe(0.75);
+
+		await recolor(1);
+		await update();
+		expect(pack).toHaveBeenCalledTimes(1);
+		expect(batch.positions.data[0]).toBe(0.5);
+		expect(batch.attributes.data[batch.layout.tint + 2]).toBe(1);
+	});
+
+	it('chooses per camera and restores incremental slots when visibility grows', async ({ onTestFinished }) => {
+		const pack = vi.spyOn(LocalExtraction.prototype, 'pack');
+		onTestFinished(() => pack.mockRestore());
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model(AlphaMode.Blend) } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		const spatial = spatialIndex3(PackedGrid3, gridOptions, MeshSpatialSource);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.addPlugin(Spatial3([spatial]))
+			.build();
+		world.revisions.enable();
+		const count = 65_536;
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(count, [Mesh, Position3, Scale3, RenderLayers, Tint], (mesh, p, scale, layers, tint, i) => {
+				mesh.asset = shape;
+				p.x = i < 2 ? 1.125 : i === 2 ? 0 : 6;
+				scale.x = i === 0 ? -2 : 1;
+				scale.y = scale.z = 1;
+				layers.mask = i === 2 ? 2 : 1;
+				tint.b = 0.25;
+			});
+			commands.spawn([SpatialStatic, Mesh, Position3], (mesh, p) => {
+				mesh.asset = shape;
+				p.x = 0.5;
+			});
+		});
+		await world.tick();
+
+		const index = world.resources.get(spatial);
+		const visibility = new FrustumQueryBatch3();
+		const pages = new MeshPages(store, world.registry);
+		const left = new SceneBatches(pages, true);
+		const right = new SceneBatches(pages, true);
+		const rows = meshes.resolve(world);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		const other = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		const shifted = identity();
+		shifted[12] = -6;
+		frustumPlanes(planes, identity());
+		frustumPlanes(other, shifted);
+		const update = (mask = 1, padding = 1) => {
+			visibility.prepare(index, [{ planes, padding }, { planes: other, padding }]);
+			visibility.finish();
+			pages.update(rows, false, undefined, visibility.result(0));
+			right.update(other, 1, false, undefined, undefined, visibility.result(1));
+
+			return left.update(planes, mask, false, undefined, undefined, visibility.result(0));
+		};
+		const positions = query().with(Scale3, Position3).select(write(Position3));
+		const move = async (visible: number) => {
+			await world.execute([positions], (batches) => {
+				let cursor = 0;
+				for (const [length, p] of batches) {
+					for (let i = 0; i < length; i++) {
+						p.x[i] = cursor++ < visible ? 0 : 6;
+					}
+				}
+			});
+			await world.tick();
+		};
+
+		expect(update()).toBe(true);
+		expect(pack).toHaveBeenCalledTimes(1);
+		expect(right.active[0].count).toBe(count - 3);
+		const batch = left.active[0];
+		expect(batch.count).toBe(2);
+		expect(left.blended.has(batch)).toBe(true);
+		expect(batch.mirroredCount).toBe(1);
+		expect(batch.tintedCount).toBe(1);
+		expect(batch.positions.data[0]).toBe(0.5);
+		expect(batch.positions.data[3]).toBe(1.125);
+		expect(batch.attributes.data[batch.layout.tint + 2]).toBe(1);
+		expect(batch.attributes.data[batch.layout.stride + batch.layout.tint + 2]).toBe(0.25);
+		left.finishUploads();
+		expect(update()).toBe(false);
+		expect(left.dirty).toHaveLength(0);
+		expect(pack).toHaveBeenCalledTimes(1);
+
+		await move(128);
+		update();
+		expect(pack).toHaveBeenCalledTimes(2);
+		expect(batch.count).toBe(128);
+		expect(batch.positions.data[0]).toBe(0.5);
+		expect(batch.positions.start).toBe(3);
+		expect(batch.attributes.data[batch.layout.tint + 2]).toBe(1);
+		update(2);
+		expect(batch.count).toBe(2);
+		expect(batch.mirroredCount).toBe(0);
+
+		// In the overlap between cutoffs, keep the current layout in either direction.
+		await move(Math.floor(count / 5));
+		update();
+		expect(preferLocalPacking(pages, visibility.result(0), false, false)).toBe(false);
+		expect(preferLocalPacking(pages, visibility.result(0), false, true)).toBe(true);
+		expect(batch.count).toBe(Math.floor(count / 5));
+
+		await move(count);
+		update();
+		expect(left.active[0].count).toBe(count);
+		expect(right.active).toHaveLength(0);
+		await move(0);
+		update();
+		expect(left.active[0].count).toBe(1);
+		expect(left.active[0].positions.data[0]).toBe(0.5);
+		expect(right.active[0].count).toBe(count - 1);
+
+		// A point-only query cannot reject the mirrored mesh that straddles the frustum edge.
+		await world.execute([positions], (batches) => {
+			for (const [, p] of batches) {
+				p.x[0] = 1.125;
+				break;
+			}
+		});
+		await world.tick();
+		update(1, 0);
+		expect(preferLocalPacking(pages, visibility.result(0), true, true)).toBe(false);
+		expect(left.active[0].count).toBe(2);
+		expect(left.active[0].mirroredCount).toBe(1);
+	});
+
+	it('selects distance LODs for whole pages and boundary rows and keeps projected LODs incremental', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const ids = assets.register({ shape: 'shape.mesh', low: 'low.mesh' });
+		const lods = registerModelLods(assets, [
+			{ model: 'shape.mesh', levels: [{ model: 'low.mesh', distance: 5 }] }
+		]);
+		await assets.preload(ids);
+		const spatial = spatialIndex3(PackedGrid3, gridOptions, MeshSpatialSource);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.addPlugin(Spatial3([spatial]))
+			.build();
+		world.revisions.enable();
+		const count = 65_536;
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(count, [Mesh, Position3], (mesh, p, i) => {
+				mesh.asset = ids.shape;
+				p.x = i === 0 ? 0.25 : 0;
+			});
+		});
+		await world.tick();
+
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		const visibility = new FrustumQueryBatch3();
+		visibility.prepare(world.resources.get(spatial), [{ planes, padding: 1 }]);
+		visibility.finish();
+		const hits = visibility.result(0)!;
+		const pages = new MeshPages(store, world.registry, lods);
+		const scene = new SceneBatches(pages, true);
+		pages.update(meshes.resolve(world), false, undefined, hits);
+		expect(preferLocalPacking(pages, hits, true, false)).toBe(true);
+		const update = (x: number) => scene.update(planes, 1, true, Float32Array.of(x, 0, 0), undefined, hits);
+		update(10);
+		expect(scene.active[0].model).toBe(store.get(ids.low));
+		expect(scene.active[0].count).toBe(count);
+		update(5);
+		expect(scene.active.find((b) => b.model === store.get(ids.low))?.count).toBe(count - 1);
+		expect(scene.active.find((b) => b.model === store.get(ids.shape))?.count).toBe(1);
+		update(0);
+		expect(scene.active[0].model).toBe(store.get(ids.shape));
+		expect(scene.active[0].count).toBe(count);
+
+		pages.dirtyCount = count / 3;
+		expect(preferLocalPacking(pages, hits, false, false)).toBe(false);
+		expect(preferLocalPacking(pages, hits, false, true)).toBe(true);
+		pages.dirtyCount = 1;
+		expect(preferLocalPacking(pages, hits, false, true)).toBe(false);
+		pages.projected = true;
+		expect(preferLocalPacking(pages, hits, true, true)).toBe(false);
+	});
+});
+
 function extractionFrames(
 	plan: InstanceExtraction,
 	pages: MeshPages,
@@ -939,6 +1197,7 @@ describe('page visibility', () => {
 	it('uses the coarser LOD at exact thresholds and falls back for a straddling box', () => {
 		const selection = {
 			base: 1,
+			baseRadius: 0,
 			projected: false,
 			radius: 0,
 			alternatives: [{ threshold: 25, model: 2 }, { threshold: 100, model: 3 }]
@@ -1031,6 +1290,54 @@ describe('page visibility', () => {
 });
 
 describe('compact instance extraction', () => {
+	it('keeps projected LOD choices separate across cameras and worker partitions', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const ids = assets.register({ base: 'base.mesh', low: 'low.mesh' });
+		const lods = registerModelLods(assets, [
+			{ model: 'base.mesh', levels: [{ model: 'low.mesh', maxProjectedDiameter: 10 }] }
+		]);
+		await assets.preload(ids);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.build();
+		world.revisions.enable();
+		const count = 100_000;
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(count, [Mesh, Position3], (mesh) => {
+				mesh.asset = ids.base;
+			});
+		});
+
+		const pages = new MeshPages(store, world.registry, lods);
+		const views = [0, 1].map(() => {
+			const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+			vi.spyOn(view, 'changed', 'get').mockReturnValue(true);
+			frustumPlanes(view.planes, identity());
+			return view;
+		});
+		const update = extractionFrames(new InstanceExtraction(), pages, meshes.resolve(world), views);
+		const [first, second] = views;
+		Object.assign(second.lodProjection, { pixelsPerUnit: 250, perspective: true });
+		second.lodProjection.view[14] = -3;
+
+		for (const [pixels, wanted] of [
+			[160, ids.base],
+			[135, ids.base],
+			[120, ids.low],
+			[145, ids.low],
+			[170, ids.base]
+		]) {
+			Object.assign(first.lodProjection, { pixelsPerUnit: pixels });
+			expect(update()).toBeGreaterThan(1);
+			expect(first.batches[0].model).toBe(store.get(wanted));
+			expect(first.batches[0].count).toBe(count);
+			expect(second.batches[0].model).toBe(store.get(ids.low));
+			expect(second.batches[0].count).toBe(count);
+		}
+	});
+
 	it('releases temporary columns when workers can pack into the upload buffer', async () => {
 		using assets = new AssetManager('https://example.test/');
 		const store = assets.addLoaders({ mesh: { load: async () => model() } });

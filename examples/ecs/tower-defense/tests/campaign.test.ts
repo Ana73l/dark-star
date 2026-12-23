@@ -9,9 +9,10 @@ import createGame from '../src/bootstrap';
 import { BuildGrid } from '../src/building/build-grid';
 import { BuildRequested } from '../src/building/build-requested.event';
 import { SelectedTower } from '../src/building/selected-tower.component';
-import { createTower } from '../src/building/tower';
+import { createTower, MUZZLE_LENGTH, TURRET_HEIGHT } from '../src/building/tower';
 import { TowerLevel } from '../src/building/tower-level.component';
 import { UpgradeRequested } from '../src/building/upgrade-requested.event';
+import { PROJECTILE_SPEED } from '../src/combat/aim.system';
 import { Damage } from '../src/combat/damage.component';
 import { Enemy } from '../src/combat/enemy.tag';
 import { EnemyIndex } from '../src/combat/enemy-index';
@@ -26,11 +27,14 @@ import { Gold } from '../src/economy/gold.component';
 import { PathId } from '../src/enemy-ai/path-id.component';
 import { WaveConfig } from '../src/enemy-ai/wave-config.component';
 import { WaypointIndex } from '../src/enemy-ai/waypoint-index.component';
-import { getPath } from '../src/enemy-ai/path-data';
+import { getPath, getRoad, LANES_PER_ROAD } from '../src/enemy-ai/path-data';
 import { NEXT_WAVE_DELAY } from '../src/enemy-ai/waves';
 import { MoveSpeed } from '../src/movement/move-speed.component';
 import { Lifetime } from '../src/projectiles/lifetime.component';
 import { Projectile } from '../src/projectiles/projectile.tag';
+import { Impact } from '../src/scene/impact.component';
+import { cellCenter } from '../src/terrain/campaign-terrain';
+import { DEFENSE_HEIGHT } from '../src/terrain/defense-terrain';
 
 const STEP = 1 / 64;
 
@@ -49,6 +53,18 @@ it('seeds stress enemies from main after the world is built', async () => {
 	} finally {
 		await world.dispose();
 	}
+});
+
+it('keeps both outer lanes at the road elevation as a stress sector climbs', () => {
+	const road = getRoad(0);
+	const climb = road.findIndex((point, index) => index > 0 && point.y > road[index - 1].y);
+	expect(climb).toBeGreaterThan(0);
+	const right = getPath(0).waypoints[climb];
+	const left = getPath(LANES_PER_ROAD - 1).waypoints[climb];
+	expect(left.y).toBe(road[climb].y);
+	expect(right.y).toBe(road[climb].y);
+	expect(left.z).toBeLessThan(road[climb].z);
+	expect(right.z).toBeGreaterThan(road[climb].z);
 });
 
 it('uses the world tick delta for the wave countdown and respects pause', async () => {
@@ -81,15 +97,15 @@ it('aims and resolves hits using the same updated enemy position after crossing 
 	const world = await createGame().useThreads(1).build();
 	try {
 		const { registry } = world;
-		const tower = createTower(registry, 28, 40, 10, 0);
-		const z = registry.getComponent(tower, Position3)!.z;
+		const tower = createTower(world, 28, 10, -40, Math.PI / 2);
+		const y = registry.getComponent(tower, Position3)!.y;
 		const enemy = registry.createEntity([Enemy, Point3, Position3, Velocity3, Health]);
-		registry.setComponent(enemy, Position3, { x: 190, y: 40, z });
+		registry.setComponent(enemy, Position3, { x: 190, y, z: -40 });
 		registry.setComponent(enemy, Velocity3, { x: -600, y: 0, z: 0 });
 		registry.setComponent(enemy, Health, { current: 10, max: 10 });
 
 		const shot = registry.createEntity([Projectile, Position3, Damage, Lifetime]);
-		registry.setComponent(shot, Position3, { x: 40, y: 40, z });
+		registry.setComponent(shot, Position3, { x: 40, y, z: -40 });
 		registry.setComponent(shot, Damage, { value: 2 });
 		registry.setComponent(shot, Lifetime, { seconds: 1 });
 
@@ -102,35 +118,71 @@ it('aims and resolves hits using the same updated enemy position after crossing 
 	}
 });
 
+it('fires along the barrel toward a lower target and raises the impact above the hit', async () => {
+	await using world = await createGame().useThreads(1).build();
+	const { registry } = world;
+	const tower = createTower(world, 100, DEFENSE_HEIGHT, -100, 0);
+	const target = registry.createEntity([Enemy, Point3, Position3, Health]);
+	registry.setComponent(target, Position3, { x: 112, y: 20, z: -64 });
+	registry.setComponent(target, Health, { current: 100, max: 100 });
+	await world.tick(0.2);
+
+	const height = DEFENSE_HEIGHT + TURRET_HEIGHT;
+	const length = Math.hypot(12, 20 - height, 36);
+	const direction = [12 / length, (20 - height) / length, 36 / length];
+	const shots = query()
+		.with(Projectile, Position3, Velocity3)
+		.select(read(Position3), read(Velocity3))
+		.resolve(world);
+	const [count, positions, velocities] = [...shots][0];
+	expect(count).toBe(1);
+	const origin = [100, height, -100];
+	const { x, y, z, w } = registry.getComponent(tower, Rotation3)!;
+	const barrel = [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)];
+	for (const [index, axis] of (['x', 'y', 'z'] as const).entries()) {
+		expect(barrel[index]).toBeCloseTo(direction[index]);
+		expect(positions[axis][0]).toBeCloseTo(origin[index] + MUZZLE_LENGTH * direction[index]);
+		expect(velocities[axis][0]).toBeCloseTo(PROJECTILE_SPEED * direction[index]);
+	}
+
+	await world.tick((length - MUZZLE_LENGTH) / PROJECTILE_SPEED);
+	expect(registry.getComponent(target, Health)!.current).toBeLessThan(100);
+	const impacts = query().with(Impact, Position3).select(read(Position3)).resolve(world);
+	const [, hits] = [...impacts][0];
+	expect(hits.x[0]).toBeCloseTo(112);
+	expect(hits.y[0]).toBeCloseTo(20.5);
+	expect(hits.z[0]).toBeCloseTo(-64);
+});
+
 it('uses 3D center distances, breaks ties in enemy order and drops despawned targets', async () => {
 	const world = await createGame().useThreads(1).build();
 	try {
 		const { registry } = world;
 		const index = world.resources.get(EnemyIndex);
-		const addEnemy = (x: number, z: number) => {
+		const addEnemy = (x: number, y: number) => {
 			const id = registry.createEntity([Enemy, Point3, Position3]);
-			registry.setComponent(id, Position3, { x, y: 40, z });
+			registry.setComponent(id, Position3, { x, y, z: -40 });
 			return id;
 		};
 		const first = addEnemy(29, 20);
 		const second = addEnemy(27, 20);
 		const elevated = addEnemy(28, 22);
 		const other = registry.createEntity([Point3, Position3]);
-		registry.setComponent(other, Position3, { x: 28, y: 40, z: 20 });
+		registry.setComponent(other, Position3, { x: 28, y: 20, z: -40 });
 
 		await world.tick(STEP);
-		expect(index.nearest(28, 40, 20, 0.99)).toBe(NIL_ID);
-		expect(index.nearest(28, 40, 20, 1)).toBe(first);
+		expect(index.nearest(28, 20, -40, 0.99)).toBe(NIL_ID);
+		expect(index.nearest(28, 20, -40, 1)).toBe(first);
 		registry.destroyEntity(first);
 		await world.tick(STEP);
-		expect(index.nearest(28, 40, 20, 1)).toBe(second);
+		expect(index.nearest(28, 20, -40, 1)).toBe(second);
 		registry.destroyEntity(second);
 		await world.tick(STEP);
-		expect(index.nearest(28, 40, 20, 1.3)).toBe(NIL_ID);
-		expect(index.nearest(28, 40, 20, 2)).toBe(elevated);
+		expect(index.nearest(28, 20, -40, 1.3)).toBe(NIL_ID);
+		expect(index.nearest(28, 20, -40, 2)).toBe(elevated);
 		registry.destroyEntity(elevated);
 		await world.tick(STEP);
-		expect(index.nearest(28, 40, 20, 100)).toBe(NIL_ID);
+		expect(index.nearest(28, 20, -40, 100)).toBe(NIL_ID);
 	} finally {
 		await world.dispose();
 	}
@@ -140,7 +192,7 @@ it('lets shots travel and turrets settle during an intermission', async () => {
 	const world = await createGame().useThreads(1).build();
 	try {
 		const { registry } = world;
-		const tower = createTower(registry, 100, 100, 22, 0.25);
+		const tower = createTower(world, 100, 22, -100, 0.25);
 		const turret = registry.getComponent(tower, Turret)!;
 		const rotation = registry.getComponent(tower, Rotation3)!;
 		turret.currentYaw = 1;
@@ -155,7 +207,7 @@ it('lets shots travel and turrets settle during an intermission', async () => {
 		await world.tick(STEP);
 		expect(match.phase).toBe(MatchPhase.Preparation);
 		expect(wave.countdown).toBe(NEXT_WAVE_DELAY);
-		expect(2 * (rotation.x * rotation.z - rotation.w * rotation.y)).toBeCloseTo(Math.sin(turret.currentPitch));
+		expect(2 * (rotation.y * rotation.z - rotation.w * rotation.x)).toBeCloseTo(Math.sin(turret.currentPitch));
 
 		await world.tick(2 * STEP);
 		expect(registry.getComponent(shot, Position3)!.x).toBe(10 * 3 * STEP);
@@ -167,7 +219,7 @@ it('lets shots travel and turrets settle during an intermission', async () => {
 		expect(registry.getComponent(tower, Target)!.entity).toBe(0n);
 		expect(turret.currentYaw).toBeCloseTo(0.25);
 		expect(turret.currentPitch).toBeCloseTo(0);
-		expect(rotation.z).toBeCloseTo(Math.sin(0.25 / 2));
+		expect(rotation.y).toBeCloseTo(Math.sin(0.25 / 2));
 		expect(rotation.w).toBeCloseTo(Math.cos(0.25 / 2));
 	} finally {
 		await world.dispose();
@@ -183,6 +235,10 @@ it('charges for cannon upgrades and updates the live turret stats', async () => 
 		await world.execute([write(BuildRequested)], (requests) => requests.emit({ column, row }));
 		await world.tick(STEP);
 		const tower = grid.towerAt(column, row);
+		const position = registry.getComponent(tower, Position3)!;
+		expect(position.x).toBe(cellCenter(column));
+		expect(position.y).toBeCloseTo(DEFENSE_HEIGHT + TURRET_HEIGHT);
+		expect(position.z).toBe(-cellCenter(row));
 		const gold = read(Gold).resolve(world);
 		expect(gold.value).toBe(450);
 		await world.execute([write(SelectedTower), write(UpgradeRequested)], (selected, requests) => {
@@ -229,9 +285,9 @@ it('stops fast enemies at a waypoint so they can turn on the next tick', async (
 		const dy = next.y - turn.y;
 		const dz = next.z - turn.z;
 		const length = Math.hypot(dx, dy, dz);
-		expect(1 - 2 * (y * y + z * z)).toBeCloseTo(dx / length);
-		expect(2 * (x * y + w * z)).toBeCloseTo(dy / length);
-		expect(2 * (x * z - w * y)).toBeCloseTo(dz / length);
+		expect(2 * (x * z + w * y)).toBeCloseTo(dx / length);
+		expect(2 * (y * z - w * x)).toBeCloseTo(dy / length);
+		expect(1 - 2 * (x * x + y * y)).toBeCloseTo(dz / length);
 	} finally {
 		await world.dispose();
 	}

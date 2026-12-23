@@ -1,11 +1,12 @@
 import { assert } from '@dark-star/ecs';
 
 import { IndexFormat, type ModelAsset, type ModelPrimitive, type TextureAsset } from '../../model';
+import type { RenderOptions } from '../../render-options';
 import type { BufferStorage } from '../buffer-storage';
 import {
 	ColorTextureSlot,
 	FLOAT32_BYTES,
-	FRAME_CLEAR_COLOR,
+	frameClearColor,
 	INSTANCE_POSITION_FLOATS,
 	instanceVariant,
 	mipCount,
@@ -33,6 +34,7 @@ import { SamplerCache, type SamplerDescription, type SharedSampler } from '../sa
 import { GL_TEXTURE_NAMES, glScreenFragment, glScreenVertex, webGlShaders } from './shaders';
 import { TextureStorage, type SharedTexture } from '../texture-storage';
 import { DrawCommands, type InstancedMultiDraw } from './multi-draw';
+import { GlTimer } from './timer';
 
 interface GlGeometry {
 	readonly vao: WebGLVertexArrayObject;
@@ -102,11 +104,6 @@ const MAX_MULTI_DRAW_OFFSET = 0x7fff_ffff;
 
 const srgb = (value: number): number =>
 	value < 0.0031308 ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055;
-const directClear = [
-	srgb(FRAME_CLEAR_COLOR.r),
-	srgb(FRAME_CLEAR_COLOR.g),
-	srgb(FRAME_CLEAR_COLOR.b)
-] as const;
 
 const createBuffer = (gl: WebGL2RenderingContext): WebGLBuffer => {
 	const buffer = gl.createBuffer();
@@ -179,6 +176,10 @@ const checkLink = (gl: WebGL2RenderingContext, program: WebGLProgram): void => {
 };
 
 class WebGlBackend implements GraphicsBackend {
+	readonly #clearColor;
+	readonly #directClear;
+	readonly #timer?: GlTimer;
+
 	readonly #models = new Map<ModelAsset, GlModel>();
 	readonly #programs = new Map<number, GlProgram>();
 	readonly #untexturedMaterials = new Map<string, GlMaterial>();
@@ -223,10 +224,16 @@ class WebGlBackend implements GraphicsBackend {
 
 	public constructor(
 		public readonly gl: WebGL2RenderingContext,
-		multiDraw: boolean
+		options: RenderOptions
 	) {
+		this.#clearColor = frameClearColor(options.clearColor);
+		const { r, g, b } = this.#clearColor;
+		this.#directClear = [srgb(r), srgb(g), srgb(b)];
+		if (options.profile) {
+			this.#timer = new GlTimer(gl);
+		}
 		this.#canvasHasDepth = gl.getContextAttributes()?.depth ?? false;
-		this.#multiDraw = multiDraw
+		this.#multiDraw = options.webglMultiDraw
 			? gl.getExtension('WEBGL_multi_draw_instanced_base_vertex_base_instance')
 			: null;
 		this.#multiVao = this.#multiDraw && gl.createVertexArray();
@@ -356,11 +363,12 @@ class WebGlBackend implements GraphicsBackend {
 		gl.enable(gl.DEPTH_TEST);
 		gl.depthMask(true);
 		gl.disable(gl.BLEND);
-		const { r, g, b, a } = FRAME_CLEAR_COLOR;
+		this.#timer?.begin();
+		const { r, g, b, a } = this.#clearColor;
 		gl.clearColor(
-			direct ? directClear[0] : r,
-			direct ? directClear[1] : g,
-			direct ? directClear[2] : b,
+			direct ? this.#directClear[0] : r,
+			direct ? this.#directClear[1] : g,
+			direct ? this.#directClear[2] : b,
 			a
 		);
 		gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -384,6 +392,7 @@ class WebGlBackend implements GraphicsBackend {
 		if (!direct) {
 			this.#present(frame);
 		}
+		this.#timer?.end();
 		return true;
 	}
 
@@ -512,7 +521,12 @@ class WebGlBackend implements GraphicsBackend {
 		this.#boundTextures.fill(undefined);
 	}
 
+	public get gpuMilliseconds(): number | undefined {
+		return this.#timer?.milliseconds;
+	}
+
 	public [Symbol.dispose](): void {
+		this.#timer?.[Symbol.dispose]();
 		this.#disposed = true;
 
 		for (const frame of this.#views.keys()) {
@@ -1147,9 +1161,12 @@ class WebGlBackend implements GraphicsBackend {
 }
 
 /** @internal */
-export const createWebGl2 = (canvas: HTMLCanvasElement, multiDraw: boolean): GraphicsBackend => {
+export const createWebGl2 = (
+	canvas: HTMLCanvasElement,
+	options: RenderOptions
+): GraphicsBackend => {
 	const gl = canvas.getContext('webgl2', { alpha: false, antialias: false });
 	assert(gl, 'Could not acquire a WebGL2 canvas');
 
-	return new WebGlBackend(gl, multiDraw);
+	return new WebGlBackend(gl, options);
 };

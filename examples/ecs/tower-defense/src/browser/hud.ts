@@ -1,5 +1,6 @@
 import { NIL_ID, assert, query, read } from '@dark-star/ecs';
 import type { EntityId, World } from '@dark-star/ecs';
+import { ActiveCamera } from '@dark-star/graphics';
 
 import { CellStatus } from '../building/build-grid';
 import { BuildPreview } from '../building/build-preview.component';
@@ -14,12 +15,11 @@ import { Gold } from '../economy/gold.component';
 import { WaveConfig } from '../enemy-ai/wave-config.component';
 import { SECTOR_NAMES } from '../enemy-ai/path-data';
 import { FIRST_WAVE_DELAY, NEXT_WAVE_DELAY, WAVES } from '../enemy-ai/waves';
-import { isOverview } from '../renderer/camera';
-import { ActiveCamera } from '../renderer/active-camera.tag';
-import { OrbitCamera } from '../renderer/orbit-camera.component';
+import { isOverview } from '../scene/camera';
+import { CameraControls } from '../scene/camera-controls.component';
 import { CAMPAIGN_SECTOR } from '../terrain/campaign-terrain';
 
-const activeCamera = query().with(ActiveCamera, OrbitCamera).select(read(OrbitCamera));
+const activeCamera = query().with(ActiveCamera, CameraControls).select(read(CameraControls));
 const buildMessages: Record<number, string> = {
     [Purchase.Built]: 'Cannon built.',
     [Purchase.Upgraded]: 'Cannon upgraded.',
@@ -115,9 +115,9 @@ export const bindHud = (world: World, controls: ReturnType<typeof getHudControls
             text(pause, match.paused ? 'Resume' : 'Pause');
             build.setAttribute('aria-pressed', String(!!purchase.mode && playing));
             canvas.classList.toggle('placing', !!purchase.mode && playing);
-            cameras.each((orbit) => {
-                sector.value = String(orbit.sector);
-                text(overview, isOverview(orbit.distance, stress) ? 'Return to battlefield' : 'Overview');
+            cameras.each((controls) => {
+                sector.value = String(controls.sector);
+                text(overview, isOverview(controls.zoom, stress) ? 'Return to battlefield' : 'Overview');
             });
 
             const waveNumber = wave.waveId + (preparing ? 1 : 0);

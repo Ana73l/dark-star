@@ -3,7 +3,7 @@ export const BUILD_CELL_SIZE = 12;
 export const CAMPAIGN_ROAD_ELEVATION = 20;
 export const CAMPAIGN_ROAD_HALF_CELLS = 2;
 
-// Use battlefield grid coordinates so camera, terrain and placement share one origin.
+// Grid columns advance along +X and rows along -Z. Y measures height above the battlefield.
 export const CAMPAIGN_AREA = { column: 263, row: 92, columns: 50, rows: 44 } as const;
 const turns = [
 	[0, 37], [12, 37], [12, 26], [38, 26], [38, 14], [23, 14], [23, 6], [49, 6]
@@ -16,8 +16,8 @@ export const getCampaignRoad = () => turns.map(([column, row], index) => ({
 	x: index === 0 ? CAMPAIGN_AREA.column * BUILD_CELL_SIZE
 		: index === turns.length - 1 ? (CAMPAIGN_AREA.column + CAMPAIGN_AREA.columns) * BUILD_CELL_SIZE
 		: cellCenter(CAMPAIGN_AREA.column + column),
-	y: cellCenter(CAMPAIGN_AREA.row + row),
-	z: CAMPAIGN_ROAD_ELEVATION
+	y: CAMPAIGN_ROAD_ELEVATION,
+	z: -cellCenter(CAMPAIGN_AREA.row + row)
 }));
 
 /**

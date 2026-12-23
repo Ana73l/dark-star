@@ -4,7 +4,7 @@ import { Enemy } from '../combat/enemy.tag';
 import { BaseHealth } from '../core/base-health.component';
 import { MatchPhase, MatchState } from '../core/match-state.component';
 import { updatePause } from '../core/update-pause.system';
-import { MeshAsset } from '../renderer/mesh.component';
+import { BattlefieldMeshes } from '../scene/battlefield-meshes.singleton';
 
 import { applyGoalDamage } from './apply-goal-damage.system';
 import { WaveConfig } from './wave-config.component';
@@ -15,8 +15,8 @@ import { NEXT_WAVE_DELAY, WAVES } from './waves';
 const enemies = query().with(Enemy).select(Entity);
 
 export const spawnWave = system(
-	[write(WaveConfig), write(MatchState), read(Time), read(BaseHealth), EntityCommands, enemies],
-	(config, match, time, base, commands, activeEnemies) => {
+	[write(WaveConfig), write(MatchState), read(Time), read(BaseHealth), EntityCommands, enemies, read(BattlefieldMeshes)],
+	(config, match, time, base, commands, activeEnemies, meshes) => {
 		if (match.paused || match.phase === MatchPhase.Victory || match.phase === MatchPhase.Defeat) {
 			return;
 		}
@@ -71,7 +71,7 @@ export const spawnWave = system(
 			config.remaining -= count;
 		}
 		commands.spawn(count, EnemyShape, (
-			position, rotation, velocity, speed, health, armor, reward, path, progress, waypoint, mesh, material, index
+			position, rotation, velocity, speed, health, armor, reward, path, progress, waypoint, mesh, index
 		) => {
 			const offset = (first + index) % lanes;
 			const lane = stress ? offset : PATH_COUNT + Math.floor((CAMPAIGN_LANES - lanes) / 2) + offset;
@@ -92,8 +92,7 @@ export const spawnWave = system(
 			path.value = lane;
 			progress.value = 0;
 			waypoint.value = 1;
-			mesh.asset = MeshAsset.Enemy;
-			material.red = material.green = material.blue = 1;
+			mesh.asset = meshes.enemy;
 		});
 	}
 ).after(applyGoalDamage, updatePause);

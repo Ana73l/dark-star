@@ -5,8 +5,9 @@ import { INSTANCE_POSITION_FLOATS } from '../graphics/frame';
 import type { InstanceLayout } from '../graphics/instance-layout';
 import { ALL_PLANES, OUTSIDE_FRUSTUM } from '../matrix';
 import type { MeshRows } from '../renderer.resource';
+import { countMirrored, mirrored, writeAttributes, writePageAttributes } from './instance-attributes';
 import type { ModelSelection } from './mesh-pages';
-import { PageBounds, pageLod } from './page-visibility';
+import { PageBounds, pageLod, projectedModel } from './page-visibility';
 
 /** Each page describes a contiguous slice of candidate rows, or the whole ECS page. */
 export const Range = {
@@ -26,11 +27,15 @@ export const Range = {
 export const Stat = { Count: 0, Attributes: 1, Tinted: 2, Mirrored: 3, Size: 4 } as const;
 export const State = { Changed: 0, Pages: 1, Layers: 2, Capture: 3, Size: 4 } as const;
 
+/** View-space depth coefficients followed by the viewport's projection scale. */
+export const Projection = { X: 0, Y: 1, Z: 2, Offset: 3, Pixels: 4, Perspective: 5, Size: 6 } as const;
+
 /** Shared columns for one camera and one mobility class. */
 export interface InstanceLayer {
 	state: Uint32Array;
 	planes: Float32Array;
 	eye: Float32Array;
+	projection: Float64Array;
 	ranges: Float64Array;
 	/** Only partially visible pages need an explicit list of row indices. */
 	rows: Uint32Array;
@@ -57,9 +62,6 @@ export interface InstanceWork {
 	layers: InstanceLayer[];
 }
 
-export const mirrored = (x: number, y: number, z: number): boolean => (x < 0 !== y < 0) !== z < 0;
-export const ZERO_SCALE_FALLBACK = 1e-8;
-
 /**
  * Owns disjoint page ranges during selection and disjoint model ranges during packing.
  * The two passes resolve the same read-only mesh query on the executing thread.
@@ -79,7 +81,7 @@ export class InstancePartition {
 		this.#bounds.begin();
 		for (let index = 0; index < layers.length; index++) {
 			const layer = layers[index];
-			const { state, planes, eye, counts, chosen, rows, ranges } = layer;
+			const { state, planes, eye, projection, counts, chosen, rows, ranges } = layer;
 			if (!state[State.Changed]) {
 				continue;
 			}
@@ -143,11 +145,7 @@ export class InstancePartition {
 							counts[slot + Stat.Tinted] += length;
 						}
 						if (scale) {
-							let flipped = 0;
-							for (let row = 0; row < length; row++) {
-								flipped += Number(mirrored(scale.x[row], scale.y[row], scale.z[row]));
-							}
-							counts[slot + Stat.Mirrored] += flipped;
+							counts[slot + Stat.Mirrored] += countMirrored(scale, length);
 						}
 					}
 					continue;
@@ -157,25 +155,33 @@ export class InstancePartition {
 				for (let i = start; i < end; i++) {
 					const row = rowStart < 0 ? i - start : rows[rowStart + i - start];
 					const selection = common ?? selections[ids[row]];
-					chosen[i] = 0;
 					if (!selection || (masks && !(masks.mask[row] & mask))) {
+						chosen[i] = 0;
 						continue;
 					}
 
 					const px = x[row];
 					const py = y[row];
 					const pz = z[row];
-					if (planesLeft) {
-						const radius = scale
-							? selection.radius * Math.max(Math.abs(scale.x[row]), Math.abs(scale.y[row]), Math.abs(scale.z[row]))
-							: selection.radius;
-						if (!sphereInFrustum(planes, planesLeft, px, py, pz, radius)) {
-							continue;
-						}
+					const size = scale && (planesLeft || selection.projected)
+						? Math.max(Math.abs(scale.x[row]), Math.abs(scale.y[row]), Math.abs(scale.z[row]))
+						: 1;
+					if (planesLeft && !sphereInFrustum(planes, planesLeft, px, py, pz, selection.radius * size)) {
+						chosen[i] = 0;
+						continue;
 					}
 
 					let selected = model || selection.base;
-					if (!model && selection.alternatives.length) {
+					if (selection.projected) {
+						const depth = projection[Projection.Perspective]
+							? projection[Projection.X] * px + projection[Projection.Y] * py +
+								projection[Projection.Z] * pz + projection[Projection.Offset]
+							: undefined;
+						selected = projectedModel(
+							selection, chosen[i] || undefined, selection.baseRadius * size,
+							projection[Projection.Pixels], depth
+						);
+					} else if (!model && selection.alternatives.length) {
 						const dx = px - eye[0];
 						const dy = py - eye[1];
 						const dz = pz - eye[2];
@@ -228,8 +234,10 @@ export class InstancePartition {
 				if (common < 0) {
 					continue;
 				}
-				const position = page[2];
-				const { x, y, z } = position;
+				const { x, y, z } = page[2];
+				const rotation = page[3];
+				const scale = page[4];
+				const tint = page[5];
 				const rowStart = ranges[p + Range.RowStart];
 				const start = ranges[p + Range.Start];
 				const end = ranges[p + Range.End];
@@ -258,12 +266,8 @@ export class InstancePartition {
 					}
 					const layout = layouts[index];
 					if (layout.stride) {
-						const attributes = streams[target + 1];
-						let a = attributeOffsets[index] + slot * layout.stride;
-						for (let row = 0; row < length; row++) {
-							writeAttributes(attributes, a, layout, page, row);
-							a += layout.stride;
-						}
+						const offset = attributeOffsets[index] + slot * layout.stride;
+						writePageAttributes(streams[target + 1], offset, length, layout, rotation, scale, tint);
 					}
 					continue;
 				}
@@ -293,44 +297,10 @@ export class InstancePartition {
 					const layout = layouts[model - 1];
 					const a = attributeOffsets[model - 1] + slot * layout.stride;
 					if (layout.stride) {
-						writeAttributes(attributes, a, layout, page, row);
+						writeAttributes(attributes, a, layout, rotation, scale, tint, row);
 					}
 				}
 			}
-		}
-	}
-}
-
-/** A model shared by different archetypes can require defaults for missing columns. */
-function writeAttributes(
-	attributes: Float32Array,
-	a: number,
-	layout: InstanceLayout,
-	page: NonNullable<ReturnType<MeshRows['getPage']>>,
-	row: number
-): void {
-	const rotation = page[3];
-	const scale = page[4];
-	const tint = page[5];
-	if (layout.rotation >= 0) {
-		attributes[a] = rotation?.x[row] ?? 0;
-		attributes[a + 1] = rotation?.y[row] ?? 0;
-		attributes[a + 2] = rotation?.z[row] ?? 0;
-		attributes[a + 3] = rotation?.w[row] ?? 1;
-	}
-	if (layout.scale >= 0) {
-		const offset = a + layout.scale;
-		attributes[offset] = scale ? scale.x[row] || ZERO_SCALE_FALLBACK : 1;
-		attributes[offset + 1] = scale ? scale.y[row] || ZERO_SCALE_FALLBACK : 1;
-		attributes[offset + 2] = scale ? scale.z[row] || ZERO_SCALE_FALLBACK : 1;
-	}
-	if (layout.tint >= 0) {
-		const offset = a + layout.tint;
-		attributes[offset] = tint?.r[row] ?? 1;
-		attributes[offset + 1] = tint?.g[row] ?? 1;
-		attributes[offset + 2] = tint?.b[row] ?? 1;
-		if (layout.tintWidth === 4) {
-			attributes[offset + 3] = tint?.a[row] ?? 1;
 		}
 	}
 }

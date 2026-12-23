@@ -7,11 +7,11 @@ Render 3D meshes from [`@dark-star/ecs`](https://github.com/Ana73l/dark-star) co
 Install the renderer with its peer dependencies. A project that already uses `@dark-star/ecs` can add the remaining packages together.
 
 ```sh
-npm install @dark-star/render @dark-star/assets @dark-star/graphics @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3
+npm install @dark-star/render @dark-star/assets @dark-star/graphics @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3 meshoptimizer@^1.3.0
 ```
 
 ```sh
-pnpm add @dark-star/render @dark-star/assets @dark-star/graphics @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3
+pnpm add @dark-star/render @dark-star/assets @dark-star/graphics @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3 meshoptimizer@^1.3.0
 ```
 
 Import each component or resource from the package that defines it. The renderer uses `@dark-star/spatial` internally even when the world has no spatial index.
@@ -75,6 +75,29 @@ requestAnimationFrame(frame);
 ```
 
 In a multithreaded world, use the same bootstrap on every thread. Pass the canvas from the main-world caller and leave it unset in the worker invocation. The main world owns the graphics resources. Size the canvas drawing buffer to the desired resolution. The renderer resizes its attachments when that size changes.
+
+## Procedural meshes
+
+`Render` installs the geometry, material, mesh, image and model loaders in the world's asset manager. Load a descriptor in the same startup callback as any file assets and assign the resulting ID to `Mesh.asset`. The standalone `registerGraphicsLoaders()` helper is for a separate CPU-only manager.
+
+```js
+import { material, mesh, model, texture, unlit } from '@dark-star/graphics';
+
+const paint = material({
+	baseColorTexture: texture('/assets/paint.png'),
+	roughness: 0.45
+});
+const lamp = unlit({ color: 0xff6600 });
+const tower = mesh()
+	.cylinder({ height: 3, radius: 0.5 }, paint)
+	.sphere({ radius: 0.2, position: [0, 1.7, 0] }, lamp)
+	.lods({ distance: 60, model: model('/assets/tower-low.glb') })
+	.build();
+```
+
+All parts share the entity transform. Local part transforms contribute to the bounds used for culling. Reusing the same geometry or texture descriptor shares the loaded data between models. Lit custom triangles without normals get flat face normals. Base color alpha below one selects blending.
+
+`texture(url)` accepts images supported by the browser bitmap decoder and DDS files on BC-capable devices. The renderer resolves relative image and model locations against the asset manager's base URL. A repeated descriptor reuses its ID, while a plain URL and a descriptor remain separate registrations.
 
 ## Spatial culling
 
@@ -140,6 +163,83 @@ Order mesh movement before `visibility.prepare`. Custom indexes must support `qu
 
 When comparing approaches, include index maintenance in frame timing. Direct tests can be faster when most meshes move each tick.
 
+## Camera controls
+
+Attach a controller to an active camera to let `Render` update its `Position3` and `Rotation3` each tick. A camera without a controller keeps the transform set by the application. Controls work with both 3D projections and require no input plugin or DOM listeners.
+
+For a turntable view, place the orbit target at the center of the model and advance the yaw in radians. Pass the control system to `Render` so its changes take effect on the same tick.
+
+```js
+import { AssetsPlugin } from '@dark-star/assets/ecs';
+import { createWorld, EntityCommands, query, read, Time, write } from '@dark-star/ecs';
+import { ActiveCamera, Graphics, OrbitCamera3, PerspectiveCamera3 } from '@dark-star/graphics';
+import { Render } from '@dark-star/render';
+import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
+
+const turntable = query()
+	.with(ActiveCamera, OrbitCamera3)
+	.select(write(OrbitCamera3))
+	.system([read(Time)], (rows, time) => {
+		for (const [count, orbit] of rows) {
+			for (let row = 0; row < count; row++) {
+				orbit.yaw[row] += time.deltaSeconds * 0.5;
+			}
+		}
+	});
+
+const canvas = document.createElement('canvas');
+document.body.append(canvas);
+const renderer = Render({ canvas, after: [turntable] });
+const world = await createWorld()
+	.addPlugin(AssetsPlugin)
+	.addPlugin(Transforms3)
+	.addPlugin(Graphics)
+	.registerSystem(turntable)
+	.addPlugin(renderer)
+	.onStartup([EntityCommands], (commands) => {
+		commands.spawn(
+			[ActiveCamera, OrbitCamera3, PerspectiveCamera3, Position3, Rotation3],
+			(orbit, lens) => {
+				orbit.distance = 8;
+				orbit.pitch = Math.PI / 6;
+				lens.fovY = Math.PI / 3;
+				lens.near = 0.1;
+				lens.far = 100;
+			}
+		);
+	})
+	.build();
+
+await world.tick(1 / 60);
+```
+
+| Component from `@dark-star/graphics` | Control |
+| --- | --- |
+| `OrbitCamera3` | Pan with `targetX`, `targetY` and `targetZ`. Adjust `distance` for a closer perspective view. For an orthographic view, adjust the lens height to zoom. |
+| `FollowCamera3` | Add to an orbit camera and set `target` to a full entity ID. The pivot follows its position plus a world-space offset. Losing the target leaves the pivot at its last position. |
+| `FlyCamera3` | Set yaw and pitch in radians and the signed local speeds `right`, `up` and `forward` in units per second. The renderer integrates these speeds using `Time.deltaSeconds`. |
+
+Both controllers default to Y up and face negative Z at zero angles. Set `upAxis` to `CameraUp.Z` for a Z-up scene where zero angles face negative X. Use one controller per camera. Orbit takes precedence if both are attached.
+
+The renderer registers both ordering points. A system that needs the new pose before drawing, such as a billboard update, can chain `.after(renderer.updateCameras)` and `.before(renderer.prepare)`. When picking against the last displayed frame, read the transforms before `renderer.updateCameras` instead.
+
+### Picking
+
+Create a `CameraProjection3` once and call `set(position, rotation, lens, aspect)` with the camera's component views and viewport width divided by height. It copies the values, so the projection can outlive the query callback. For a pointer inside the viewport, convert its local coordinates to the range from −1 to 1 with positive Y pointing up.
+
+```js
+import { CameraProjection3 } from '@dark-star/render';
+
+const view = new CameraProjection3();
+const pick = (index, position, rotation, lens, x, y, width, height) => {
+	view.set(position, rotation, lens, width / height);
+	const ray = view.ray(2 * x / width - 1, 1 - 2 * y / height);
+	return index.raycast(ray);
+};
+```
+
+`ray()` returns a normalized `Ray3` spanning the near and far planes. `project(x, y, z)` converts a world point back to viewport coordinates and forward depth, returning `undefined` outside the clipping depth range. Each method reuses its own result, so copy any values needed after the next call.
+
 ## Camera viewports
 
 Each entity tagged `ActiveCamera` with a supported projection and transform draws a view. An active camera without `CameraViewport` covers the canvas at order `0`. Add `CameraViewport` to render split-screen views or a minimap. Its rectangle uses fractions of the canvas measured from the top left and is clipped to the canvas. Lower `order` values draw first, and equal values draw in entity ID order. A later view clears its rectangle before drawing if it overlaps an earlier view.
@@ -175,6 +275,10 @@ Attach or detach `ActiveCamera` to switch views at runtime. Visibility, model LO
 
 `Render` tries WebGPU and falls back to WebGL2 if it cannot acquire a WebGPU device or context. Pass `backend: RenderBackend.WebGL2` or `backend: RenderBackend.WebGPU` to select explicitly.
 
+Set `clearColor` to a linear RGB triple with channels between 0 and 1. Pass `after: [updateCamera, updateEffects]` to wait for those registered systems before capturing the scene. When a system queues spawns or removals that should appear in the same frame, commit them before the renderer runs.
+
+Keep the plugin returned by `const renderer = Render({ canvas, profile: true })` and call `renderer.stats(world)` after building the world. The returned object updates each frame. `cpuMilliseconds` measures elapsed time from camera preparation through submission, including worker waits. With profiling enabled, `gpuMilliseconds` reports the latest completed render pass sample when the device supports timer queries. `countInstances(assetId)` counts the instances selected for that model across all views after LOD selection.
+
 WebGL2 draws directly to the canvas when the scene can use an opaque pass. When visible primitives need alpha blending, it blends in linear color and stores the result in an sRGB framebuffer. The optional `webglMultiDraw: true` setting groups compatible opaque draws on browsers that expose instanced multi-draw with base offsets. Its performance depends on the graphics driver, so measure it on the target device before enabling it.
 
 Set `opaqueDepthOrder: true` to group opaque batches roughly front to back. This can reduce fragment work in scenes with overlapping opaque geometry. Each batch uses representative instance positions, so depth ordering retains instanced draws for models spread across the scene.
@@ -199,7 +303,7 @@ For larger updates, workers can count visible instances by model and pack them i
 
 The renderer chooses between incremental updates and parallel packing automatically. Near the crossover it also considers the previous frame's visible instance count, so a narrow view can stay on the incremental path even in a large world. Visibility and LOD selection always use the current camera and mesh data.
 
-Finish changes to mesh components and any explicit structural commits before extraction begins. Projected-size LODs keep their existing slots so the renderer can preserve each camera's previous selection near a threshold.
+Finish changes to mesh components and any explicit structural commits before extraction begins. Both extraction paths remember each camera's previous projected-size selection near a threshold while the same rows occupy the same slots.
 
 When packing in parallel, the renderer places meshes tagged with `SpatialStatic` at the start of each model batch. If the camera and those meshes stay unchanged, only the moving portion needs repacking and uploading. A change to a tagged mesh, its model or the camera refreshes the affected view.
 
@@ -213,11 +317,37 @@ You can assign `Mesh.asset` as soon as the asset has an ID. Start `assets.load(i
 
 Await `assets.load(id)` or `assets.preload(ids)` before starting the loop when you want to finish loading and decoding first. GPU preparation still runs during ticks. The upload budget applies between mesh and texture uploads, so a single large upload can exceed it. Unloading cancels queued preparation and releases any GPU resources already created.
 
-The importer retains skins, morph targets, and animation clips. This version draws the model's undeformed geometry and authored node transforms. Procedural shapes, animation playback, shadows, reflections, and 2D drawing are future additions.
+The importer retains skins, morph targets, and animation clips. This version draws the model's undeformed geometry and authored node transforms. Animation playback, shadows, reflections, and 2D drawing are future additions.
 
 ## Model LODs
 
-Supply simpler models to draw beyond distances measured from the active camera to each entity's position. Keep the base model ID in `Mesh.asset` and load the alternatives through `Assets` as you would any other model. The renderer selects the most distant eligible ready level and falls back to another ready model while assets are loading.
+### Automatic geometry reduction
+
+Use `.autoLods()` to generate simpler geometry once per loaded asset. The renderer imports the WebAssembly simplifier from `meshoptimizer` on demand. Every instance uses the base `Mesh.asset` ID, and unloading that asset releases the generated levels.
+
+```js
+import { mesh, model } from '@dark-star/graphics';
+
+const rover = model('/models/rover.glb')
+	.autoLods();
+const beacon = mesh()
+	.sphere()
+	.autoLods(
+		{ maxProjectedDiameter: 80, ratio: 0.5 },
+		{ maxProjectedDiameter: 24, ratio: 0.1 }
+	)
+	.build();
+```
+
+By default, the renderer targets 50%, 20% and 5% of the original triangle count at projected diameters of 128, 48 and 16 framebuffer pixels. Custom levels accept decreasing pixel diameters or increasing distances in world units. Ratios must decrease and stay between 0 and 1.
+
+Open borders, seams and geometric error can limit simplification. Skinned primitives and primitives with morph targets keep their original geometry. The renderer skips redundant levels and shares the original materials, textures and node transforms. Use explicit alternatives when a distant model also needs fewer material slots or simpler shading.
+
+### Explicit alternatives
+
+For a procedural mesh, call `.lods(...levels)` before `.build()`. Imported models accept the same call on `model(url)`. Each level's `model` can be a built mesh or an imported model. Define one list on the root asset. The manager retains its alternatives until the base unloads and no other users remain.
+
+For independent streaming of plain URLs, supply `Render({ canvas, lods })` with simpler models to draw beyond distances measured from the active camera to each entity's position. Keep the base model ID in `Mesh.asset` and load the alternatives through `Assets` as you would any other model. The renderer selects the most distant eligible ready level and falls back to another ready model while assets are loading.
 
 To select levels by screen size, replace each `distance` with `maxProjectedDiameter` in descending order. These thresholds use framebuffer pixels, so camera zoom, entity scale, and viewport resolution affect which model is drawn. The renderer keeps the current level near each threshold to avoid visibly switching back and forth. Each base model uses one threshold type.
 

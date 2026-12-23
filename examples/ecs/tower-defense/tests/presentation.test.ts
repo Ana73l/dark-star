@@ -1,0 +1,171 @@
+import { AssetStatus } from '@dark-star/assets';
+import { Assets } from '@dark-star/assets/ecs';
+import { Entity, query, read, write } from '@dark-star/ecs';
+import { ActiveCamera, CameraUp, Mesh, OrbitCamera3, PerspectiveCamera3, Tint } from '@dark-star/graphics';
+import { CameraProjection3 } from '@dark-star/render';
+import { Position3, Rotation3 } from '@dark-star/transforms3';
+import { expect, it } from 'vitest';
+
+import { populateTerrainAndCamera } from '../src/battlefield';
+import { createShowcase } from '../src/bootstrap';
+import { BuildGrid, CellStatus } from '../src/building/build-grid';
+import { BuildPreview } from '../src/building/build-preview.component';
+import { BuildResult } from '../src/building/build-result.component';
+import { SelectedTower } from '../src/building/selected-tower.component';
+import { TURRET_HEIGHT } from '../src/building/tower';
+import { Enemy } from '../src/combat/enemy.tag';
+import { WaveConfig } from '../src/enemy-ai/wave-config.component';
+import { loadBattlefieldMeshes } from '../src/scene/battlefield-assets';
+import { BattlefieldMeshes } from '../src/scene/battlefield-meshes.singleton';
+import { pointAtElevation } from '../src/scene/camera';
+import { CameraAction, CameraInput } from '../src/scene/camera-input.event';
+import { Impact } from '../src/scene/impact.component';
+import { PlacementCursor, PlacementGrid } from '../src/scene/overlay.system';
+import { cellCenter } from '../src/terrain/campaign-terrain';
+import { DEFENSE_HEIGHT } from '../src/terrain/defense-terrain';
+
+it('uses world-local asset IDs for the terrain, wave spawns and both levels of enemy detail', async () => {
+	const { builder, renderer } = createShowcase();
+	await using world = await builder.useThreads(1).build();
+	const assets = world.resources.get(Assets);
+	const { unrelated } = assets.register({ unrelated: 'https://example.test/other.gltf' });
+	await loadBattlefieldMeshes(world, false);
+	const ids = read(BattlefieldMeshes).resolve(world);
+
+	expect(ids.terrain).toBeGreaterThan(unrelated);
+	expect(ids.enemy).not.toBe(ids.distantEnemy);
+	for (const id of [
+		ids.terrain,
+		ids.enemy,
+		ids.distantEnemy,
+		ids.towerBase,
+		ids.turret,
+		ids.impact,
+		ids.projectile
+	]) {
+		expect(assets.status(id)).toBe(AssetStatus.Ready);
+	}
+	expect(ids.pad).toBe(0);
+	populateTerrainAndCamera(world, false);
+	write(WaveConfig).resolve(world).countdown = 0;
+	await world.tick(1 / 60);
+
+	const enemies = query().with(Enemy, Mesh).select(read(Mesh)).resolve(world);
+	const models: number[] = [];
+	enemies.each((mesh) => {
+		models.push(mesh.asset);
+	});
+	expect(models).toEqual([ids.enemy]);
+	// Without a canvas the renderer still installs its loaders, but submits no draws.
+	expect(renderer.stats(world).countInstances(ids.enemy)).toBe(0);
+});
+
+it('picks the same XZ cell at platform and turret heights after orbiting and panning', async () => {
+	const { builder } = createShowcase();
+	await using world = await builder.useThreads(1).build();
+	populateTerrainAndCamera(world, false);
+	await world.tick(1 / 60);
+	const cameras = query().with(ActiveCamera).select(Entity).resolve(world);
+	const id = [...cameras][0][1][0];
+	const { upAxis, targetX: originX, targetZ: originZ } = world.registry.getComponent(id, OrbitCamera3)!;
+	expect(upAxis).toBe(CameraUp.Y);
+	await world.execute([write(CameraInput)], (inputs) => {
+		inputs.emit({ action: CameraAction.Pan, x: 10, y: 12 });
+		inputs.emit({ action: CameraAction.Orbit, x: 90, y: -50 });
+	});
+	await world.tick(1 / 60);
+	const orbit = world.registry.getComponent(id, OrbitCamera3)!;
+	expect(orbit.targetX).toBeLessThan(originX);
+	expect(orbit.targetZ).toBeLessThan(originZ);
+
+	const aspect = 16 / 9;
+	const view = new CameraProjection3().set(
+		world.registry.getComponent(id, Position3)!,
+		world.registry.getComponent(id, Rotation3)!,
+		world.registry.getComponent(id, PerspectiveCamera3)!,
+		aspect
+	);
+	const column = 284;
+	const row = 114;
+	const click = async (elevation: number) => {
+		const { x, y } = view.project(cellCenter(column), elevation, -cellCenter(row))!;
+		const point = pointAtElevation(view, x, y, elevation)!;
+		expect(point.x).toBeCloseTo(cellCenter(column));
+		expect(point.z).toBeCloseTo(-cellCenter(row));
+		await world.execute([write(CameraInput)], (inputs) => {
+			inputs.emit({ action: CameraAction.Click, x, y, aspect, height: 720 });
+		});
+		await world.tick(1 / 60);
+	};
+
+	write(BuildResult).resolve(world).mode = 1;
+	await click(DEFENSE_HEIGHT);
+	const tower = world.resources.get(BuildGrid).towerAt(column, row);
+	expect(world.registry.getComponent(tower, Position3)?.y).toBeCloseTo(DEFENSE_HEIGHT + TURRET_HEIGHT);
+	write(BuildResult).resolve(world).mode = 0;
+	await click(DEFENSE_HEIGHT + TURRET_HEIGHT);
+	expect(read(SelectedTower).resolve(world).id).toBe(tower);
+});
+
+it('keeps the active camera, impact quads and placement overlay in sync with the current tick', async () => {
+	const { builder } = createShowcase();
+	await using world = await builder.useThreads(1).build();
+	await loadBattlefieldMeshes(world, false);
+	populateTerrainAndCamera(world, false);
+	const ids = read(BattlefieldMeshes).resolve(world);
+	const grid = query().with(PlacementGrid, Mesh).select(read(Mesh)).resolve(world);
+	const cursor = query()
+		.with(PlacementCursor, Mesh, Position3, Tint)
+		.select(read(Mesh), read(Position3), read(Tint))
+		.resolve(world);
+	const cameras = query()
+		.with(ActiveCamera, PerspectiveCamera3, Rotation3)
+		.select(read(PerspectiveCamera3), read(Rotation3))
+		.resolve(world);
+	const effect = world.registry.createEntity([Impact, Rotation3], (impact) => {
+		impact.seconds = 1;
+	});
+
+	const build = write(BuildResult).resolve(world);
+	build.mode = 1;
+	const preview = write(BuildPreview).resolve(world);
+	Object.assign(preview, { column: 284, row: 114, cell: CellStatus.Open });
+	await world.tick(1 / 60);
+
+	const rotation = world.registry.getComponent(effect, Rotation3)!;
+	let cameraCount = 0;
+	cameras.each((lens, pose) => {
+		cameraCount++;
+		expect(lens.far).toBeGreaterThan(lens.near);
+		expect(Math.hypot(pose.x, pose.y, pose.z, pose.w)).toBeCloseTo(1);
+		expect([rotation.x, rotation.y, rotation.z, rotation.w]).toEqual([
+			pose.x,
+			pose.y,
+			pose.z,
+			pose.w
+		]);
+	});
+	expect(cameraCount).toBe(1);
+
+	const visible: number[] = [];
+	grid.each((mesh) => visible.push(mesh.asset));
+	cursor.each((mesh, position, tint) => {
+		visible.push(mesh.asset);
+		expect(position.x).toBe(cellCenter(preview.column));
+		expect(position.y).toBeCloseTo(DEFENSE_HEIGHT + 0.13);
+		expect(position.z).toBe(-cellCenter(preview.row));
+		expect(tint.g).toBeGreaterThan(tint.r);
+	});
+	expect(visible).toEqual([ids.buildGrid, ids.buildCursor]);
+
+	preview.cell = CellStatus.Occupied;
+	await world.tick(1 / 60);
+	cursor.each((_mesh, _position, tint) => {
+		expect(tint.r).toBeGreaterThan(tint.g);
+	});
+
+	build.mode = 0;
+	await world.tick(1 / 60);
+	grid.each((mesh) => expect(mesh.asset).toBe(0));
+	cursor.each((mesh) => expect(mesh.asset).toBe(0));
+});

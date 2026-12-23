@@ -5,6 +5,35 @@ import type { ModelSelection } from './mesh-pages';
 
 type PositionColumns = NonNullable<ReturnType<MeshRows['getPage']>>[2];
 
+/**
+ * Select by apparent diameter, retaining the current level within ten percent
+ * of a threshold. The incremental path passes batch references and workers
+ * pass dense model indices. A newly visible row has no previous choice.
+ */
+export const projectedModel = <T>(
+	selection: { base: T; alternatives: readonly { model: T; threshold: number }[] },
+	previous: T | undefined,
+	radius: number,
+	pixelsPerUnit: number,
+	depth?: number
+): T => {
+	const diameter = depth === undefined
+		? radius * pixelsPerUnit
+		: (radius * pixelsPerUnit) / Math.max(1e-6, depth - radius);
+	let next = selection.base;
+	let coarsening = next === previous;
+	for (const level of selection.alternatives) {
+		const margin = previous === undefined ? 1 : coarsening ? 0.9 : 1.1;
+		if (diameter > level.threshold * margin) {
+			break;
+		}
+		next = level.model;
+		coarsening ||= next === previous;
+	}
+
+	return next;
+};
+
 /** Scratch local to a partition. Camera layers can visit pages in a different order. */
 export class PageBounds {
 	readonly #scratch = new Float64Array(6);

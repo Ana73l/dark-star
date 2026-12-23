@@ -6,8 +6,8 @@ import { selectPlacement } from '../building/select-placement.system';
 import { UpgradeRequested } from '../building/upgrade-requested.event';
 import { PauseRequested } from '../core/pause-requested.event';
 import { updatePause } from '../core/update-pause.system';
-import { CameraAction, CameraInput } from '../renderer/camera-input.event';
-import { controlCamera } from '../renderer/camera.system';
+import { CameraAction, CameraInput } from '../scene/camera-input.event';
+import { controlCamera } from '../scene/camera.system';
 
 import type { getHudControls } from './hud';
 

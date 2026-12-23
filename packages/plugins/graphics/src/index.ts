@@ -5,12 +5,13 @@
  *
  * @remarks
  * Register {@link Graphics} on a world builder to make the rendering components
- * available to systems. Use {@link mesh} to compose geometry and materials, then
- * install {@link registerGraphicsLoaders} on the asset manager that loads them.
- * Asset creation is independent of the world's simulation and graphics backend.
+ * available to systems. Use {@link mesh} to compose geometry and materials.
+ * The native renderer installs its own loaders. Use {@link registerGraphicsLoaders}
+ * on a standalone asset manager to inspect CPU geometry and materials directly.
  */
 export * from './assets/files';
 export * from './assets/loaders';
+export { resolveLods, type AutoLodLevel, type LodLevel, type LodThreshold } from './assets/lods';
 export * from './assets/material';
 export * from './assets/mesh';
 

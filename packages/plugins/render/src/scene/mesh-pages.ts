@@ -28,9 +28,14 @@ export const Change = {
 	Layers: 64
 } as const;
 
+/** Changes to the instance attribute stream, which uploads separately from positions. */
+export const ALL_ATTRIBUTES = Change.Rotation | Change.Scale | Change.Tint;
+
 /** Worker-safe indices into the current set of drawable models. Zero means unavailable. */
 export interface ModelSelection {
 	readonly base: number;
+	/** Use the base alone for screen size, even if an alternative has larger bounds. */
+	readonly baseRadius: number;
 	readonly radius: number;
 	readonly projected: boolean;
 	readonly alternatives: { model: number; threshold: number }[];
@@ -343,8 +348,8 @@ export class MeshPages {
 		this.models.length = 0;
 		this.projected = false;
 		this.lod = false;
-		const resolve = (id: number) => {
-			const model = this.assets.get(id);
+		const resolve = (asset: number | ModelAsset) => {
+			const model = typeof asset === 'number' ? this.assets.get(asset) : asset;
 			if (!model || (this.ready && !this.ready(model)) || !prepareModel(model).primitives.length) {
 				return 0;
 			}
@@ -359,29 +364,32 @@ export class MeshPages {
 		for (const id of this.#references.keys()) {
 			const config = this.lods?.get(id);
 			let base = resolve(id);
-			let radius = base ? prepareModel(this.models[base - 1]).radius : 0;
+			let baseRadius = base ? prepareModel(this.models[base - 1]).radius : 0;
+			let radius = baseRadius;
 			const alternatives: ModelSelection['alternatives'] = [];
 			for (const level of config?.levels ?? []) {
 				const model = resolve(level.asset);
 				if (!model) {
 					continue;
 				}
+				const levelRadius = prepareModel(this.models[model - 1]).radius;
 				if (base) {
 					alternatives.push({ model, threshold: level.threshold });
 				} else {
 					base = model;
+					baseRadius = levelRadius;
 				}
-				radius = Math.max(radius, prepareModel(this.models[model - 1]).radius);
+				radius = Math.max(radius, levelRadius);
 			}
 			const old = this.selections[id];
 			changed ||= (old?.base ?? 0) !== base || (old?.alternatives.length ?? 0) !== alternatives.length ||
 				alternatives.some((level, i) => old.alternatives[i].model !== level.model ||
 					old.alternatives[i].threshold !== level.threshold);
 			if (base) {
-				const projected = !!config?.projected;
+				const projected = !!config?.projected && alternatives.length > 0;
 				this.projected ||= projected;
 				this.lod ||= alternatives.length > 0;
-				selections[id] = { base, radius, alternatives, projected };
+				selections[id] = { base, radius, baseRadius, alternatives, projected };
 			}
 		}
 		changed ||= this.models.some((model, i) => previous[i] !== model);

@@ -41,6 +41,7 @@ export interface GraphicsStores {
  *
  * Install separate decoders for {@link TextureType} and {@link ModelType} when
  * using external files. Loading a material also loads its texture dependencies.
+ * A world using the native renderer already has loaders for all these types.
  *
  * @param assets - Manager that will own the generated assets and their IDs.
  * @returns Typed stores for looking up ready assets throughout the manager's lifetime.
@@ -49,11 +50,11 @@ export interface GraphicsStores {
  * @example
  * ```ts
  * import { AssetManager } from '@dark-star/assets';
- * import { box, mesh, registerGraphicsLoaders } from '@dark-star/graphics';
+ * import { mesh, registerGraphicsLoaders } from '@dark-star/graphics';
  *
  * const assets = new AssetManager();
  * const stores = registerGraphicsLoaders(assets);
- * const { crate } = await assets.preload({ crate: mesh(box()) });
+ * const { crate } = await assets.preload({ crate: mesh().box().build() });
  * const part = stores.meshes.get(crate)?.parts[0];
  *
  * if (part) {

@@ -1,4 +1,5 @@
 import { NIL_ID, World, read, system, write } from '@dark-star/ecs';
+import { Tint } from '@dark-star/graphics';
 
 import { Damage } from '../combat/damage.component';
 import { FireRate } from '../combat/fire-rate.component';
@@ -6,7 +7,7 @@ import { Range } from '../combat/range.component';
 import { MatchPhase, MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
 import { Gold } from '../economy/gold.component';
-import { Material } from '../renderer/material.component';
+import { toLinear } from '../scene/color';
 
 import { BuildResult, Purchase } from './build-result.component';
 import { SelectedTower } from './selected-tower.component';
@@ -38,7 +39,9 @@ export const upgradeTower = system(
 			registry.setComponent(tower, Damage, { value: next.damage });
 			registry.setComponent(tower, Range, { value: next.range });
 			registry.setComponent(tower, FireRate, { shotsPerSecond: next.shotsPerSecond });
-			registry.setComponent(tower, Material, { red, green, blue });
+			registry.setComponent(tower, Tint, {
+				r: toLinear(red), g: toLinear(green), b: toLinear(blue), a: 1
+			});
 			level.rank++;
 			gold.value -= next.cost;
 			result.status = Purchase.Upgraded;

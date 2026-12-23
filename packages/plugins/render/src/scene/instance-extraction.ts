@@ -12,13 +12,14 @@ import type { MeshRows } from '../renderer.resource';
 import type { CameraView } from './camera-view';
 import {
 	InstancePartition,
+	Projection,
 	Range,
 	Stat,
 	State,
 	type InstanceLayer,
 	type InstanceWork
 } from './instance-partition';
-import type { MeshPages } from './mesh-pages';
+import { Change, type MeshPages } from './mesh-pages';
 
 // Count mesh/view pairs. Use a lower exit threshold so a fluctuating
 // population does not keep rebuilding the two instance layouts.
@@ -44,6 +45,7 @@ const createLayer = (): InstanceLayer => ({
 	state: integers(State.Size),
 	planes: floats(FRUSTUM_PLANE_FLOATS),
 	eye: floats(3),
+	projection: new Float64Array(new SharedArrayBuffer(Projection.Size * Float64Array.BYTES_PER_ELEMENT)),
 	ranges: new Float64Array(0),
 	rows: integers(0),
 	chosen: integers(0),
@@ -100,8 +102,7 @@ export class InstanceExtraction implements ResourcePartitions<InstancePartition>
 		workers: number,
 		visibility?: FrustumQueryBatch3
 	): void {
-		// Projected LOD needs the previous visible slot for hysteresis.
-		if (workers < 2 || source.projected || !this.#enoughWork(source, views, workers)) {
+		if (workers < 2 || !this.#enoughWork(source, views, workers)) {
 			this.reset();
 			return;
 		}
@@ -136,7 +137,8 @@ export class InstanceExtraction implements ResourcePartitions<InstancePartition>
 		let changed = false;
 		for (let i = 0; i < views.length; i++) {
 			const view = views[i];
-			const refresh = view.changed || this.#views[i] !== view;
+			const sameView = this.#views[i] === view;
+			const refresh = view.changed || !sameView;
 			this.#views[i] = view;
 			for (let k = 0; k < 2; k++) {
 				const group = k === 0 ? source.fixed : source.moving;
@@ -158,7 +160,10 @@ export class InstanceExtraction implements ResourcePartitions<InstancePartition>
 					layer.counts = integers(workers * bins * Stat.Size);
 					this.#pending = true;
 				}
-				candidates += this.#prepareLayer(layer, group, view, visibility?.result(i));
+				if (!sameView) {
+					layer.state[State.Pages] = 0;
+				}
+				candidates += this.#prepareLayer(layer, group, view, source.projected, visibility?.result(i));
 				maxPages = Math.max(maxPages, layer.state[State.Pages]);
 			}
 		}
@@ -384,6 +389,7 @@ export class InstanceExtraction implements ResourcePartitions<InstancePartition>
 		layer: InstanceLayer,
 		group: MeshPages['fixed'],
 		view: CameraView,
+		projected: boolean,
 		hits?: FrustumPages3
 	): number {
 		const { pages } = group;
@@ -391,17 +397,28 @@ export class InstanceExtraction implements ResourcePartitions<InstancePartition>
 			// Preserve the full ECS revision even in worlds with more than 2^32 stages.
 			const length = capacity(pages.length) * Range.Size;
 			layer.ranges = new Float64Array(new SharedArrayBuffer(length * Float64Array.BYTES_PER_ELEMENT));
+			layer.state[State.Pages] = 0;
 			this.#pending = true;
 		}
 		if (hits && pages.length && layer.rows.length < hits.rowCount) {
 			layer.rows = integers(capacity(hits.rowCount));
+			layer.state[State.Pages] = 0;
 			this.#pending = true;
 		}
-		const { state, planes, eye, ranges, rows } = layer;
+		const { state, planes, eye, projection, ranges, rows, chosen } = layer;
 		state[State.Layers] = view.layers;
 		planes.set(view.planes);
 		for (let axis = 0; axis < 3; axis++) {
 			eye[axis] = view.view[ViewUniformOffset.Eye + axis];
+		}
+		if (projected) {
+			const { view: camera, perspective, pixelsPerUnit } = view.lodProjection;
+			projection[Projection.X] = -camera[2];
+			projection[Projection.Y] = -camera[6];
+			projection[Projection.Z] = -camera[10];
+			projection[Projection.Offset] = -camera[14];
+			projection[Projection.Pixels] = pixelsPerUnit;
+			projection[Projection.Perspective] = Number(perspective);
 		}
 
 		let used = 0;
@@ -415,6 +432,16 @@ export class InstanceExtraction implements ResourcePartitions<InstancePartition>
 			}
 
 			const p = used++ * Range.Size;
+			// Reuse the previous frame's choices only while candidate slots still
+			// refer to the same ECS rows. A partial frustum result can reorder them.
+			const sparse = hits && match !== undefined && !hits.wholePages[match];
+			const start = cursor;
+			const keep = projected && used <= state[State.Pages] &&
+				!(page.dirty & (Change.Asset | Change.Membership)) &&
+				ranges[p + Range.Model] === 0 &&
+				ranges[p + Range.Table] === page.tableId && ranges[p + Range.Page] === page.pageId &&
+				ranges[p + Range.Start] === start && ranges[p + Range.RowStart] === (sparse ? partial : -1);
+			const oldEnd = ranges[p + Range.End];
 			ranges[p + Range.Source] = index;
 			ranges[p + Range.Table] = page.tableId;
 			ranges[p + Range.Page] = page.pageId;
@@ -422,16 +449,22 @@ export class InstanceExtraction implements ResourcePartitions<InstancePartition>
 			ranges[p + Range.Asset] = page.uniformAsset;
 			ranges[p + Range.Radius] = page.maxRadius;
 			ranges[p + Range.Start] = cursor;
-			if (hits && match !== undefined && !hits.wholePages[match]) {
+			if (sparse) {
 				ranges[p + Range.RowStart] = partial;
 				cursor += hits.offsets[match + 1] - hits.offsets[match];
 				for (let i = hits.offsets[match]; i < hits.offsets[match + 1]; i++) {
+					if (keep && rows[partial] !== hits.rows[i]) {
+						chosen[start + i - hits.offsets[match]] = 0;
+					}
 					rows[partial++] = hits.rows[i];
 				}
 			} else {
 				// Direct tests include uncovered pages and meshes larger than the previous padding.
 				ranges[p + Range.RowStart] = -1;
 				cursor += page.count;
+			}
+			if (projected && (!keep || cursor > oldEnd)) {
+				chosen.fill(0, keep ? oldEnd : start, cursor);
 			}
 			ranges[p + Range.End] = cursor;
 		}

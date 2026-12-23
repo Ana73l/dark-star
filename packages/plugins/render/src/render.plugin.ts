@@ -1,16 +1,48 @@
+import type { AssetId } from '@dark-star/assets';
 import { Assets } from '@dark-star/assets/ecs';
-import { plugin, read, resource, system, World, write, type Plugin } from '@dark-star/ecs';
+import {
+	plugin,
+	read,
+	resource,
+	system,
+	World,
+	write,
+	type Plugin,
+	type System
+} from '@dark-star/ecs';
 import { FrustumQueryBatch3 } from '@dark-star/spatial';
 
+import { createCameraSystem } from './camera/update-cameras.system';
 import type { RenderOptions } from './render-options';
 import { cameras, lights, meshes, Renderer } from './renderer.resource';
 import { InstanceExtraction } from './scene/instance-extraction';
+
+/** Read-only counters for one world's renderer. */
+export interface RenderStats {
+	/** Wall time in milliseconds from camera preparation through draw submission, including worker waits. */
+	readonly cpuMilliseconds: number;
+	/** Latest completed GPU render pass sample, or undefined until a supported query completes. */
+	readonly gpuMilliseconds?: number;
+	/** Count the given model's visible instances across views, after LOD selection. */
+	countInstances(asset: AssetId): number;
+}
+
+/** A renderer installation with ordering points and per-world presentation counters. */
+export interface RenderPlugin extends Plugin {
+	/** Writes camera transforms after the systems supplied in RenderOptions.after. */
+	readonly updateCameras: System;
+	/** Snapshots cameras before visibility and extraction. Order pose consumers before this system. */
+	readonly prepare: System;
+
+	/** Read on the main thread after the world is built. The same object updates each frame. */
+	stats(world: World): RenderStats;
+}
 
 /**
  * Creates the native renderer for a world.
  *
  * @remarks
- * Registers the renderer, visibility and instance extraction systems. Add
+ * Registers camera controllers, the renderer, visibility and instance extraction systems. Add
  * `AssetsPlugin`, `Transforms3`, and `Graphics` to the world before
  * adding `Render`. Tag camera entities with `ActiveCamera` and use
  * `CameraViewport` to place their views on the canvas. Assign a registered model
@@ -35,16 +67,8 @@ import { InstanceExtraction } from './scene/instance-extraction';
  * @param options - Output canvas, graphics settings, spatial index and model LODs.
  * @returns A plugin descriptor that initializes the renderer during world build.
  */
-export const Render = (options: RenderOptions = {}): Plugin => {
-	const { spatial } = options;
-	const surface = {
-		canvas: options.canvas,
-		backend: options.backend,
-		lods: options.lods,
-		webglMultiDraw: options.webglMultiDraw,
-		opaqueDepthOrder: options.opaqueDepthOrder,
-		webgpuOcclusion: options.webgpuOcclusion
-	};
+export const Render = (options: RenderOptions = {}): RenderPlugin => {
+	const { spatial, after = [], ...surface } = options;
 	const renderer = resource(
 		[Assets, World],
 		(assets, world) => new Renderer(assets, surface, world)
@@ -53,43 +77,52 @@ export const Render = (options: RenderOptions = {}): Plugin => {
 	const extraction = resource(() => new InstanceExtraction(), { mainThreadOnly: false });
 	const partitions = extraction.partition((work) => work);
 
-	return plugin((builder) => {
-		builder.registerResource(renderer).registerResource(extraction);
+	const updateCameras = createCameraSystem().after(...after);
+	const visibility =
+		spatial && resource(() => new FrustumQueryBatch3(), { mainThreadOnly: false });
+	const instanceMetadata = {
+		name: '@dark-star/render/prepareInstances',
+		displayName: 'Prepare Instances',
+		description: 'Resolves mesh pages and prepares per-camera selection ranges.'
+	};
 
-		const metadata = {
-			name: '@dark-star/render/prepareInstances',
-			displayName: 'Prepare Instances',
-			description: 'Resolves mesh pages and prepares per-camera selection ranges.'
-		};
-
-		const prepareInstances = () => {
-			if (!spatial) {
-				return system(
+	const prepare =
+		spatial && visibility
+			? system(
+					[write(renderer), cameras, read(spatial), write(visibility)],
+					(renderer, cameras, index, batch) => {
+						batch.prepare(index, renderer.prepare(cameras));
+					}
+				)
+					.forceOnMainThread()
+					.after(updateCameras, spatial.rebuild)
+					.meta({
+						name: '@dark-star/render/prepareVisibility',
+						displayName: 'Prepare Visibility',
+						description:
+							'Snapshots active camera frustums and prepares their visibility queries.'
+					})
+			: system(
 					[write(renderer), read(Assets), cameras, meshes, lights, write(extraction)],
 					(renderer, _assets, cameras, meshes, lights, work) => {
 						renderer.prepare(cameras);
 						renderer.extract(work, meshes, lights);
 					}
-				);
-			}
+				)
+					.forceOnMainThread()
+					.after(updateCameras)
+					.meta(instanceMetadata);
 
-			const visibility = resource(() => new FrustumQueryBatch3(), { mainThreadOnly: false });
+	const descriptor = plugin((builder) => {
+		builder
+			.registerResource(renderer)
+			.registerResource(extraction)
+			.registerSystem(updateCameras)
+			.registerSystem(prepare);
+
+		let instances: System = prepare;
+		if (spatial && visibility) {
 			const ranges = visibility.partition((batch) => batch.partitions);
-
-			const prepare = system(
-				[write(renderer), cameras, read(spatial), write(visibility)],
-				(renderer, cameras, index, batch) => {
-					batch.prepare(index, renderer.prepare(cameras));
-				}
-			)
-				.forceOnMainThread()
-				.after(spatial.rebuild)
-				.meta({
-					name: '@dark-star/render/prepareVisibility',
-					displayName: 'Prepare Visibility',
-					description: 'Snapshots active camera frustums and prepares their visibility queries.'
-				});
-
 			const query = system([write(ranges), read(spatial)], (range, index) => {
 				range.query(index);
 			})
@@ -101,27 +134,38 @@ export const Render = (options: RenderOptions = {}): Plugin => {
 					description: 'Tests independent spatial partitions against camera frustums.'
 				});
 
-			builder.registerResource(visibility).registerSystem(prepare).registerSystem(query);
-			return system(
-				[write(renderer), read(Assets), meshes, lights, write(visibility), read(spatial), write(extraction)],
+			instances = system(
+				[
+					write(renderer),
+					read(Assets),
+					meshes,
+					lights,
+					write(visibility),
+					read(spatial),
+					write(extraction)
+				],
 				(renderer, _assets, meshes, lights, batch, _index, work) => {
 					batch.finish();
 					renderer.extract(work, meshes, lights, batch);
 				}
-			).after(query);
-		};
+			)
+				.forceOnMainThread()
+				.after(query)
+				.meta(instanceMetadata);
 
-		const prepare = prepareInstances().forceOnMainThread().meta(metadata);
+			builder.registerResource(visibility).registerSystem(query).registerSystem(instances);
+		}
 
 		const count = system([write(partitions), meshes], (part, rows) => {
 			part.count(rows);
 		})
 			.parallel()
-			.after(prepare)
+			.after(instances)
 			.meta({
 				name: '@dark-star/render/countInstances',
 				displayName: 'Count Instances',
-				description: 'Selects visible models and counts instances in independent page ranges.'
+				description:
+					'Selects visible models and counts instances in independent page ranges.'
 			});
 
 		const prefix = system([write(extraction)], (work) => {
@@ -146,9 +190,12 @@ export const Render = (options: RenderOptions = {}): Plugin => {
 				description: 'Packs visible transforms and tints into model order.'
 			});
 
-		const draw = system([write(renderer), read(Assets), read(extraction)], (renderer, _assets, work) => {
-			renderer.draw(work);
-		})
+		const draw = system(
+			[write(renderer), read(Assets), read(extraction)],
+			(renderer, _assets, work) => {
+				renderer.draw(work);
+			}
+		)
 			.forceOnMainThread()
 			.after(pack)
 			.meta({
@@ -158,7 +205,6 @@ export const Render = (options: RenderOptions = {}): Plugin => {
 			});
 
 		builder
-			.registerSystem(prepare)
 			.registerSystem(count)
 			.registerSystem(prefix)
 			.registerSystem(pack)
@@ -167,5 +213,11 @@ export const Render = (options: RenderOptions = {}): Plugin => {
 		name: '@dark-star/render/Render',
 		displayName: 'Render',
 		description: 'Installs the native WebGPU and WebGL2 renderer.'
+	});
+
+	return Object.assign(descriptor, {
+		updateCameras,
+		prepare,
+		stats: (world: World): RenderStats => world.resources.get(renderer)
 	});
 };

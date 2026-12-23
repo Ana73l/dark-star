@@ -1,6 +1,7 @@
 // Browser TypeScript libraries can omit WebGPU. These interfaces describe the
 // portion the backend uses without imposing an ambient type on consumers.
 export type GpuBuffer = {
+	mapAsync(mode: number): Promise<void>;
 	getMappedRange(): ArrayBuffer;
 	unmap(): void;
 	destroy(): void;
@@ -60,6 +61,7 @@ export type GpuDevice = {
 		): void;
 		submit(commands: readonly object[]): void;
 	};
+	createQuerySet(descriptor: object): { destroy(): void };
 	createBuffer(descriptor: object): GpuBuffer;
 	createTexture(descriptor: object): GpuTexture;
 	createSampler(descriptor: object): object;
@@ -96,6 +98,9 @@ export type Gpu = {
 };
 
 export const BufferUsage = {
+	MapRead: 1,
+	CopySource: 4,
+	QueryResolve: 512,
 	CopyDestination: 8,
 	Index: 16,
 	Vertex: 32,
@@ -105,6 +110,8 @@ export const BufferUsage = {
 } as const;
 export const TextureUsage = { CopyDestination: 2, Sampled: 4, Attachment: 16 } as const;
 export interface GpuCommandEncoder {
+	resolveQuerySet(set: object, first: number, count: number, target: GpuBuffer, offset: number): void;
+	copyBufferToBuffer(source: GpuBuffer, start: number, target: GpuBuffer, offset: number, size: number): void;
 	beginRenderPass(descriptor: object): GpuPass;
 	beginComputePass(): {
 		setPipeline(pipeline: GpuPipeline): void;
