@@ -235,6 +235,9 @@ importers:
       '@dark-star/spatial':
         specifier: workspace:*
         version: link:../spatial
+      '@dark-star/transforms2':
+        specifier: workspace:*
+        version: link:../transforms2
       '@dark-star/transforms3':
         specifier: workspace:*
         version: link:../transforms3

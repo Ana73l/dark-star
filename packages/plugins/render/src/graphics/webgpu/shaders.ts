@@ -3,6 +3,7 @@ import { MAX_DIRECTIONAL_LIGHTS, MAX_FOG_LAYERS, MAX_FOG_VOLUMES, MAX_LOCAL_LIGH
 import { fullLayout, type InstanceLayout } from '../instance-layout';
 import { MaterialTexture, MeshAttribute, type MeshShader } from '../mesh-layout';
 import { ShadowPass } from '../../shadows/directional-shadows';
+import type { ViewFeatures } from '../view-features';
 import { environmentShader } from './environment';
 import { lightingShader } from './lighting';
 
@@ -90,15 +91,28 @@ const attributes = [
 
 const maps = ['base', 'metal', 'normal', 'occlusion', 'emissive'] as const;
 
-const lighting = `
+const directLighting = (features?: ViewFeatures) => `
 		let s = surfaceLighting(n, input.world, color.rgb, factors);
 		var direct = vec3f(0.0);
-		if (view.light.w > 0.0) {
+		if (${features?.sun ?? 'view.light.w > 0.0'}) {
 			direct = directLight(s, view.light.xyz, view.radiance.rgb);
 		}
 `;
 
-const shadows = `
+const cascadeIndex = (count: number): string => {
+	let index = String(count - 1);
+	for (let i = count - 2; i >= 0; i--) {
+		index = `select(${index}, ${i}, depth <= splits.${'xyz'[i]})`;
+	}
+
+	return index;
+};
+
+const shadows = (features?: ViewFeatures) => {
+	const cascades = features?.cascades ?? 4;
+	const filter = features ? features.filter + '.0' : 'params.w';
+
+	return `
 	struct Shadows {
 		matrices: array<mat4x4f, 4>,
 		splits: vec4f,
@@ -114,7 +128,7 @@ const shadows = `
 		if (receives < 0.5 || depth > splits.w) {
 			return 1.0;
 		}
-		let layer = select(select(select(3, 2, depth <= splits.z), 1, depth <= splits.y), 0, depth <= splits.x);
+		let layer = ${cascadeIndex(cascades)};
 		let params = shadow.params;
 		let clip = shadow.matrices[layer] * vec4f(world + n * params.y, 1);
 		let coord = clip.xyz * vec3f(0.5, -0.5, 0.5) + 0.5;
@@ -123,12 +137,12 @@ const shadows = `
 		}
 		// A linear comparison sampler filters four depth tests in one lookup.
 		// Snap hard shadows to a texel center so they use only one result.
-		if (params.w < 2.0) {
+		if (${filter} < 2.0) {
 			let center = (floor(coord.xy / params.z) + 0.5) * params.z;
-			let uv = select(coord.xy, center, params.w < 1.0);
+			let uv = select(coord.xy, center, ${filter} < 1.0);
 			return textureSampleCompareLevel(shadowMaps, shadowSampler, uv, layer, coord.z - params.x);
 		}
-		let width = select(5, 3, params.w < 3);
+		let width = select(5, 3, ${filter} < 3.0);
 		let center = f32(width - 1) * 0.5;
 		var sum = 0.0;
 		for (var y = 0; y < width; y++) {
@@ -140,9 +154,16 @@ const shadows = `
 		return sum / f32(width * width);
 	}
 `;
+};
 
 /** Emits only the vertex inputs, varyings, and material operations used by a pipeline. */
-export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLayout, pass: ShadowPass = ShadowPass.Off): string => {
+export const webGpuShader = (
+	shader: MeshShader,
+	layout: InstanceLayout = fullLayout,
+	pass: ShadowPass = ShadowPass.Off,
+	features?: ViewFeatures
+): string => {
+	const lighting = directLighting(features);
 	const depth = pass === ShadowPass.Depth;
 	const receive = pass === ShadowPass.Receive;
 	if (depth) {
@@ -199,7 +220,7 @@ export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLa
 		${fragments}
 		${lighting}
 		${receive ? 'direct *= visibility(input.world, n, input.receives);' : ''}
-		if (view.light.w > 1.0 || view.radiance.w > 0.0) {
+		if (${features?.additional ?? 'view.light.w > 1.0 || view.radiance.w > 0.0'}) {
 			direct += additionalLights(s, input.world);
 		}
 		let shaded = direct + color.rgb * ambientLight(n) * occlusion + emitted;
@@ -207,9 +228,9 @@ export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLa
 
 	return `
 	${uniforms}
-	${environmentShader}
+	${environmentShader(features)}
 	${shader.unlit ? '' : lightingShader}
-	${receive ? shadows : ''}
+	${receive ? shadows(features) : ''}
 	${maps
 		.map((name, slot) =>
 			hasTexture(slot)

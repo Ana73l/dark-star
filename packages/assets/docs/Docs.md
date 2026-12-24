@@ -126,6 +126,12 @@ Each dependency can be a descriptor or an ordered list of descriptors. The loade
 
 The factory takes a shallow snapshot of plain configuration objects and copies dependency lists. Keep nested objects and typed arrays unchanged while the descriptor is in use. Reusing the same descriptor shares an ID within a manager. Calling the factory twice creates two distinct assets, even with identical options.
 
+### Index loaded assets
+
+A renderer can keep a table of animation durations keyed by clip ID. Implement `onChange(id, value)` on the descriptor loader to update the table when a load is ready for publication. The manager checks that the load is still current first, so an old request that finishes after cancellation cannot overwrite a newer entry.
+
+On removal, the manager calls `onChange(id, undefined)` before disposing of the value. Keep the callback synchronous and avoid calling back into the manager. Use `dispose(value)` for cleanup because it also runs for decoded values that were never published.
+
 ### Sharing a dependency
 
 Two flood maps at different water levels can share the same ramp. Loading both generates the elevations once. Unloading the first map keeps the ramp available to the second, and unloading the last map releases the ramp. Loading the ramp directly with `load()` or `preload()` keeps it available until its own ID is unloaded as well.

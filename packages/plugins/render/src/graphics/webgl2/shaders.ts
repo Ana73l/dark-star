@@ -2,6 +2,7 @@ import { AlphaMode } from '../../model';
 import { MAX_DIRECTIONAL_LIGHTS, MAX_FOG_LAYERS, MAX_FOG_VOLUMES, MAX_LOCAL_LIGHTS } from '../frame';
 import { MeshAttribute, type MeshShader } from '../mesh-layout';
 import { ShadowPass } from '../../shadows/directional-shadows';
+import type { ViewFeatures } from '../view-features';
 import { environmentShader } from './environment';
 import { lightingShader } from './lighting';
 
@@ -158,8 +159,21 @@ const glSrgb = `
 	}
 `;
 
-const glFragment = `
-	${environmentShader}
+const cascadeIndex = (count: number): string => {
+	let index = String(count - 1);
+	for (let i = count - 2; i >= 0; i--) {
+		index = `depth <= splits.${'xyz'[i]} ? ${i} : ${index}`;
+	}
+
+	return index;
+};
+
+const glFragment = (features?: ViewFeatures) => {
+	const cascades = features?.cascades ?? 4;
+	const filter = features ? features.filter + '.0' : 'params.w';
+
+	return `
+	${environmentShader(features)}
 	in vec3 vWorld;
 #if RECEIVE_SHADOW
 	flat in float vReceives;
@@ -175,18 +189,18 @@ const glFragment = `
 		if (vReceives < 0.5 || depth > splits.w) {
 			return 1.0;
 		}
-		int layer = depth <= splits.x ? 0 : depth <= splits.y ? 1 : depth <= splits.z ? 2 : 3;
+		int layer = ${cascadeIndex(cascades)};
 		vec3 coord = (sunMatrix[layer] * vec4(vWorld + n * params.y, 1.0)).xyz * 0.5 + 0.5;
 		if (any(lessThan(coord, vec3(0.0))) || any(greaterThan(coord, vec3(1.0)))) {
 			return 1.0;
 		}
 		// A linear comparison sampler filters four depth tests in one lookup.
 		// Snap hard shadows to a texel center so they use only one result.
-		if (params.w < 2.0) {
-			vec2 uv = params.w < 1.0 ? (floor(coord.xy / params.z) + 0.5) * params.z : coord.xy;
+		if (${filter} < 2.0) {
+			vec2 uv = ${filter} < 1.0 ? (floor(coord.xy / params.z) + 0.5) * params.z : coord.xy;
 			return texture(shadowMaps, vec4(uv, float(layer), coord.z - params.x));
 		}
-		int width = params.w < 3.0 ? 3 : 5;
+		int width = ${filter} < 3.0 ? 3 : 5;
 		float center = float(width - 1) * 0.5;
 		float sum = 0.0;
 		for (int y = 0; y < width; ++y) {
@@ -287,13 +301,13 @@ const glFragment = `
 		float roughness = clamp(factors.y, 0.045, 1.0);
 		SurfaceLighting s = surfaceLighting(n, vWorld, color.rgb, metallic, roughness);
 		vec3 direct = vec3(0.0);
-		if (light.w > 0.0) {
+		if (${features?.sun ?? 'light.w > 0.0'}) {
 			direct = directLight(s, light.xyz, radiance.rgb);
 #if RECEIVE_SHADOW
 			direct *= visibility(n);
 #endif
 		}
-		if (light.w > 1.0 || radiance.w > 0.0) {
+		if (${features?.additional ?? 'light.w > 1.0 || radiance.w > 0.0'}) {
 			direct += additionalLights(s, vWorld);
 		}
 		outColor = vec4(direct + color.rgb * ambientLight(n) * occlusion + emitted, alpha);
@@ -306,6 +320,7 @@ const glFragment = `
 #endif
 	}
 `;
+};
 
 const textureDefines = ['BASE', 'METAL', 'NORMAL', 'OCCLUSION', 'EMISSIVE'] as const;
 
@@ -313,7 +328,8 @@ const textureDefines = ['BASE', 'METAL', 'NORMAL', 'OCCLUSION', 'EMISSIVE'] as c
 export const webGlShaders = (
 	shader: MeshShader,
 	direct: boolean,
-	pass: ShadowPass = ShadowPass.Off
+	pass: ShadowPass = ShadowPass.Off,
+	features?: ViewFeatures
 ): { vertex: string; fragment: string } => {
 	const hasAttribute = (slot: number) => Number((shader.attributes & (1 << slot)) !== 0);
 	const prefix = `#version 300 es
@@ -353,7 +369,7 @@ export const webGlShaders = (
 
 	return {
 		vertex: prefix + glVertex,
-		fragment: prefix + textures + (direct ? glSrgb : '') + glFragment
+		fragment: prefix + textures + (direct ? glSrgb : '') + glFragment(features)
 	};
 };
 

@@ -4,11 +4,13 @@ import { component, i32, u32 } from '@dark-star/ecs';
  * References a sprite drawn using an entity's 2D transform.
  *
  * @remarks
- * The `sprite` field is an asset handle. A sprite asset describes its texture region,
- * natural dimensions, and pivot. Add {@link Tint} to vary the color or opacity per entity,
+ * The `asset` field references a sprite or a frame from a sprite sheet. It
+ * defines the texture region, natural dimensions and pivot. For a sheet with
+ * named clips, assign the group's base asset ID and select the clip through
+ * {@link Animation}. Add {@link Tint} to vary the color or opacity per entity
  * and {@link DrawOrder2} to control overlapping draws within the view.
  */
-export const Sprite2 = component({ sprite: u32 }).meta({
+export const Sprite2 = component({ asset: u32 }).meta({
 	displayName: '2D Sprite',
 	name: '@dark-star/graphics/Sprite2',
 	description: 'References a sprite asset for an entity with a 2D transform.'

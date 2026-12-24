@@ -1,7 +1,10 @@
 import { AssetManager } from '@dark-star/assets';
-import { geometry, mesh, model, unlit } from '@dark-star/graphics';
+import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
+import { createWorld, EntityCommands, query, read, write } from '@dark-star/ecs';
+import { Animation, geometry, Graphics, mesh, Mesh, model, unlit } from '@dark-star/graphics';
 import { describe, expect, it, vi } from 'vitest';
 
+import { AnimationClips, Render } from '../src';
 import { createBatch, InstanceWinding, TRANSLATION_VARIANT } from '../src/graphics/frame';
 import { meshPreparation, meshShader, vertexLayout } from '../src/graphics/mesh-layout';
 import { GltfLoader } from '../src/loaders/gltf/gltf-loader';
@@ -9,10 +12,11 @@ import { registerRenderAssets } from '../src/loaders/render-assets';
 import { IndexFormat, modelBytes, VERTEX_FLOATS } from '../src/model';
 
 const exampleGlb = (unlit = false): ArrayBuffer => {
-	const binary = new ArrayBuffer(68);
+	const binary = new ArrayBuffer(100);
 	const floats = new Float32Array(binary, 0, 15);
 	floats.set([-1, -1, 0, 0, 0, 1, -1, 0, 1, 0, 0, 1, 0, 0.5, 1]);
 	new Uint16Array(binary, 60, 3).set([0, 1, 2]);
+	new Float32Array(binary, 68, 8).set([0, 2, 0, 0, 0, 1, 2, 3]);
 
 	const json = new TextEncoder().encode(
 		JSON.stringify({
@@ -20,15 +24,26 @@ const exampleGlb = (unlit = false): ArrayBuffer => {
 			scene: 0,
 			scenes: [{ nodes: [0] }],
 			nodes: [{ translation: [3, 0, 0], children: [1, 2] }, { mesh: 0 }, { mesh: 1 }],
-			buffers: [{ byteLength: 66 }],
+			buffers: [{ byteLength: binary.byteLength }],
 			bufferViews: [
 				{ buffer: 0, byteLength: 60, byteStride: 20 },
-				{ buffer: 0, byteOffset: 60, byteLength: 6 }
+				{ buffer: 0, byteOffset: 60, byteLength: 6 },
+				{ buffer: 0, byteOffset: 68, byteLength: 8 },
+				{ buffer: 0, byteOffset: 76, byteLength: 24 }
 			],
 			accessors: [
 				{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
 				{ bufferView: 0, byteOffset: 12, componentType: 5126, count: 3, type: 'VEC2' },
-				{ bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' }
+				{ bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR' },
+				{ bufferView: 2, componentType: 5126, count: 2, type: 'SCALAR' },
+				{ bufferView: 3, componentType: 5126, count: 2, type: 'VEC3' }
+			],
+			animations: [
+				{
+					name: 'Walk',
+					samplers: [{ input: 3, output: 4 }],
+					channels: [{ sampler: 0, target: { node: 1, path: 'translation' } }]
+				}
 			],
 			meshes: [
 				{
@@ -64,6 +79,51 @@ const exampleGlb = (unlit = false): ArrayBuffer => {
 };
 
 describe('native model loading', () => {
+	it('resolves model clips once by exact name and keeps unknown selections inactive', async () => {
+		const fetch = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce(new Response(exampleGlb()));
+
+		try {
+			await using world = await createWorld()
+				.addPlugin(AssetsPlugin)
+				.addPlugin(Graphics)
+				.addPlugin(Render())
+				.build();
+
+			const archer = model('https://example.test/archer.glb').clips({
+				walk: 'Walk',
+				missing: 'walk'
+			});
+			const ids = await world.execute(
+				[write(Assets), EntityCommands],
+				async (assets, commands) => {
+					const { archer: ids } = await assets.preload({ archer });
+					commands.spawn(2, [Mesh, Animation], (mesh, animation, index) => {
+						mesh.asset = ids.asset;
+						animation.clip = index === 0 ? ids.clips.walk : ids.clips.missing;
+					});
+
+					return ids;
+				}
+			);
+
+			await world.tick(0.5);
+			const clips = world.resources.get(AnimationClips);
+			expect(fetch).toHaveBeenCalledTimes(1);
+			expect(clips.owner(ids.clips.walk)).toBe(ids.asset);
+			expect(clips.duration(ids.clips.walk)).toBe(2);
+			expect(clips.has(ids.clips.missing)).toBe(false);
+
+			const [[, state]] = query().with(Animation).select(read(Animation)).resolve(world);
+			expect(state.activeClip[0]).toBe(ids.clips.walk);
+			expect(state.startTime[0]).toBe(0.5);
+			expect(state.activeClip[1]).toBe(0);
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
 	it('prepares matching GPU inputs for an imported and a generated triangle', async () => {
 		using assets = new AssetManager('https://example.test/');
 		const { models } = registerRenderAssets(assets, vi.fn(), () => false);

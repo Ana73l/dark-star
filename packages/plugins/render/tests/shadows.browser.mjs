@@ -237,7 +237,7 @@ try {
 		page.on('console', (message) => {
 			if (
 				message.type() === 'error' ||
-				/validation|invalid|shader error/i.test(message.text())
+				/validation|invalid|shader error|could not specialize/i.test(message.text())
 			) {
 				errors.push(message.text());
 			}
@@ -318,6 +318,11 @@ try {
 		await check('initial', true);
 		await check('Disabled', false);
 		await check('short', false);
+		await check('Low', true);
+		await check('Medium', true);
+		await check('High', true);
+		await check('Ultra', true);
+		// Revisit cached cascade and filter variants on stationary meshes.
 		await check('Low', true);
 		await check('Medium', true);
 		await check('High', true);

@@ -1,6 +1,6 @@
 # @dark-star/render
 
-Render 3D meshes from [`@dark-star/ecs`](https://github.com/Ana73l/dark-star) components. Use shared model IDs, camera and light entities, and instanced draws on WebGPU or WebGL2.
+Draw 2D sprites and 3D meshes from [`@dark-star/ecs`](https://github.com/Ana73l/dark-star) components. Both WebGPU and WebGL2 support instanced drawing, shared assets and multiple cameras.
 
 ## Install
 
@@ -75,6 +75,103 @@ requestAnimationFrame(frame);
 ```
 
 In a multithreaded world, use the same bootstrap on every thread. Pass the canvas from the main-world caller and leave it unset in the worker invocation. The main world owns the graphics resources. Size the canvas drawing buffer to the desired resolution. The renderer resizes its attachments when that size changes.
+
+## Drawing sprites
+
+Give each sprite a `Position2` and set `Sprite2.asset` to an asset ID. A 2D camera needs `ActiveCamera`, `OrthographicCamera2` and `Position2`. A 640 by 320 canvas with a camera height of five world units shows ten units across.
+
+The first two frames of `/characters.png` each occupy 32 by 48 pixels. Setting the pivot at the bottom center puts both characters' feet on the same line.
+
+```js
+import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
+import { createWorld, EntityCommands, write } from '@dark-star/ecs';
+import {
+	ActiveCamera, Graphics, OrthographicCamera2, Sprite2, spriteSheet
+} from '@dark-star/graphics';
+import { Render } from '@dark-star/render';
+import { Position2, Transforms2 } from '@dark-star/transforms2';
+
+const canvas = document.createElement('canvas');
+canvas.width = 640;
+canvas.height = 320;
+document.body.append(canvas);
+
+const characters = spriteSheet('/characters.png', {
+	frameWidth: 32,
+	frameHeight: 48,
+	pixelsPerUnit: 32,
+	pivot: { x: 0.5, y: 1 }
+});
+
+const world = await createWorld()
+	.addPlugin(AssetsPlugin)
+	.addPlugin(Transforms2)
+	.addPlugin(Graphics)
+	.addPlugin(Render({ canvas }))
+	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
+		const { scout, guard } = await assets.preload({
+			scout: characters.frame(0, 0),
+			guard: characters.frame(1, 0)
+		});
+
+		commands.spawn([ActiveCamera, OrthographicCamera2, Position2], (camera) => {
+			camera.height = 5;
+		});
+
+		commands.spawn(2, [Sprite2, Position2], (sprite, position, index) => {
+			sprite.asset = index === 0 ? scout : guard;
+			position.x = index === 0 ? -1 : 1;
+			position.y = -0.75;
+		});
+	})
+	.build();
+
+await world.tick();
+```
+
+Use `sprite('/icon.png')` for a whole image. Both backends sample the nearest pixel without mipmaps to keep neighboring frames out of the image. Consecutive sprites that share a texture draw in one instanced call per view. `renderer.stats(world).countInstances(id)` counts the visible instances of an individual frame across all views.
+
+Add `Rotation2`, `Scale2` or `Tint` to change individual instances. Positive rotations turn counterclockwise, negative scales mirror the image, and tint multiplies the sampled color in linear space. Lower `DrawOrder2.order` values draw first, with a default of zero. Assign distinct values where the order of overlapping sprites matters.
+
+The renderer draws 2D views over the finished 3D scene. Use `CameraViewport` to position each 2D view and `RenderLayers` to filter its sprites. A 2D view preserves the scene underneath wherever its sprites are transparent.
+
+### Animation
+
+Pair `Sprite2` with `Animation` to play a [named clip](../graphics/README.md#animation-clips) from a sprite sheet. Load the group once during startup and share the IDs across instances.
+
+```js
+import { Assets } from '@dark-star/assets/ecs';
+import { EntityCommands, write } from '@dark-star/ecs';
+import { Animation, Sprite2, spriteSheet } from '@dark-star/graphics';
+import { Position2 } from '@dark-star/transforms2';
+
+const knight = spriteSheet('/knight.png', {
+	frameWidth: 32,
+	frameHeight: 48,
+	pixelsPerUnit: 32
+})
+	.clips({
+		idle: { row: 0, frames: 4, fps: 6 },
+		walk: { row: 1, frames: 8, fps: 12 }
+	});
+
+await world.execute([write(Assets), EntityCommands], async (assets, commands) => {
+	const ids = await assets.preload({ knight });
+
+	commands.spawn([Sprite2, Animation, Position2], (sprite, animation) => {
+		sprite.asset = ids.knight.asset;
+		animation.clip = ids.knight.clips.walk;
+		animation.speed = 1;
+		animation.loop = true;
+	});
+});
+```
+
+Pass elapsed seconds to `world.tick(deltaSeconds)`. The renderer uses `Time.elapsedSeconds` so sprites keep their place even when offscreen. Each instance has its own speed and loop flag. A speed of zero holds the frame at `startOffset`, which defaults to zero.
+
+`Render()` registers `renderer.updateAnimations`. Order gameplay systems that choose clips with `.before(renderer.updateAnimations)`. Changing the active clip sets `startTime` to the current simulation time and clears `startOffset`. Assigning the same clip preserves playback. An unset, unloaded or incompatible selection displays the base sprite until a compatible clip becomes available.
+
+Systems on the main thread or workers can request `read(AnimationClips)` from `@dark-star/render`. Use `clips.has(id)` to check availability, `clips.owner(id)` to find the base asset ID and `clips.duration(id)` to read seconds at normal speed. The last two return zero when the clip is unavailable.
 
 ## Procedural meshes
 
@@ -387,7 +484,7 @@ You can assign `Mesh.asset` as soon as the asset has an ID. Start `assets.load(i
 
 Await `assets.load(id)` or `assets.preload(ids)` before starting the loop when you want to finish loading and decoding first. GPU preparation still runs during ticks. The upload budget applies between mesh and texture uploads, so a single large upload can exceed it. Unloading cancels queued preparation and releases any GPU resources already created.
 
-The importer retains skins, morph targets, and animation clips. This version draws the model's undeformed geometry and authored node transforms. Animation playback, reflections, and 2D drawing are future additions.
+The importer retains skins, morph targets and animation clips. `model('/archer.glb').clips({ walk: 'Walking' })` resolves the exact name `Walking` for selection and timing through `Animation` and `AnimationClips`. Unknown names remain inactive. The renderer still draws the model's undeformed geometry and authored node transforms.
 
 ## Model LODs
 

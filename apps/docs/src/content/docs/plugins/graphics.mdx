@@ -1,6 +1,6 @@
 ---
 title: '@dark-star/graphics'
-description: Build procedural meshes and materials and share 2D and 3D render components across ECS systems.
+description: Draw sprites from images and sheets, build procedural meshes and share rendering components across ECS systems.
 ---
 
 import InstallTabs from '../../../components/InstallTabs.astro';
@@ -39,6 +39,210 @@ await world.execute([EntityCommands], (commands) => {
 ```
 
 Pair the projection with a position and rotation to place the camera in the world. The renderer owns the output and supplies the numeric handles for assets and runtime state. Install `Graphics` in the shared bootstrap when building a multithreaded world. [Multithreading](/dark-star/guides/ecs/threading/)
+
+## Sprites
+
+A sprite displays an image at an entity’s position. Two characters can share a single image file while each shows a different frame, stands at a different position and faces a different direction. The asset describes which pixels to draw. The entity supplies the transform and the asset ID.
+
+### Images and regions
+
+Pass an image URL to `sprite()` to use the whole image. For artwork packed into irregular rectangles, use `region` to select the pixels that belong to each sprite. The top-left pixel is at `(0, 0)`. Pixel coordinates increase to the right and down.
+
+```js
+import { sprite, texture } from '@dark-star/graphics';
+
+const portrait = sprite('/portrait.png');
+const gear = texture('/gear.png');
+const sword = sprite(gear, {
+	region: { x: 0, y: 0, width: 16, height: 48 },
+	pivot: { x: 0.5, y: 0.9 },
+	pixelsPerUnit: 16
+});
+const shield = sprite(gear, {
+	region: { x: 16, y: 0, width: 32, height: 32 },
+	pixelsPerUnit: 16
+});
+```
+
+The sword spans three world units before scaling. Its pivot sits near the handle, so rotating the entity swings the blade around the hand. The shield uses the default pivot at its center. Both assets depend on `gear`, so loading them decodes the image once.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `region` | Whole image | A rectangle in pixels. The native loader rejects regions that extend beyond the decoded image. |
+| `pivot` | `{ x: 0.5, y: 0.5 }` | The point placed at `Position2`, measured as fractions of the selected frame from its top left. Values outside the frame are valid. |
+| `pixelsPerUnit` | `1` | Positive number of source pixels per world unit before applying `Scale2`. |
+
+### Drawing a sprite sheet
+
+When all frames have the same size, `spriteSheet()` calculates their rectangles. Pass the column and row to `frame()`, starting at zero. For a sheet with padding, `margin` sets the top and left inset in pixels and `spacing` sets the gap between frames on both axes.
+
+The first row of `/characters.png` contains two 32 by 48 pixel characters. At 32 pixels per unit, each character is one unit wide and one and a half units tall. A pivot at the bottom center places both characters’ feet at the same height.
+
+```js
+import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
+import { createWorld, EntityCommands, write } from '@dark-star/ecs';
+import {
+	ActiveCamera, Graphics, OrthographicCamera2, Sprite2, spriteSheet
+} from '@dark-star/graphics';
+import { Render } from '@dark-star/render';
+import { Position2, Transforms2 } from '@dark-star/transforms2';
+
+const canvas = document.createElement('canvas');
+canvas.width = 640;
+canvas.height = 320;
+document.body.append(canvas);
+
+const characters = spriteSheet('/characters.png', {
+	frameWidth: 32,
+	frameHeight: 48,
+	pixelsPerUnit: 32,
+	pivot: { x: 0.5, y: 1 }
+});
+
+const world = await createWorld()
+	.addPlugin(AssetsPlugin)
+	.addPlugin(Transforms2)
+	.addPlugin(Graphics)
+	.addPlugin(Render({ canvas }))
+	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
+		const { scout, guard } = await assets.preload({
+			scout: characters.frame(0, 0),
+			guard: characters.frame(1, 0)
+		});
+
+		commands.spawn([ActiveCamera, OrthographicCamera2, Position2], (camera) => {
+			camera.height = 5;
+		});
+
+		commands.spawn(2, [Sprite2, Position2], (sprite, position, index) => {
+			sprite.asset = index === 0 ? scout : guard;
+			position.x = index === 0 ? -1 : 1;
+			position.y = -0.75;
+		});
+	})
+	.build();
+
+await world.tick();
+```
+
+Store the ID returned by `assets.preload()` in `Sprite2.asset`. Changing that ID switches frames while keeping the entity’s transform. Frames from the same sheet share the decoded texture until its last user unloads. The native renderer samples the nearest pixel without mipmaps to keep neighboring frames out of the image.
+
+### Position and draw order
+
+The camera’s `height` sets the visible vertical span in world units. The viewport determines the horizontal span, so a height of five shows ten units across on a canvas twice as wide as it is tall. World X increases to the right and world Y increases upward for an unrotated camera.
+
+| Component | Effect on a sprite |
+| --- | --- |
+| `Position2` | Places the pivot in world space. Required on both the sprite and the camera. |
+| `Rotation2` | Turns the sprite counterclockwise in radians around its pivot. Rotating the camera turns the view in the opposite direction. |
+| `Scale2` | Scales each axis around the pivot. Use a negative value to mirror an axis and set the other to one to preserve its size. |
+| `Tint` | Multiplies the sampled color in linear space and scales its opacity. |
+| `DrawOrder2` | Draws lower values first, starting from a default order of zero. Assign different values when one sprite must appear in front of another. |
+| `RenderLayers` | Limits visibility to cameras with at least one layer in common. |
+
+WebGPU and WebGL2 draw consecutive sprites that share a texture in one instanced call per view. A change of texture splits the draw so overlapping sprites retain their order. The renderer draws 2D cameras over the completed 3D scene, preserving the background through transparent pixels. Use `CameraViewport` to position each 2D view.
+
+### Animate a sprite
+
+A sprite sheet can hold several actions for the same character. A knight might stand still in the first row and walk in the second. Give each action a name with `.clips()` so gameplay can switch actions without knowing where the artist placed the frames.
+
+Each clip plays consecutive frames from left to right. Rows and columns start at zero, and `column` defaults to zero. The sheet supplies the frame size, spacing and pivot for every action. The renderer checks the full strip against the image dimensions when it loads.
+
+```ts
+import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
+import { createWorld, EntityCommands, write } from '@dark-star/ecs';
+import {
+	ActiveCamera, Animation, Graphics, OrthographicCamera2, Sprite2, spriteSheet
+} from '@dark-star/graphics';
+import { Render } from '@dark-star/render';
+import { Position2, Transforms2 } from '@dark-star/transforms2';
+
+const knight = spriteSheet('/knight.png', {
+	frameWidth: 32,
+	frameHeight: 48,
+	pixelsPerUnit: 32
+})
+	.clips({
+		idle: { row: 0, frames: 4, fps: 6 },
+		walk: { row: 1, frames: 8, fps: 12 }
+	});
+
+const canvas = document.createElement('canvas');
+canvas.width = 640;
+canvas.height = 320;
+document.body.append(canvas);
+
+const renderer = Render({ canvas });
+const world = await createWorld()
+	.addPlugin(AssetsPlugin)
+	.addPlugin(Transforms2)
+	.addPlugin(Graphics)
+	.addPlugin(renderer)
+	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
+		const ids = await assets.preload({ knight });
+
+		commands.spawn([ActiveCamera, OrthographicCamera2, Position2], (camera) => {
+			camera.height = 5;
+		});
+
+		commands.spawn([Sprite2, Animation, Position2], (sprite, animation) => {
+			sprite.asset = ids.knight.asset;
+			animation.clip = ids.knight.clips.walk;
+			animation.speed = 1;
+			animation.loop = true;
+		});
+	})
+	.build();
+
+let previous = 0;
+const frame = async (now = performance.now()) => {
+	const deltaSeconds = previous === 0 ? 0 : (now - previous) / 1000;
+	previous = now;
+	await world.tick(deltaSeconds);
+	requestAnimationFrame(frame);
+};
+
+requestAnimationFrame(frame);
+```
+
+The walking cycle takes two thirds of a simulation second. Switching `Animation.clip` to `ids.knight.clips.idle` starts the idle cycle on the next animation update. Assigning the same ID each tick keeps the current cycle running. Every knight can share the same IDs and still start at a different time.
+
+### Playback and system order
+
+`Render()` registers `renderer.updateAnimations` automatically. Order a system that chooses clips with `.before(renderer.updateAnimations)` or pass it in `Render({ after: [chooseAction] })`. This lets the renderer show the new action in the same tick.
+
+| Access | Data |
+| --- | --- |
+| Matches | [`Animation`](#animation) and either `Sprite2` or `Mesh`. If both are present, `Sprite2` takes precedence. |
+| Reads | `Sprite2.asset` or `Mesh.asset`, [`Time.elapsedSeconds`](/dark-star/guides/ecs/world/#time) and `AnimationClips`. |
+| Writes | `Animation.activeClip`, `startTime` and `startOffset` when the effective selection changes. |
+| Execution | Runs before `renderer.prepare` and can process independent pages in parallel. |
+
+When a clip becomes active, the system records the current simulation time and clears the offset. The sprite pass selects a frame only after the sprite passes the camera's visibility checks. A knight that walks offscreen keeps pace with the simulation because playback uses the time since the action started.
+
+Setting `clip` to zero returns to the top-left frame. A missing, unloaded or incompatible clip has the same effect. When changing a character's sprite, also select a clip belonging to the new asset. The system keeps the requested ID, so a valid selection can start as soon as its clip becomes available.
+
+### Look up a clip
+
+`Render()` installs the `AnimationClips` resource from `@dark-star/render`. Pass `read(AnimationClips)` to a system to check whether a clip is ready or find out how long an action lasts. Main-thread and worker systems can read the metadata after the world synchronizes asset changes.
+
+| Method | Result |
+| --- | --- |
+| `clips.has(id)` | Whether the clip is loaded and usable. A pose with zero duration can still be valid. |
+| `clips.owner(id)` | The sprite or model asset ID the clip belongs to, or zero when unavailable. |
+| `clips.duration(id)` | Length in seconds at normal speed, or zero when unavailable. |
+
+Imported models use the same ID layout. Configure any LODs before `.clips()`, then map gameplay names to the exact animation names in the glTF file.
+
+```ts
+import { model } from '@dark-star/graphics';
+
+const archer = model('/archer.glb')
+	.autoLods()
+	.clips({ idle: 'Idle', walk: 'Walking' });
+```
+
+After `assets.preload({ archer })`, assign `ids.archer.asset` to `Mesh.asset` and `ids.archer.clips.walk` to `Animation.clip`. A missing name leaves that clip inactive. The native renderer resolves model clips and tracks their playback time, but draws the authored node transforms without skeletal or morph animation.
 
 ## Procedural meshes
 
@@ -298,13 +502,13 @@ Components with fields use [structure of arrays (SoA)](/dark-star/guides/ecs/com
 
 | Component | Fields | Meaning |
 | --- | --- | --- |
-| `Sprite2` | `sprite: u32` | Sprite asset drawn using the entity's 2D transform. |
+| `Sprite2` | `asset: u32` | Sprite asset drawn using the entity's 2D transform. |
 | `DrawOrder2` | `order: i32` | Relative draw order within the 2D view and pass. Lower values draw first. |
 | `TileMap2` | `map: u32` | Tile map data, including its grid, layers, and tileset references. |
 | `Text2` | `layout: u32` | Laid-out text data with glyph positions and font references. |
 | `Billboard3` | `sprite: u32`, `facing: u8` | Sprite drawn in 3D. Set `facing` to `BillboardFacing.Camera` or `BillboardFacing.Upright`. |
 
-Pair `Sprite2` with [`Position2`](/dark-star/plugins/transforms2/#position2) for 2D rendering. Pair `Billboard3` with [`Position3`](/dark-star/plugins/transforms3/#position3) to place a sprite in a 3D scene. The two components can reference the same sprite asset. `BillboardFacing.Upright` preserves the scene's up axis as the sprite turns toward the camera.
+Pair `Sprite2` with [`Position2`](/dark-star/plugins/transforms2/#position2) to [draw sprites](#sprites). `Billboard3`, `TileMap2` and `Text2` describe data for renderers that support those features. The native sprite pass currently draws `Sprite2` entities.
 
 ### Meshes, models, and materials
 
@@ -624,16 +828,28 @@ await world.execute([write(ShadowSettings3)], (settings) => {
 });
 ```
 
-### Animation and particles
+### Animation
+
+**Type** · Structure of arrays (SoA)
+
+Each [animated sprite](#animate-a-sprite) or model has its own playback clock. The time within a clip is `startOffset + (Time.elapsedSeconds - startTime) × speed`, in seconds. A looping sprite wraps this value at the clip boundary, while a non-looping sprite holds the first or last frame outside the clip.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `clip` | `u32` | Requested clip ID from the same world as the sprite or model. Zero clears the selection. |
+| `activeClip` | `u32` | ID accepted by the renderer, or zero while the selection is unavailable. |
+| `startTime` | `f64` | Simulation time in seconds when the current selection became active. The renderer sets this on transitions. |
+| `startOffset` | `f32` | Offset in seconds from the beginning of the clip. Resets to zero on transitions. |
+| `speed` | `f32` | Playback multiplier. Set to `1` for normal speed. A negative value runs backward and zero holds the frame at `startOffset`. |
+| `loop` | `bool` | Repeats the clip when enabled. Defaults to false. |
+
+### Poses and particles
 
 | Component | Fields | Meaning |
 | --- | --- | --- |
-| `AnimationPlayback` | `clip: u32`, `startTime: f64`, `startOffset`, `speed: f32`, `loop: bool` | Clip handle, playback clock anchor in seconds, clip offset in seconds, rate multiplier, and repeat flag. |
 | `SkinPose3` | `pose: u32` | Joint pose supplied by an animation or procedural system. |
 | `MorphWeights3` | `weights: u32` | Weight buffer ordered by the asset's morph targets. |
 | `ParticleEmitter` | `effect: u32`, `rateScale: f32`, `emitting: bool` | Particle effect, emission rate multiplier, and whether to emit new particles. |
-
-`AnimationPlayback` can reference a sprite, model-node, or skeletal clip. Set `startTime` from the clock the renderer uses to sample the clip. This keeps the playback anchor stable as the clock advances and lets instances start at different offsets. `SkinPose3` and `MorphWeights3` let systems supply deformation data directly through renderer resources.
 
 ## API reference
 

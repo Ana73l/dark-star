@@ -7,6 +7,7 @@ import type { ModelAsset } from '../model';
 import type { CameraView } from '../scene/camera-view';
 import type { MeshPages } from '../scene/mesh-pages';
 import type { ShadowSettings3 } from '../shadow-settings3.singleton';
+import { ReceiverFootprint } from './receiver-footprint';
 import { ShadowCasters } from './shadow-casters';
 
 export type ShadowSettings = Readonly<ComponentData<typeof ShadowSettings3>>;
@@ -26,6 +27,7 @@ export class ShadowCascade implements FrustumView3 {
 	public readonly planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 	public readonly fixed = new ShadowCasters();
 	public readonly moving = new ShadowCasters();
+	public readonly receivers = new ReceiverFootprint();
 	public padding = 0;
 	public index = 0;
 	public changed = true;
@@ -96,6 +98,17 @@ export class ShadowCascade implements FrustumView3 {
 				break;
 			}
 		}
+
+		this.changed = this.receivers.update(
+			camera,
+			m,
+			near,
+			far,
+			radius,
+			texel,
+			uniforms[PARAMETERS + 1],
+			this.changed
+		);
 	}
 }
 
@@ -104,6 +117,7 @@ export class DirectionalShadows {
 	public readonly uniforms = new Float32Array(SHADOW_FLOATS);
 	public readonly cascades: ShadowCascade[] = [];
 	public size = 0;
+	public filter = 0;
 	public active = false;
 	#layers = 0;
 
@@ -121,6 +135,7 @@ export class DirectionalShadows {
 		const reset =
 			size !== this.size || count !== this.cascades.length || camera.layers !== this.#layers;
 		this.size = size;
+		this.filter = settings.filter;
 		this.#layers = camera.layers;
 		this.cascades.length = count;
 		const distance = Math.min(camera.far, settings.distance);
@@ -146,7 +161,7 @@ export class DirectionalShadows {
 		}
 	}
 
-	/** Reuse the depth layer while the snapped projection and caster pages are unchanged. */
+	/** Reuse depth while projection, receiver coverage and caster pages are unchanged. */
 	public collect(source: MeshPages, camera: CameraView, visibility?: FrustumQueryBatch3): void {
 		const available = source.casters > 0 && source.receivers > 0;
 		for (const cascade of this.cascades) {

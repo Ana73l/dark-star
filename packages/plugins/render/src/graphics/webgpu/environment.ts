@@ -1,13 +1,15 @@
 import { FogMode } from '@dark-star/graphics';
 
+import { loopCount, type ViewFeatures } from '../view-features';
+
 /** Linear ambient illumination and view-space attenuation shared by all WGSL materials. */
-export const environmentShader = /* wgsl */ `
+export const environmentShader = (features?: ViewFeatures) => /* wgsl */ `
 	fn elevation(value: vec3f) -> f32 {
-		return select(value.y, value.z, view.cameraRay.w != 0.0);
+		return ${features ? (features.zUp ? 'value.z' : 'value.y') : 'select(value.y, value.z, view.cameraRay.w != 0.0)'};
 	}
 
 	fn ambientLight(normal: vec3f) -> vec3f {
-		if (view.ambientSky.w == 0.0) {
+		if (${features ? !features.hemisphere : 'view.ambientSky.w == 0.0'}) {
 			return view.ambientSky.rgb;
 		}
 		let up = clamp(elevation(normal), -1.0, 1.0);
@@ -43,15 +45,15 @@ export const environmentShader = /* wgsl */ `
 	fn mistLength(volume: FogVolume, origin: vec3f, direction: vec3f, limit: f32) -> f32 {
 		let offset = origin - volume.center.xyz;
 		let radius = volume.center.w;
-		if (radius > 0.0) {
+		if (${features?.axisAligned ? 'false' : 'radius > 0.0'}) {
 			let t = -dot(offset, direction);
 			let nearest = offset + t * direction;
 			let chord = sqrt(max(0.0, radius * radius - dot(nearest, nearest)));
 			return max(0.0, min(limit, t + chord) - max(0.0, t - chord));
 		}
 
-		let p = rotate(volume.rotation, offset);
-		let d = rotate(volume.rotation, direction);
+		let p = ${features?.axisAligned ? 'offset' : 'rotate(volume.rotation, offset)'};
+		let d = ${features?.axisAligned ? 'direction' : 'rotate(volume.rotation, direction)'};
 		let flatAxes = abs(d) < vec3f(1e-8);
 		let extent = volume.extent.xyz;
 		let reciprocal = vec3f(1.0) / select(d, vec3f(1.0), flatAxes);
@@ -65,14 +67,14 @@ export const environmentShader = /* wgsl */ `
 	}
 
 	fn applyFog(color: vec3f, world: vec3f) -> vec3f {
-		let layers = i32(view.ambientGround.w);
-		let volumes = i32(view.ambientHorizon.w);
+		let layers = ${loopCount(features?.layers, 'i32(view.ambientGround.w)')};
+		let volumes = ${loopCount(features?.volumes, 'i32(view.ambientHorizon.w)')};
 		if (layers == 0 && volumes == 0) {
 			return color;
 		}
 
 		var ray = world - view.eye.xyz;
-		if (view.eye.w != 0.0) {
+		if (${features?.orthographic ?? 'view.eye.w != 0.0'}) {
 			ray = view.cameraRay.xyz * dot(view.cameraRay.xyz, ray);
 		}
 		let distanceToEye = length(ray);

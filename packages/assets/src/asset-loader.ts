@@ -58,6 +58,20 @@ export interface AssetDescriptorLoader<
 	/** Creates the asset synchronously or returns a promise for the result. */
 	load(data: Readonly<TData>, dependencies: Readonly<AssetIds<TDependencies>>): T | Promise<T>;
 
+	/**
+	 * Updates a secondary index when a successful load is published or removed.
+	 *
+	 * @remarks
+	 * Called synchronously after checking the load is still current. Invalidated
+	 * loads never reach this hook. On unload the manager supplies `undefined`
+	 * before disposing the value. Keep the callback synchronous and avoid
+	 * re-entering the manager.
+	 *
+	 * @param id - Stable handle assigned by this manager.
+	 * @param value - Newly decoded value, or `undefined` on removal.
+	 */
+	onChange?(id: AssetId, value: T | undefined): void;
+
 	/** Releases resources owned by this value, including results of invalidated loads. */
 	dispose?(value: T): void;
 }
@@ -94,32 +108,54 @@ export interface RegisteredLoader {
  * @internal
  */
 export class StoreLoader<T> implements RegisteredLoader {
+	readonly #store: AssetStoreView<T>;
+	readonly #decode: (entry: AssetEntry) => T | Promise<T>;
+	readonly #dispose?: (value: T) => void;
+	readonly #onChange?: (id: AssetId, value: T | undefined) => void;
+
 	public constructor(
-		private readonly store: AssetStoreView<T>,
-		private readonly decode: (entry: AssetEntry) => T | Promise<T>,
-		private readonly dispose?: (value: T) => void
-	) {}
+		store: AssetStoreView<T>,
+		decode: (entry: AssetEntry) => T | Promise<T>,
+		dispose?: (value: T) => void,
+		onChange?: (id: AssetId, value: T | undefined) => void
+	) {
+		this.#store = store;
+		this.#decode = decode;
+		this.#dispose = dispose;
+		this.#onChange = onChange;
+	}
 
 	/** {@inheritDoc RegisteredLoader.load} */
 	public async load(entry: AssetEntry, pending: Promise<void>): Promise<void> {
-		const value = await this.decode(entry);
+		const value = await this.#decode(entry);
 
 		if (entry.pending !== pending) {
-			this.dispose?.(value);
+			this.#dispose?.(value);
 			assert(false, `Load invalidated for ${entry.name}`);
 		}
 
-		this.store.set(entry.id, value);
+		try {
+			this.#onChange?.(entry.id, value);
+		} catch (error) {
+			this.#dispose?.(value);
+			throw error;
+		}
+
+		this.#store.set(entry.id, value);
 		entry.loader = this;
 		entry.status = AssetStatus.Ready;
 	}
 
 	/** {@inheritDoc RegisteredLoader.release} */
 	public release(id: AssetId): void {
-		const value = this.store.get(id);
-		if (this.store.delete(id)) {
+		const value = this.#store.get(id);
+		if (this.#store.delete(id)) {
 			// Ownership distinguishes a published undefined value from an absent ID.
-			this.dispose?.(value as T);
+			try {
+				this.#onChange?.(id, undefined);
+			} finally {
+				this.#dispose?.(value as T);
+			}
 		}
 	}
 }

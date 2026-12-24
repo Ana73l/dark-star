@@ -32,10 +32,12 @@ import {
 } from '../instance-arena';
 import { meshPreparation, type MeshShader } from '../mesh-layout';
 import { SamplerCache, type SamplerDescription, type SharedSampler } from '../samplers';
-import { GL_TEXTURE_NAMES, glScreenFragment, glScreenVertex, webGlShaders } from './shaders';
 import { TextureStorage, type SharedTexture } from '../texture-storage';
+import { ViewProfiles, type ViewFeatures } from '../view-features';
 import { DrawCommands, type InstancedMultiDraw } from './multi-draw';
+import { GL_TEXTURE_NAMES, glScreenFragment, glScreenVertex, webGlShaders } from './shaders';
 import { GlShadowMap, SHADOW_BINDING, SHADOW_UNIT } from './shadow-map';
+import { GlSprites, glSpriteFragment, glSpriteVertex } from './sprites';
 import { GlTimer } from './timer';
 
 interface GlGeometry {
@@ -51,6 +53,7 @@ interface GlProgram {
 	readonly handle: WebGLProgram;
 	readonly shader: MeshShader;
 	pending?: Promise<void>;
+	failed?: boolean;
 }
 
 interface GlPrimitive {
@@ -90,6 +93,8 @@ interface GlDraw {
 }
 
 class GlView {
+	public features?: ViewFeatures;
+	public programRevision = -1;
 	public shadows?: GlShadowMap<GlModel>;
 	public readonly draws = new InstanceDraws<WebGLBuffer, GlModel>();
 	public readonly opaque: GlDraw[] = [];
@@ -104,6 +109,7 @@ const DRAW_BINDING = 1;
 // Mixed winding and RGBA tint cover mirrored instances and alpha-tested foliage.
 const DEPTH_VARIANT = 3;
 const SHADOW_PASS_SHIFT = 21;
+const PROFILE_SHIFT = SHADOW_PASS_SHIFT + 2;
 const POSITION_LOCATION = 5;
 const MIN_MULTI_DRAWS = 4;
 /** Multi-draw stores each index buffer byte offset in an Int32Array. */
@@ -188,9 +194,11 @@ class WebGlBackend implements GraphicsBackend {
 	readonly #timer?: GlTimer;
 	#shadowTimer?: GlTimer;
 	#shadowDrawn = false;
+	#sprites?: GlSprites;
 
 	readonly #models = new Map<ModelAsset, GlModel>();
 	readonly #programs = new Map<number, GlProgram>();
+	readonly #profiles = new ViewProfiles();
 	readonly #untexturedMaterials = new Map<string, GlMaterial>();
 	readonly #textureStorage = new TextureStorage(
 		(source, srgb) => ({ value: this.#uploadTexture(source, srgb) }),
@@ -224,6 +232,7 @@ class WebGlBackend implements GraphicsBackend {
 	#frontFace: number;
 	#cullBack = false;
 	#disposed = false;
+	#programRevision = 0;
 	#nextMaterial = 0;
 	#canvasPathFailed = false;
 	#boundView?: ViewFrame;
@@ -357,7 +366,7 @@ class WebGlBackend implements GraphicsBackend {
 			return false;
 		}
 
-		let opaque = true;
+		let opaque = !frame.sprites?.count;
 		this.#shadowDrawn = false;
 		for (const view of frame.views) {
 			this.#prepareView(view);
@@ -405,6 +414,16 @@ class WebGlBackend implements GraphicsBackend {
 				this.#drawView(view, direct);
 			}
 			gl.disable(gl.SCISSOR_TEST);
+		}
+		if (frame.sprites?.count) {
+			if (!this.#sprites) {
+				const program = link(gl, glSpriteVertex, glSpriteFragment);
+				checkLink(gl, program);
+				this.#sprites = new GlSprites(gl, program, this.#textureStorage, this.#maxTextureSize);
+			}
+
+			this.#setCullBack(false);
+			this.#sprites.draw(frame.sprites, frame.height);
 		}
 		if (!direct) {
 			this.#present(frame);
@@ -482,19 +501,24 @@ class WebGlBackend implements GraphicsBackend {
 			this.#drawShadows(frame, view);
 		}
 		const { batches } = frame;
+		const features = this.#profiles.resolve(frame);
+		const programsChanged =
+			view.features !== features || view.programRevision !== this.#programRevision;
+		view.features = features;
+		view.programRevision = this.#programRevision;
 		const batchesChanged = view.batchRevision !== frame.batchRevision;
 		const orderChanged = view.orderRevision !== frame.opaqueOrder?.revision;
 		if (batchesChanged) {
 			this.#instances.reserve(batches, frame.instanceCapacityHint);
 			view.draws.update(batches, this.#models);
 		}
-		if (batchesChanged || orderChanged) {
+		if (batchesChanged || orderChanged || programsChanged) {
 			this.#collectDraws(view, batches, frame.opaqueOrder?.buckets);
 			view.orderRevision = frame.opaqueOrder?.revision;
 		}
 
 		this.#instances.uploadDirty(frame.dirtyBatches, view.draws.active);
-		if ((batchesChanged || orderChanged) && this.#multiVao) {
+		if ((batchesChanged || orderChanged || programsChanged) && this.#multiVao) {
 			this.#collectMultiDraws(view);
 		}
 		view.batchRevision = frame.batchRevision;
@@ -539,7 +563,7 @@ class WebGlBackend implements GraphicsBackend {
 		const gl = this.gl;
 		gl.invalidateFramebuffer(gl.FRAMEBUFFER, this.#depthAttachments);
 		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-		if (!frame.fullscreen) {
+		if (!frame.fullscreen || frame.sprites?.count) {
 			gl.viewport(0, 0, frame.width, frame.height);
 		}
 		gl.bindVertexArray(null);
@@ -553,6 +577,10 @@ class WebGlBackend implements GraphicsBackend {
 		gl.bindTexture(gl.TEXTURE_2D, this.#color);
 		this.#boundTextures[0] = undefined;
 		gl.drawArrays(gl.TRIANGLES, 0, 3);
+	}
+
+	public releaseSpriteTexture(texture: TextureAsset): void {
+		this.#sprites?.textures.release(texture);
 	}
 
 	public releaseView(frame: ViewFrame): void {
@@ -611,6 +639,7 @@ class WebGlBackend implements GraphicsBackend {
 	}
 
 	public [Symbol.dispose](): void {
+		this.#sprites?.[Symbol.dispose]();
 		this.#timer?.[Symbol.dispose]();
 		this.#shadowTimer?.[Symbol.dispose]();
 		this.#disposed = true;
@@ -640,10 +669,18 @@ class WebGlBackend implements GraphicsBackend {
 		gl.deleteVertexArray(this.#multiVao);
 	}
 
+	/** Use the original material until the camera-specific program has linked successfully. */
 	#surface(view: GlView, batch: ModelBatch, program: GlProgram): GlProgram {
-		return view.shadows && batch.layout.receiver >= 0 && !program.shader.unlit
-			? this.#program(program.shader, false, ShadowPass.Receive)
-			: program;
+		const receive = view.shadows && batch.layout.receiver >= 0 && !program.shader.unlit;
+		if (view.features) {
+			const pass = receive ? ShadowPass.Receive : ShadowPass.Off;
+			const specialized = this.#program(program.shader, false, pass, view.features);
+			if (!specialized.pending && !specialized.failed) {
+				return specialized;
+			}
+		}
+
+		return receive ? this.#program(program.shader, false, ShadowPass.Receive) : program;
 	}
 
 	#collectDraws(view: GlView, batches: readonly ModelBatch[], depth?: Uint8Array): void {
@@ -684,7 +721,11 @@ class WebGlBackend implements GraphicsBackend {
 		if (!view.directReady) {
 			let ready = true;
 			for (const draw of view.opaque) {
-				draw.direct ??= this.#program(draw.program.shader, true, draw.program.pass);
+				const { shader, pass } = draw.program;
+				draw.direct ??= this.#program(shader, true, pass, view.features);
+				if (draw.direct.failed) {
+					draw.direct = this.#program(shader, true, pass);
+				}
 				ready &&= draw.direct.pending === undefined;
 			}
 			view.directReady = ready;
@@ -796,8 +837,17 @@ class WebGlBackend implements GraphicsBackend {
 		}
 	}
 
-	#program(shader: MeshShader, direct = false, pass: ShadowPass = ShadowPass.Off): GlProgram {
-		const key = shader.key | (Number(direct) << 19) | (pass << SHADOW_PASS_SHIFT);
+	#program(
+		shader: MeshShader,
+		direct = false,
+		pass: ShadowPass = ShadowPass.Off,
+		features?: ViewFeatures
+	): GlProgram {
+		const key =
+			shader.key |
+			(Number(direct) << 19) |
+			(pass << SHADOW_PASS_SHIFT) |
+			((features?.id ?? 0) << PROFILE_SHIFT);
 		const cached = this.#programs.get(key);
 
 		if (cached) {
@@ -805,9 +855,9 @@ class WebGlBackend implements GraphicsBackend {
 		}
 
 		const gl = this.gl;
-		const { vertex, fragment } = webGlShaders(shader, direct, pass);
+		const { vertex, fragment } = webGlShaders(shader, direct, pass, features);
 		const program: GlProgram = { shader, pass, handle: link(gl, vertex, fragment) };
-		if (pass !== ShadowPass.Off) {
+		if (pass !== ShadowPass.Off && !features) {
 			this.#bindProgram(program);
 			this.#programs.set(key, program);
 			return program;
@@ -816,8 +866,17 @@ class WebGlBackend implements GraphicsBackend {
 		program.pending = this.#finishProgram(program).then(
 			() => {
 				program.pending = undefined;
+				if (features && !direct) {
+					this.#programRevision++;
+				}
 			},
 			(error: unknown) => {
+				if (features) {
+					program.failed = true;
+					program.pending = undefined;
+					console.warn('Could not specialize a render program', error);
+					return;
+				}
 				if (!this.#disposed) {
 					this.#programs.delete(key);
 					gl.deleteProgram(program.handle);

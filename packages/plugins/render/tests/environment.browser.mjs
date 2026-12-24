@@ -147,6 +147,7 @@ window.step = async (step) => {
 	await tick();
 };
 window.dispose = () => world.dispose();
+window.redraw = tick;
 `;
 
 const bundle = await build({
@@ -169,7 +170,7 @@ try {
 		const errors = [];
 		page.on('pageerror', (error) => errors.push(error.message));
 		page.on('console', (message) => {
-			if (message.type() === 'error') {
+			if (message.type() === 'error' || message.text().includes('Could not specialize')) {
 				errors.push(message.text());
 			}
 		});
@@ -184,7 +185,12 @@ try {
 		await page.waitForFunction(() => window.step !== undefined);
 
 		const check = async (step, expected, x = 64, y = 64, other = [0, 255, 0]) => {
-			await page.evaluate((name) => window.step(name), step);
+			await page.evaluate(async (name) => {
+				await window.step(name);
+				// Let asynchronous shader compilation finish without changing the camera or meshes.
+				await window.redraw();
+				await window.redraw();
+			}, step);
 			const image = (await page.screenshot()).toString('base64');
 			const [actual, override] = await page.evaluate(
 				async ({ image, x, y }) => {

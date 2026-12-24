@@ -1,4 +1,5 @@
 import type { AssetManager, AssetStore } from '@dark-star/assets';
+import { assert } from '@dark-star/ecs';
 import {
 	loadMaterial,
 	loadMesh,
@@ -7,14 +8,18 @@ import {
 	ModelType,
 	registerGeometryLoader,
 	resolveLods,
+	SpriteType,
 	TextureType,
 	type LodLevel
 } from '@dark-star/graphics';
 
-import type { ModelAsset } from '../model';
+import { ClipLibrary, type AnimationClipLibrary } from '../animation/animation-clips.resource';
+import type { ModelAsset, TextureAsset } from '../model';
 import { registerModelLods, type LodConfig, type ModelLods } from '../model-lods';
 import type { ModelLod } from '../render-options';
+import type { SpriteFrame } from '../scene/sprite-batches';
 
+import { registerAnimationClips } from './animation-clips';
 import { generateLods } from './auto-lods';
 import { GltfLoader } from './gltf/gltf-loader';
 import { createMeshCompiler } from './mesh';
@@ -31,13 +36,17 @@ import { disposeTexture, loadTexture } from './texture';
  * @param release - Drops all camera batches and GPU uploads for an unloaded model.
  * @param supportsBlocks - Queries the backend after the canvas has initialized.
  * @param options - Existing URL-based LOD chains from the renderer configuration.
+ * @param releaseTexture - Releases sprite storage when the last image dependency unloads.
+ * @param clips - World-local metadata shared with animation systems.
  */
 export const registerRenderAssets = (
 	assets: AssetManager,
 	release: (model: ModelAsset) => void,
 	supportsBlocks: () => boolean,
-	options?: readonly ModelLod[]
-): { models: AssetStore<ModelAsset>; lods: ModelLods } => {
+	options?: readonly ModelLod[],
+	releaseTexture?: (texture: TextureAsset) => void,
+	clips: AnimationClipLibrary = new ClipLibrary()
+) => {
 	const alternatives = new WeakMap<ModelAsset, LodConfig>();
 
 	// Explicit alternatives have independent lifetimes in the asset manager.
@@ -79,7 +88,38 @@ export const registerRenderAssets = (
 
 	const textures = assets.addLoader(TextureType, {
 		load: ({ url }) => loadTexture(assets.resolveURL(url), supportsBlocks()),
-		dispose: disposeTexture
+		dispose: (texture) => {
+			releaseTexture?.(texture);
+			disposeTexture(texture);
+		}
+	});
+
+	const sprites = assets.addLoader(SpriteType, {
+		load: ({ region, pivot, pixelsPerUnit }, inputs): SpriteFrame => {
+			const texture = textures.get(inputs.texture);
+			assert(texture, 'Missing sprite texture');
+
+			const { width, height } = texture.image;
+			const x = region?.x ?? 0;
+			const y = region?.y ?? 0;
+			const w = region?.width ?? width;
+			const h = region?.height ?? height;
+			assert(x + w <= width && y + h <= height, 'Sprite region exceeds texture dimensions');
+
+			return {
+				texture,
+				width: w / pixelsPerUnit,
+				height: h / pixelsPerUnit,
+				pivotX: pivot.x,
+				pivotY: pivot.y,
+				u: x / width,
+				v: y / height,
+				du: w / width,
+				dv: h / height,
+				revision: 0,
+				count: 0
+			};
+		}
 	});
 
 	const files = assets.addLoader(ModelType, {
@@ -129,5 +169,5 @@ export const registerRenderAssets = (
 		}
 	};
 
-	return { models, lods };
+	return { models, lods, sprites, ...registerAnimationClips(assets, clips, sprites, models) };
 };

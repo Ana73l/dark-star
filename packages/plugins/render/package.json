@@ -1,7 +1,7 @@
 {
 	"name": "@dark-star/render",
 	"version": "0.0.1",
-	"description": "Instanced model rendering for Dark Star ECS on WebGPU and WebGL2.",
+	"description": "Instanced sprite and model rendering for Dark Star ECS on WebGPU and WebGL2.",
 	"author": "ana73l",
 	"keywords": [
 		"ecs",
@@ -46,7 +46,7 @@
 		"build": "pnpm run build:cjs && pnpm run build:esm",
 		"build:cjs": "node ../../../scripts/build-package.cjs cjs",
 		"build:esm": "node ../../../scripts/build-package.cjs esm",
-		"test:browser": "node tests/transparency.browser.mjs && node tests/viewports.browser.mjs && node tests/environment.browser.mjs && node tests/shadows.browser.mjs"
+		"test:browser": "node tests/transparency.browser.mjs && node tests/viewports.browser.mjs && node tests/environment.browser.mjs && node tests/shadows.browser.mjs && node tests/sprites.browser.mjs"
 	},
 	"peerDependencies": {
 		"@dark-star/assets": "^0.0.1",
@@ -54,6 +54,7 @@
 		"@dark-star/geometry3": "^0.0.1",
 		"@dark-star/graphics": "^0.0.1",
 		"@dark-star/spatial": "^0.0.1",
+		"@dark-star/transforms2": "^0.0.1",
 		"@dark-star/transforms3": "^0.0.1",
 		"meshoptimizer": "^1.3.0"
 	},
@@ -67,6 +68,7 @@
 		"@dark-star/geometry3": "workspace:*",
 		"@dark-star/graphics": "workspace:*",
 		"@dark-star/spatial": "workspace:*",
+		"@dark-star/transforms2": "workspace:*",
 		"@dark-star/transforms3": "workspace:*",
 		"meshoptimizer": "^1.3.0"
 	},

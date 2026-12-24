@@ -12,6 +12,7 @@ import {
 import type { FrustumQueryBatch3, FrustumView3 } from '@dark-star/spatial';
 import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
+import type { AnimationClipLibrary } from './animation/animation-clips.resource';
 import type { Frame } from './graphics/frame';
 import { ModelUploads } from './graphics/model-uploads';
 import { createWebGl2 } from './graphics/webgl2/backend';
@@ -27,6 +28,7 @@ import type { InstanceExtraction } from './scene/instance-extraction';
 import { SceneLights, type DirectionalRows, type LocalRows } from './scene/lights';
 import { MeshPages } from './scene/mesh-pages';
 import { SceneBatches } from './scene/scene-batches';
+import { SpriteBatches, type SpriteCameraRows, type SpriteRows } from './scene/sprite-batches';
 
 /** @internal */
 export const cameras = query()
@@ -60,6 +62,7 @@ type Rows<T> = ParametersOf<[T]>[0];
 export type CameraPage = Rows<typeof cameras> extends Iterable<infer T> ? T : never;
 
 interface CameraFrame extends Frame {
+	readonly sprites: SpriteBatches;
 	width: number;
 	height: number;
 	fullscreen: boolean;
@@ -71,14 +74,16 @@ export type MeshRows = Rows<typeof meshes>;
 /** @internal Owns presentation and all GPU resources created for a world. */
 export class Renderer implements Disposable {
 	public cpuMilliseconds = 0;
+	public readonly world: World;
 
+	readonly #options: RenderOptions;
 	readonly #models: AssetStore<ModelAsset>;
 	readonly #lods: ModelLods;
 	readonly #pages: MeshPages;
 	readonly #canvas: HTMLCanvasElement | undefined;
 	readonly #opaqueDepthOrder: boolean;
 	readonly #cameras = new Map<EntityId, CameraView>();
-	readonly #frame: CameraFrame = { width: 0, height: 0, fullscreen: false, views: [] };
+	readonly #frame: CameraFrame;
 	#cameraScan = 0;
 
 	readonly #lights = new SceneLights();
@@ -91,27 +96,50 @@ export class Renderer implements Disposable {
 
 	public constructor(
 		assets: AssetManager,
-		private readonly options: RenderOptions,
-		public readonly world: World
+		options: RenderOptions,
+		world: World,
+		clips: AnimationClipLibrary
 	) {
+		this.world = world;
+		this.#options = options;
 		this.#canvas = options.canvas;
 		this.#opaqueDepthOrder = options.opaqueDepthOrder ?? false;
 
-		const { models, lods } = registerRenderAssets(
+		const { models, lods, sprites, spriteClips } = registerRenderAssets(
 			assets,
 			(model) => this.#release(model),
 			() => this.#uploads?.backend.supportsBlockTextures === true,
-			options.lods
+			options.lods,
+			(texture) => this.#uploads?.backend.releaseSpriteTexture?.(texture),
+			clips
 		);
 
+		this.#frame = {
+			width: 0,
+			height: 0,
+			fullscreen: false,
+			views: [],
+			sprites: new SpriteBatches(sprites, spriteClips)
+		};
 		this.#models = models;
 		this.#lods = lods;
 		this.#pages = new MeshPages(models, world.registry, lods, this.#modelReady);
 	}
 
+	/** Most recent completed shadow pass, in milliseconds, when GPU timers are available. */
+	public get shadowGpuMilliseconds(): number | undefined {
+		return this.#uploads?.backend.shadowGpuMilliseconds;
+	}
+
+	/** Most recent completed draw pass, in milliseconds, when GPU timers are available. */
+	public get gpuMilliseconds(): number | undefined {
+		return this.#uploads?.backend.gpuMilliseconds;
+	}
+
 	/** Acquires graphics resources after the main world creates its resources. */
 	public async init(): Promise<void> {
 		const canvas = this.#canvas;
+		const options = this.#options;
 
 		if (canvas === undefined) {
 			return;
@@ -119,8 +147,8 @@ export class Renderer implements Disposable {
 
 		this.world.revisions.enable();
 
-		if (this.options.backend !== RenderBackend.WebGL2) {
-			const backend = await createWebGpu(canvas, this.options);
+		if (options.backend !== RenderBackend.WebGL2) {
+			const backend = await createWebGpu(canvas, options);
 
 			if (backend !== undefined) {
 				this.#uploads = new ModelUploads(backend);
@@ -128,12 +156,12 @@ export class Renderer implements Disposable {
 			}
 
 			assert(
-				this.options.backend !== RenderBackend.WebGPU,
+				options.backend !== RenderBackend.WebGPU,
 				'WebGPU is unavailable for this canvas'
 			);
 		}
 
-		this.#uploads = new ModelUploads(createWebGl2(canvas, this.options));
+		this.#uploads = new ModelUploads(createWebGl2(canvas, options));
 	}
 
 	/** Capture the active cameras in the same order used for visibility and drawing. */
@@ -156,6 +184,7 @@ export class Renderer implements Disposable {
 		this.#queries.length = 0;
 
 		if (!uploads || !canvas || canvas.width === 0 || canvas.height === 0) {
+			frame.width = frame.height = 0;
 			return views;
 		}
 
@@ -292,10 +321,19 @@ export class Renderer implements Disposable {
 	}
 
 	/** Publish completed instance ranges, sort visible primitives and submit the frame. */
-	public draw(extraction: InstanceExtraction): void {
+	public draw(
+		extraction: InstanceExtraction,
+		cameras: SpriteCameraRows,
+		rows: SpriteRows,
+		now: number
+	): void {
 		const frame = this.#frame;
-		const { views, width, height } = frame;
-		if (!this.#uploads || views.length === 0) {
+		const { views, width, height, sprites } = frame;
+		if (!this.#uploads || !width || !height) {
+			return;
+		}
+
+		if (!sprites.collect(cameras, rows, width, height, now) && views.length === 0) {
 			return;
 		}
 
@@ -319,19 +357,11 @@ export class Renderer implements Disposable {
 		this.cpuMilliseconds = performance.now() - this.#started;
 	}
 
-	public get shadowGpuMilliseconds(): number | undefined {
-		return this.#uploads?.backend.shadowGpuMilliseconds;
-	}
-
-	public get gpuMilliseconds(): number | undefined {
-		return this.#uploads?.backend.gpuMilliseconds;
-	}
-
 	/** Count the asset's batches, including generated levels that share its ID. */
 	public countInstances(asset: AssetId): number {
 		const model = this.#models.get(asset);
 		const levels = this.#lods.get(asset)?.levels;
-		let count = 0;
+		let count = this.#frame.sprites.countInstances(asset);
 		for (const view of this.#frame.views) {
 			for (const batch of view.batches) {
 				if (batch.model === model) {

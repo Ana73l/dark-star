@@ -47,6 +47,45 @@ await world.execute([EntityCommands], (commands) => {
 
 This example creates a camera projection. Pair it with a position and rotation to place the camera in the world. The renderer binds the camera to an output through a render view and provides the asset registries used by renderables.
 
+## Sprites
+
+Use `sprite()` for an image or a rectangular region. Use `spriteSheet()` for a regular grid of frames. Frame coordinates start at the top left and count columns to the right and rows down.
+
+```js
+import { sprite, spriteSheet, texture } from '@dark-star/graphics';
+
+const icon = sprite('/icon.png');
+const atlas = texture('/items.png');
+const key = sprite(atlas, { region: { x: 0, y: 32, width: 12, height: 24 } });
+const items = spriteSheet(atlas, { frameWidth: 16, frameHeight: 16 });
+const coin = items.frame(2, 0);
+```
+
+Each descriptor can be passed to `assets.preload()`. Store the returned ID in `Sprite2.asset`. Reusing the same texture descriptor lets the key and coin share the decoded image. The [native renderer](../render/README.md#drawing-sprites) installs the image loader and draws the sprites on WebGPU or WebGL2.
+
+### Animation clips
+
+Name each action once on a sheet or imported model. The asset manager assigns IDs to the base asset and each clip in the same world.
+
+```js
+import { model, spriteSheet } from '@dark-star/graphics';
+
+const knight = spriteSheet('/knight.png', { frameWidth: 32, frameHeight: 48 })
+	.clips({
+		idle: { row: 0, frames: 4, fps: 6 },
+		walk: { row: 1, column: 0, frames: 8, fps: 12 }
+	});
+
+const archer = model('/archer.glb')
+	.clips({ idle: 'Idle', walk: 'Walking' });
+```
+
+After `const ids = await assets.preload({ knight })`, set `Sprite2.asset` to `ids.knight.asset` and `Animation.clip` to `ids.knight.clips.walk`. Set `Animation.speed` to `1` for normal playback and `Animation.loop` to `true` to repeat. Sheet clips advance to the right, starting at column zero unless specified.
+
+The [renderer](../render/README.md#animation) plays sprite clips and resolves imported animation names for timing. Model geometry stays in its authored pose.
+
+The pivot defaults to the center of the image. Set `pivot: { x: 0.5, y: 1 }` to anchor the bottom edge at the entity's position. Set `pixelsPerUnit` to control how many pixels span one world unit before applying `Scale2`.
+
 ## Procedural meshes
 
 Start with `mesh()`, add one or more shapes, then call `build()` to capture the descriptor. Reusing the same descriptor lets the parts share geometry or a material.
@@ -132,7 +171,7 @@ const imported = model('/models/enemy.glb')
 | Ambient lighting | `AmbientLight3`, `HemisphereLight3`, `AmbientHorizon3` |
 | Fog | `Fog3`, `HeightFog3`, `FogVolume3` |
 | Lights and shadows | `Light3`, `DirectionalLight3`, `PointLight3`, `SpotLight3`, `ShadowCaster3`, `ShadowReceiver3`, `LightShadow3` |
-| Animation and particles | `AnimationPlayback`, `SkinPose3`, `MorphWeights3`, `ParticleEmitter` |
+| Animation and particles | `Animation`, `SkinPose3`, `MorphWeights3`, `ParticleEmitter` |
 
 `CameraViewport` describes a camera's output rectangle for renderers with viewport support. Its coordinates and dimensions are fractions of the output, measured from the top left. Lower `order` values draw first when cameras share an output.
 

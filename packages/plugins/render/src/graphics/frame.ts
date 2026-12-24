@@ -12,6 +12,7 @@ import {
 	type TextureImage
 } from '../model';
 import { visitPrimitives } from '../model-traversal';
+import type { SpriteBatches } from '../scene/sprite-batches';
 import type { DirectionalShadows } from '../shadows/directional-shadows';
 import { instanceLayouts, type InstanceLayout } from './instance-layout';
 
@@ -175,6 +176,7 @@ export interface TransparentDraw {
 }
 
 export interface Frame {
+	readonly sprites?: SpriteBatches;
 	readonly width: number;
 	readonly height: number;
 	readonly fullscreen: boolean;
@@ -229,6 +231,7 @@ export interface GraphicsBackend extends Disposable {
 	/** Returns whether the backend consumed the frame's instance uploads. */
 	draw(frame: Frame): boolean;
 	releaseView(view: ViewFrame): void;
+	releaseSpriteTexture?(texture: TextureAsset): void;
 	release(model: ModelAsset): void;
 }
 

@@ -1,5 +1,5 @@
 import { AssetManager } from '@dark-star/assets';
-import { box, geometry, material, mesh, model, texture, unlit } from '@dark-star/graphics';
+import { box, geometry, material, mesh, model, sprite, spriteSheet, texture, unlit } from '@dark-star/graphics';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { prepareModel } from '../src/graphics/frame';
@@ -14,6 +14,36 @@ afterEach(() => {
 });
 
 describe('native render assets', () => {
+	it('checks sheet extents after decoding and keeps the image live for the remaining frames', async () => {
+		using assets = new AssetManager(base);
+		const release = vi.fn();
+		const { sprites } = registerRenderAssets(assets, vi.fn(), supportsBlocks, undefined, release);
+		const image = { width: 32, height: 24, close: vi.fn() };
+		const fetch = vi.fn(async () => new Response('image'));
+		vi.stubGlobal('fetch', fetch);
+		vi.stubGlobal('createImageBitmap', async () => image);
+
+		const map = texture('actors.png');
+		const sheet = spriteSheet(map, { frameWidth: 16, frameHeight: 8, pixelsPerUnit: 4 });
+		const ids = await assets.preload({ full: sprite(map), last: sheet.frame(1, 2) });
+		expect(sprites.get(ids.last)).toMatchObject({
+			width: 4, height: 2, u: 0.5, v: 2 / 3, du: 0.5, dv: 1 / 3
+		});
+		expect(sprites.get(ids.full)).toMatchObject({ width: 32, height: 24, u: 0, v: 0, du: 1, dv: 1 });
+		expect(sprites.get(ids.full)?.texture).toBe(sprites.get(ids.last)?.texture);
+		const bad = assets.register({ x: sheet.frame(2, 0), y: sheet.frame(0, 3) });
+		for (const id of [bad.x, bad.y]) {
+			await expect(assets.load(id)).rejects.toThrow('Sprite region exceeds texture dimensions');
+			expect(sprites.get(id)).toBeUndefined();
+		}
+		expect(fetch).toHaveBeenCalledOnce();
+		assets.unload(ids.full);
+		expect(release).not.toHaveBeenCalled();
+		assets.unload(ids.last);
+		expect(release).toHaveBeenCalledOnce();
+		expect(image.close).toHaveBeenCalledOnce();
+	});
+
 	it('shares packed geometry across parts and models, preserving local transforms, shading and bounds', async () => {
 		using assets = new AssetManager();
 		const release = vi.fn();

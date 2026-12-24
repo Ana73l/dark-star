@@ -41,6 +41,7 @@ import { InstanceArena, InstanceDraws, type InstanceAllocation } from '../instan
 import { meshPreparation, type MeshShader, type VertexLayout } from '../mesh-layout';
 import { SamplerCache, type SharedSampler } from '../samplers';
 import { TextureStorage, type SharedTexture, type TextureCreation } from '../texture-storage';
+import { ViewProfiles, type ViewFeatures } from '../view-features';
 import {
 	BufferUsage,
 	TextureUsage,
@@ -53,11 +54,13 @@ import {
 	type GpuDrawEncoder,
 	type GpuPass,
 	type GpuPipeline,
-	type GpuTexture
+	type GpuTexture,
+	type GpuTextureView
 } from './device';
 import { Occlusion, type OcclusionPacket } from './occlusion';
 import { mipShader, webGpuShader } from './shaders';
 import { GpuShadowMap } from './shadow-map';
+import { GpuSprites } from './sprites';
 import { GpuTimer } from './timer';
 
 const ShaderStage = { Vertex: 1, Fragment: 2 } as const;
@@ -69,17 +72,14 @@ const DEPTH_FORMAT = 'depth24plus';
 // The lower eight bits identify the layout, winding and tint combination.
 const RECEIVER_VARIANT = 1 << 8;
 const DEPTH_VARIANT = 1 << 9;
+const PROFILE_SHIFT = 10;
+const BASE_VARIANT_MASK = (1 << PROFILE_SHIFT) - 1;
+const SHADER_MASK = 7;
 const SHADOW_PASS_SHIFT = 27;
 const FALLBACK_VARIANT = (InstanceWinding.Mixed << 1) | 1;
 // The low three bits select a shader. Full and translation-only layouts are
 // compiled during upload. Other formats are requested only for models using them.
 const layoutKey = (layout: InstanceLayout) => layout === fullLayout ? 0 : layout.mask << 3;
-
-interface GpuTextureView {
-	readonly texture: GpuTexture;
-	readonly view: object;
-	released: boolean;
-}
 
 interface MipUpload {
 	readonly image: GpuTextureView;
@@ -122,6 +122,7 @@ interface MeshPipeline {
 	pipeline?: GpuPipeline;
 	pending?: Promise<GpuPipeline>;
 	specializationFailed?: boolean;
+	profiles?: MeshPipeline[];
 }
 
 interface DrawState {
@@ -163,6 +164,7 @@ interface BundleChunk {
 }
 
 class GpuView {
+	public features?: ViewFeatures;
 	public shadows?: GpuShadowMap<GpuModel>;
 	public readonly draws = new InstanceDraws<GpuBuffer, GpuModel>();
 	public readonly chunks: (BundleChunk | undefined)[] = [];
@@ -247,6 +249,7 @@ class WebGpuBackend implements GraphicsBackend {
 		(create ? (this.#geometryScope ??= validationGate()) : this.#geometryScope)?.promise;
 	readonly #views = new Map<ViewFrame, GpuView>();
 	readonly #pipelines = new Map<number, MeshPipeline>();
+	readonly #profiles = new ViewProfiles();
 	readonly #layouts = new Map<number, { draw: object; pipeline: object }>();
 	readonly #untexturedMaterials = new Map<string, GpuMaterial>();
 	#sharedValidation?: Set<Promise<void>>;
@@ -282,6 +285,7 @@ class WebGpuBackend implements GraphicsBackend {
 	#viewportClear?: GpuPipeline;
 	#depthOccluder?: ModelBatch;
 	#depth?: GpuTexture;
+	#sprites?: GpuSprites;
 	#depthView?: object;
 	#width = 0;
 	#height = 0;
@@ -526,9 +530,9 @@ class WebGpuBackend implements GraphicsBackend {
 		const color = this.context.getCurrentTexture().createView({ format: this.viewFormat });
 		let occluder: ModelBatch | undefined;
 		if (frame.fullscreen) {
-			occluder = this.#drawFullscreen(commands, color, frame.views[0], resized);
+			occluder = this.#drawFullscreen(commands, color, frame.views[0], resized, frame.sprites);
 		} else {
-			this.#drawViewports(commands, color, frame.views);
+			this.#drawViewports(commands, color, frame.views, frame.sprites);
 		}
 		this.#timer?.resolve(commands);
 		if (this.#shadowPasses) {
@@ -675,7 +679,10 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		const batchesChanged = view.batchRevision !== frame.batchRevision;
-		const pipelinesChanged = view.pipelineRevision !== this.#pipelineRevision;
+		const features = this.#profiles.resolve(frame);
+		const pipelinesChanged =
+			view.pipelineRevision !== this.#pipelineRevision || view.features !== features;
+		view.features = features;
 		const orderChanged = view.orderRevision !== frame.opaqueOrder?.revision;
 		const occlusionChanged = view.occlusionActive !== occlusionActive;
 		view.occlusionActive = occlusionActive;
@@ -698,11 +705,14 @@ class WebGpuBackend implements GraphicsBackend {
 						const mode = view.shadows && !primitive.shaders[variant].unlit ? ShadowPass.Receive : ShadowPass.Off;
 						draw.variant = this.#shadowVariant(primitive, variant, batch.layout, mode, !!view.shadows);
 					}
-					continue;
+				} else {
+					draw.variant = variant === TRANSLATION_VARIANT
+						? variant
+						: this.#selectVariant(draw.model, variant, batch.layout);
 				}
-				draw.variant = variant === TRANSLATION_VARIANT
-					? variant
-					: this.#selectVariant(draw.model, variant, batch.layout);
+				if (features) {
+					draw.variant = this.#viewVariant(draw.model, draw.variant, batch.layout, features);
+				}
 			}
 			view.batchRevision = frame.batchRevision;
 			view.pipelineRevision = this.#pipelineRevision;
@@ -728,7 +738,8 @@ class WebGpuBackend implements GraphicsBackend {
 		commands: GpuCommandEncoder,
 		color: object,
 		frame: ViewFrame,
-		resized: boolean
+		resized: boolean,
+		sprites: Frame['sprites']
 	): ModelBatch | undefined {
 		const view = this.#getView(frame);
 		const occluder = this.#occlusion?.select(frame);
@@ -755,11 +766,17 @@ class WebGpuBackend implements GraphicsBackend {
 			this.#drawOccluder(pass, view, occluder);
 		}
 		this.#drawView(pass, frame, view);
+		this.#drawSprites(pass, sprites);
 		pass.end();
 		return occluder;
 	}
 
-	#drawViewports(commands: GpuCommandEncoder, color: object, frames: readonly ViewFrame[]): void {
+	#drawViewports(
+		commands: GpuCommandEncoder,
+		color: object,
+		frames: readonly ViewFrame[],
+		sprites: Frame['sprites']
+	): void {
 		this.#depthOccluder = undefined;
 		for (const frame of frames) {
 			this.#prepareView(frame, this.#getView(frame), false);
@@ -775,7 +792,15 @@ class WebGpuBackend implements GraphicsBackend {
 			}
 			this.#drawView(pass, frame, this.#views.get(frame)!);
 		}
+		this.#drawSprites(pass, sprites);
 		pass.end();
+	}
+
+	#drawSprites(pass: GpuPass, sprites: Frame['sprites']): void {
+		if (sprites?.count) {
+			this.#sprites ??= new GpuSprites(this.device, this.#textureStorage, this.viewFormat, DEPTH_FORMAT);
+			this.#sprites.draw(pass, sprites);
+		}
 	}
 
 	#beginPass(commands: GpuCommandEncoder, color: object, load: boolean): GpuPass {
@@ -905,6 +930,10 @@ class WebGpuBackend implements GraphicsBackend {
 		occlusion.cull(commands, view.occlusionPackets, view.uniform);
 	}
 
+	public releaseSpriteTexture(texture: TextureAsset): void {
+		this.#sprites?.textures.release(texture);
+	}
+
 	public releaseView(frame: ViewFrame): void {
 		const view = this.#views.get(frame);
 		if (view === undefined) {
@@ -978,6 +1007,7 @@ class WebGpuBackend implements GraphicsBackend {
 	}
 
 	public [Symbol.dispose](): void {
+		this.#sprites?.[Symbol.dispose]();
 		this.#timer?.[Symbol.dispose]();
 		this.#shadowTimer?.[Symbol.dispose]();
 		for (const frame of this.#views.keys()) {
@@ -1231,7 +1261,7 @@ class WebGpuBackend implements GraphicsBackend {
 			slab.positions.buffer,
 			first * INSTANCE_POSITION_FLOATS * FLOAT32_BYTES
 		);
-		if (variant !== TRANSLATION_VARIANT) {
+		if ((variant & BASE_VARIANT_MASK) !== TRANSLATION_VARIANT) {
 			encoder.setVertexBuffer(
 				2,
 				slab.attributes!.buffer,
@@ -1276,23 +1306,64 @@ class WebGpuBackend implements GraphicsBackend {
 				layout
 			));
 
-			if (!entry.pipeline) {
-				ready = false;
-				if (!entry.pending && !entry.specializationFailed) {
-					void this.#compilePipeline(entry)!.then(
-						() => {
-							this.#pipelineRevision++;
-							this.layoutRevision++;
-						},
-						(error: unknown) => {
-							entry.specializationFailed = true;
-							console.warn('Could not specialize a render pipeline', error);
-						}
-					);
-				}
-			}
+			ready = this.#requestPipeline(entry, true) && ready;
 		}
 		return ready;
+	}
+
+	/**
+	 * Keep the generic variant until every primitive in the model has a matching
+	 * pipeline. The upper bits select a per-pipeline profile so render bundles
+	 * also change when the same meshes are viewed under different lighting.
+	 */
+	#viewVariant(
+		model: GpuModel,
+		base: number,
+		layout: InstanceLayout,
+		features: ViewFeatures
+	): number {
+		let ready = true;
+		for (const primitive of model.primitives) {
+			const profiles = (primitive.pipelines[base].profiles ??= []);
+			let entry = profiles[features.id];
+			if (!entry) {
+				const shader = primitive.shaders[base & SHADER_MASK];
+				const receive = (base & RECEIVER_VARIANT) !== 0 && !shader.unlit;
+				entry = this.#pipeline(
+					shader,
+					primitive.geometry.storage.source.layout,
+					layout,
+					receive ? ShadowPass.Receive : ShadowPass.Off,
+					features
+				);
+				profiles[features.id] = entry;
+			}
+			ready = this.#requestPipeline(entry, false) && ready;
+		}
+
+		return ready ? base | (features.id << PROFILE_SHIFT) : base;
+	}
+
+	/** Only changes in the instance layout require extraction to reconsider its packed data. */
+	#requestPipeline(entry: MeshPipeline, affectsLayout: boolean): boolean {
+		if (entry.pipeline) {
+			return true;
+		}
+		if (!entry.pending && !entry.specializationFailed) {
+			void this.#compilePipeline(entry)!.then(
+				() => {
+					this.#pipelineRevision++;
+					if (affectsLayout) {
+						this.layoutRevision++;
+					}
+				},
+				(error: unknown) => {
+					entry.specializationFailed = true;
+					console.warn('Could not specialize a render pipeline', error);
+				}
+			);
+		}
+		return false;
 	}
 
 	/** All primitives of a batch use one variant index, including any unlit parts. */
@@ -1309,9 +1380,15 @@ class WebGpuBackend implements GraphicsBackend {
 		return key;
 	}
 
-	#pipeline(shader: MeshShader, vertices: VertexLayout, instances = fullLayout, pass: ShadowPass = ShadowPass.Off): MeshPipeline {
+	#pipeline(
+		shader: MeshShader,
+		vertices: VertexLayout,
+		instances = fullLayout,
+		pass: ShadowPass = ShadowPass.Off,
+		features?: ViewFeatures
+	): MeshPipeline {
 		const key = shader.key | (layoutKey(instances) << 18) | (pass << SHADOW_PASS_SHIFT);
-		const cached = this.#pipelines.get(key);
+		const cached = features ? undefined : this.#pipelines.get(key);
 
 		if (cached) {
 			return cached;
@@ -1347,7 +1424,7 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		const label = 'Dark Star mesh ' + key;
-		const module = device.createShaderModule({ label, code: webGpuShader(shader, instances, pass) });
+		const module = device.createShaderModule({ label, code: webGpuShader(shader, instances, pass, features) });
 		const transparent = shader.alpha === AlphaMode.Blend;
 		const buffers = [
 			vertices.buffer,
@@ -1421,7 +1498,9 @@ class WebGpuBackend implements GraphicsBackend {
 			}
 		};
 		const entry = { descriptor, drawLayout: layout.draw, textures: shader.textures };
-		this.#pipelines.set(key, entry);
+		if (!features) {
+			this.#pipelines.set(key, entry);
+		}
 		return entry;
 	}
 
@@ -1680,7 +1759,9 @@ class WebGpuBackend implements GraphicsBackend {
 		indirect?: IndirectDraws,
 		offset = 0
 	): void {
-		const pipeline = primitive.pipelines[variant].pipeline!;
+		const base = primitive.pipelines[variant & BASE_VARIANT_MASK];
+		const profile = variant >>> PROFILE_SHIFT;
+		const pipeline = (profile ? base.profiles![profile] : base).pipeline!;
 
 		if (state.pipeline !== pipeline) {
 			pass.setPipeline(pipeline);

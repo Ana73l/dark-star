@@ -12,6 +12,12 @@ export type GpuTexture = {
 	destroy(): void;
 };
 
+export interface GpuTextureView {
+	readonly texture: GpuTexture;
+	readonly view: object;
+	released: boolean;
+}
+
 export type GpuPipeline = { getBindGroupLayout(index: number): object };
 
 export type GpuDrawEncoder = {

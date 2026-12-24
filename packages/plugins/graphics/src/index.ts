@@ -9,11 +9,22 @@
  * The native renderer installs its own loaders. Use {@link registerGraphicsLoaders}
  * on a standalone asset manager to inspect CPU geometry and materials directly.
  */
+export {
+	ModelClipType,
+	SpriteClipType,
+	type ClipGroup,
+	type ModelClipAsset,
+	type ModelClipSource,
+	type SpriteClipAsset,
+	type SpriteClipOptions,
+	type SpriteClipSource
+} from './assets/clips';
 export * from './assets/files';
 export * from './assets/loaders';
 export { resolveLods, type AutoLodLevel, type LodLevel, type LodThreshold } from './assets/lods';
 export * from './assets/material';
 export * from './assets/mesh';
+export * from './assets/sprite';
 
 export * from './geometry/geometry';
 export * from './geometry/geometry-loader';

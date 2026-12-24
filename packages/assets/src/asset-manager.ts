@@ -140,9 +140,20 @@ export class AssetManager implements Disposable {
 		const decode = (entry: AssetEntry) => {
 			assert(entry.source, 'Expected a descriptor source');
 			const { data, dependencies } = entry.source;
+
 			return loader.load(data as TData, dependencies as AssetIds<TDependencies>);
 		};
-		this.#types.set(type, new StoreLoader(store, decode, loader.dispose?.bind(loader)));
+
+		this.#types.set(
+			type,
+			new StoreLoader(
+				store,
+				decode,
+				loader.dispose?.bind(loader),
+				loader.onChange?.bind(loader)
+			)
+		);
+
 		return store;
 	}
 

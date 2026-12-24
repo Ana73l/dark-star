@@ -13,6 +13,56 @@ interface TerrainInputs {
 const Terrain = assetType<{ scale: number }, TerrainInputs>('terrain/map');
 
 describe('assetType', () => {
+	it('publishes the assigned ID only for current loads and removes it before disposal', async () => {
+		using assets = new AssetManager();
+		const events: string[] = [];
+		const { id } = assets.register({ id: Tile({ height: 7 }) });
+		const pending = Promise.withResolvers<number>();
+		const started = Promise.withResolvers<void>();
+		let first = true;
+		assets.addLoader(Tile, {
+			load: ({ height }) => {
+				if (first) {
+					first = false;
+					started.resolve();
+
+					return pending.promise;
+				}
+
+				return height;
+			},
+			onChange: (asset, value) => events.push(`${asset}=${value}`),
+			dispose: (value) => events.push(`disposed ${value}`)
+		});
+
+		const cancelled = assets.load(id);
+		await started.promise;
+		assets.unload(id);
+		await assets.load(id);
+		pending.resolve(8);
+		await expect(cancelled).rejects.toThrow('invalidated');
+		assets.unload(id);
+		expect(events).toEqual([`${id}=7`, 'disposed 8', `${id}=undefined`, 'disposed 7']);
+	});
+
+	it('releases decoded values when a publication hook fails', async () => {
+		using assets = new AssetManager();
+		const dispose = vi.fn();
+		const store = assets.addLoader(Tile, {
+			load: ({ height }) => height,
+			onChange: () => {
+				throw new Error('Rejected publication');
+			},
+			dispose
+		});
+		const { id } = assets.register({ id: Tile({ height: 2 }) });
+
+		await expect(assets.load(id)).rejects.toThrow('Rejected publication');
+		expect(store.get(id)).toBeUndefined();
+		expect(assets.status(id)).toBe(AssetStatus.Failed);
+		expect(dispose).toHaveBeenCalledWith(2);
+	});
+
 	it('keeps the factory and its declarations immutable without freezing caller-owned objects', () => {
 		const options = { height: 7 };
 		const base = Tile(options);

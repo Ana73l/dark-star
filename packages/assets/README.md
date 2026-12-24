@@ -86,6 +86,8 @@ const heights = ramps.get(ids.slope);
 
 Reuse a descriptor to share its ID within a manager. The [asset guide](https://ana73l.github.io/dark-star/guides/assets/#asset-descriptors) covers typed dependencies and shared lifetimes.
 
+Descriptor loaders can maintain an index by asset ID with `onChange(id, value)`. The manager calls it synchronously when publishing a current load and passes `undefined` on removal, before disposal. A cancelled load never enters the index.
+
 ### ECS plugin
 
 Add `AssetsPlugin` to your world builder to register the `Assets` resource. Resource factories can install loaders or register the game's asset paths. Store the returned IDs in a resource so systems can read them.

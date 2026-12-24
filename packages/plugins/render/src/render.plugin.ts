@@ -5,19 +5,25 @@ import {
 	read,
 	resource,
 	system,
+	Time,
 	World,
 	write,
 	type Plugin,
 	type System
 } from '@dark-star/ecs';
 import { FrustumQueryBatch3 } from '@dark-star/spatial';
+import { Position2, Rotation2, Scale2 } from '@dark-star/transforms2';
+import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
+import { AnimationClips } from './animation/animation-clips.resource';
+import { createAnimationSystem } from './animation/update-animations.system';
 import { createCameraSystem } from './camera/update-cameras.system';
 import type { RenderOptions } from './render-options';
 import { cameras, meshes, Renderer } from './renderer.resource';
 import { environmentAccess, environments } from './scene/environment';
 import { InstanceExtraction } from './scene/instance-extraction';
 import { directionalLights, localLights } from './scene/lights';
+import { spriteCameras, sprites } from './scene/sprite-batches';
 import { ShadowQuality, ShadowSettings3 } from './shadow-settings3.singleton';
 
 /** Read-only counters for one world's renderer. */
@@ -28,14 +34,22 @@ export interface RenderStats {
 	readonly gpuMilliseconds?: number;
 	/** GPU time for directional shadow depth passes, zero when reused and undefined when unavailable. */
 	readonly shadowGpuMilliseconds?: number;
-	/** Count the given model's visible instances across views, after LOD selection. */
+	/** Counts visible instances of a sprite or model across views, after LOD selection. */
 	countInstances(asset: AssetId): number;
 }
 
 /** A renderer installation with ordering points and per-world presentation counters. */
 export interface RenderPlugin extends Plugin {
+	/**
+	 * Resolves requested clips after gameplay and before camera preparation.
+	 * Order systems that set `Animation.clip` before this system and systems
+	 * that inspect the new playback clock after it.
+	 */
+	readonly updateAnimations: System;
+
 	/** Writes camera transforms after the systems supplied in RenderOptions.after. */
 	readonly updateCameras: System;
+
 	/** Snapshots cameras before visibility and extraction. Order pose consumers before this system. */
 	readonly prepare: System;
 
@@ -47,13 +61,18 @@ export interface RenderPlugin extends Plugin {
  * Creates the native renderer for a world.
  *
  * @remarks
- * Registers camera controllers, the renderer, visibility and instance extraction systems,
+ * Registers camera controllers, {@link AnimationClips}, {@link RenderPlugin.updateAnimations},
+ * the renderer, visibility and instance extraction systems,
  * and the {@link ShadowSettings3} singleton with {@link ShadowQuality.Medium}. Add
- * `AssetsPlugin`, `Transforms3`, and `Graphics` to the world before
+ * `AssetsPlugin`, the relevant transform plugin and `Graphics` to the world before
  * adding `Render`. Tag camera entities with `ActiveCamera` and use
  * `CameraViewport` to place their views on the canvas. Assign a registered model
  * ID to `Mesh.asset`. The entity begins drawing once the model is decoded and its
  * graphics resources are ready.
+ *
+ * A camera with `ActiveCamera`, `OrthographicCamera2` and `Position2` draws
+ * entities with `Sprite2` and `Position2`. Set `Sprite2.asset` to the ID of
+ * a sprite asset. Sprites composite after the 3D views in ascending draw order.
  *
  * The main-world bootstrap supplies the canvas. A worker can install the
  * same plugin configuration with the canvas omitted.
@@ -90,13 +109,14 @@ export interface RenderPlugin extends Plugin {
 export const Render = (options: RenderOptions = {}): RenderPlugin => {
 	const { spatial, after = [], ...surface } = options;
 	const renderer = resource(
-		[Assets, World],
-		(assets, world) => new Renderer(assets, surface, world)
+		[Assets, World, AnimationClips],
+		(assets, world, clips) => new Renderer(assets, surface, world, clips)
 	);
 
 	const extraction = resource(() => new InstanceExtraction(), { mainThreadOnly: false });
 	const partitions = extraction.partition((work) => work);
 
+	const updateAnimations = createAnimationSystem().after(...after);
 	const updateCameras = createCameraSystem().after(...after);
 	const visibility =
 		spatial && resource(() => new FrustumQueryBatch3(), { mainThreadOnly: false });
@@ -128,7 +148,7 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 					}
 				)
 					.forceOnMainThread()
-					.after(updateCameras, spatial.rebuild)
+					.after(updateCameras, updateAnimations, spatial.rebuild)
 					.meta({
 						name: '@dark-star/render/prepareVisibility',
 						displayName: 'Prepare Visibility',
@@ -154,14 +174,24 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 					}
 				)
 					.forceOnMainThread()
-					.after(updateCameras)
+					.after(updateCameras, updateAnimations)
 					.meta(instanceMetadata);
 
 	const descriptor = plugin((builder) => {
+		// Both sets of query terms must resolve even in a purely 2D or 3D world.
+		// Registering a descriptor twice is idempotent and adds no entity columns.
 		builder
+			.registerComponent(Position2)
+			.registerComponent(Rotation2)
+			.registerComponent(Scale2)
+			.registerComponent(Position3)
+			.registerComponent(Rotation3)
+			.registerComponent(Scale3)
 			.registerComponent(ShadowSettings3, ShadowQuality.Medium)
+			.registerResource(AnimationClips)
 			.registerResource(renderer)
 			.registerResource(extraction)
+			.registerSystem(updateAnimations)
 			.registerSystem(updateCameras)
 			.registerSystem(prepare);
 
@@ -235,9 +265,9 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 			});
 
 		const draw = system(
-			[write(renderer), read(Assets), read(extraction)],
-			(renderer, _assets, work) => {
-				renderer.draw(work);
+			[write(renderer), read(Assets), read(extraction), spriteCameras, sprites, read(Time)],
+			(renderer, _assets, work, cameras, rows, time) => {
+				renderer.draw(work, cameras, rows, time.elapsedSeconds);
 			}
 		)
 			.forceOnMainThread()
@@ -260,6 +290,7 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 	});
 
 	return Object.assign(descriptor, {
+		updateAnimations,
 		updateCameras,
 		prepare,
 		stats: (world: World): RenderStats => world.resources.get(renderer)

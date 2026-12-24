@@ -1,13 +1,15 @@
 import { FogMode } from '@dark-star/graphics';
 
+import { loopCount, type ViewFeatures } from '../view-features';
+
 /** Linear ambient illumination and view-space attenuation shared by all GLSL materials. */
-export const environmentShader = /* glsl */ `
+export const environmentShader = (features?: ViewFeatures) => /* glsl */ `
 	float elevation(vec3 value) {
-		return cameraRay.w == 0.0 ? value.y : value.z;
+		return ${features ? (features.zUp ? 'value.z' : 'value.y') : 'cameraRay.w == 0.0 ? value.y : value.z'};
 	}
 
 	vec3 ambientLight(vec3 normal) {
-		if (ambientSky.w == 0.0) {
+		if (${features ? !features.hemisphere : 'ambientSky.w == 0.0'}) {
 			return ambientSky.rgb;
 		}
 		float up = clamp(elevation(normal), -1.0, 1.0);
@@ -45,15 +47,15 @@ export const environmentShader = /* glsl */ `
 	float mistLength(FogVolume volume, vec3 origin, vec3 direction, float limit) {
 		vec3 offset = origin - volume.center.xyz;
 		float radius = volume.center.w;
-		if (radius > 0.0) {
+		if (${features?.axisAligned ? 'false' : 'radius > 0.0'}) {
 			float t = -dot(offset, direction);
 			vec3 nearest = offset + t * direction;
 			float chord = sqrt(max(0.0, radius * radius - dot(nearest, nearest)));
 			return max(0.0, min(limit, t + chord) - max(0.0, t - chord));
 		}
 
-		vec3 p = toLocal(volume.rotation, offset);
-		vec3 d = toLocal(volume.rotation, direction);
+		vec3 p = ${features?.axisAligned ? 'offset' : 'toLocal(volume.rotation, offset)'};
+		vec3 d = ${features?.axisAligned ? 'direction' : 'toLocal(volume.rotation, direction)'};
 		bvec3 parallel = lessThan(abs(d), vec3(1e-8));
 		vec3 extent = volume.extent.xyz;
 		vec3 reciprocal = 1.0 / mix(d, vec3(1.0), parallel);
@@ -67,14 +69,14 @@ export const environmentShader = /* glsl */ `
 	}
 
 	vec3 applyFog(vec3 color, vec3 world) {
-		int layers = int(ambientGround.w);
-		int volumes = int(ambientHorizon.w);
+		int layers = ${loopCount(features?.layers, 'int(ambientGround.w)')};
+		int volumes = ${loopCount(features?.volumes, 'int(ambientHorizon.w)')};
 		if (layers == 0 && volumes == 0) {
 			return color;
 		}
 
 		vec3 ray = world - eye.xyz;
-		if (eye.w != 0.0) {
+		if (${features?.orthographic ?? 'eye.w != 0.0'}) {
 			ray = cameraRay.xyz * dot(cameraRay.xyz, ray);
 		}
 		float distanceToEye = length(ray);

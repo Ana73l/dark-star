@@ -1,6 +1,7 @@
 import { assetType, type AssetDescriptor } from '@dark-star/assets';
 import { assert } from '@dark-star/ecs';
 
+import { clipGroup, ModelClipType, type ClipGroup } from './clips';
 import {
 	describeAutoLods,
 	describeLods,
@@ -70,6 +71,29 @@ export interface ModelDescriptor extends AssetDescriptor<ModelSource, ModelInput
 	 * @param levels - Decreasing triangle ratios paired with distances or pixel diameters.
 	 */
 	autoLods(...levels: readonly AutoLodLevel[]): ModelDescriptor;
+
+	/**
+	 * Groups this model with references to its imported animation tracks.
+	 * Call after configuring LODs. Each value names an animation in the file.
+	 *
+	 * @remarks
+	 * The native loader looks up each name once, with exact case. An unknown
+	 * name leaves its clip inactive and the other selections remain available.
+	 * The renderer tracks clip selection and timing for models while drawing
+	 * the authored node transforms.
+	 *
+	 * @param names - Map from application keys to animation names in the file.
+	 * @returns A registration group with the original model and its named clips.
+	 *
+	 * @example
+	 * ```ts
+	 * const archer = model('/archer.glb')
+	 * 	.clips({ idle: 'Idle', walk: 'Walking' });
+	 * ```
+	 */
+	clips<const T extends Record<string, string>>(
+		names: T
+	): ClipGroup<ModelDescriptor, T, ReturnType<typeof ModelClipType>>;
 }
 
 /**
@@ -119,16 +143,27 @@ export const model = (url: string): ModelDescriptor => {
 		);
 
 		// Copy the non-enumerable asset marker as well as the public fields.
-		return Object.freeze(
+		const asset: ModelDescriptor = Object.freeze(
 			Object.defineProperties(
 				{
 					lods: (...levels: readonly LodLevel[]) => describe(describeLods(levels)),
 					autoLods: (...levels: readonly AutoLodLevel[]) =>
-						describe(describeAutoLods(levels))
+						describe(describeAutoLods(levels)),
+					clips: <const T extends Record<string, string>>(names: T) =>
+						clipGroup(asset, names, (name) => {
+							assert(
+								typeof name === 'string' && name.trim(),
+								'Expected a model animation name'
+							);
+
+							return ModelClipType({ name }, { asset });
+						})
 				},
 				Object.getOwnPropertyDescriptors(source)
 			)
 		) as ModelDescriptor;
+
+		return asset;
 	};
 
 	return describe();

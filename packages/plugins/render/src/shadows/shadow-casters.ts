@@ -79,8 +79,10 @@ export class ShadowCasters {
 							Math.abs(scale.z[row])
 						)
 					: 1;
+				const radius = selection.radius * factor;
 				if (
-					!sphereInFrustum(cascade.planes, ALL_PLANES, x, y, z, selection.radius * factor)
+					!sphereInFrustum(cascade.planes, ALL_PLANES, x, y, z, radius) ||
+					!cascade.receivers.intersects(x, y, z, radius)
 				) {
 					continue;
 				}

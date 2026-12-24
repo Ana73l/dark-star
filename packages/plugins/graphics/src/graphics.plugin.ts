@@ -1,6 +1,6 @@
 import { plugin } from '@dark-star/ecs';
 
-import { AnimationPlayback, MorphWeights3, SkinPose3 } from './components/animation.components';
+import { Animation, MorphWeights3, SkinPose3 } from './components/animation.components';
 import {
 	ActiveCamera,
 	CameraViewport,
@@ -57,7 +57,7 @@ export const Graphics = plugin((builder) => {
 	builder
 		.registerComponent(RenderLayers)
 		.registerComponent(Tint)
-		.registerComponent(AnimationPlayback)
+		.registerComponent(Animation)
 		.registerComponent(ParticleEmitter)
 		.registerComponent(Sprite2)
 		.registerComponent(DrawOrder2)

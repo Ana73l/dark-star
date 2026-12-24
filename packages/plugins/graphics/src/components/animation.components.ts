@@ -1,28 +1,30 @@
 import { bool, component, f32, f64, u32 } from '@dark-star/ecs';
 
 /**
- * Selects an animation clip and anchors its playback to a shared clock.
+ * Selects a clip for a {@link Sprite2} or {@link Mesh} and anchors playback to simulation time.
  *
  * @remarks
- * The `clip` field references an asset with tracks for sprite frames, model nodes, or skeletal
- * poses. `startTime` is the clock time in seconds at which `startOffset` applies. `startOffset`
- * is a time within the clip, in seconds. `speed` scales elapsed time, with `1` for the authored
- * rate and `0` to hold the anchored pose. `loop` selects repeating playback. A non-looping clip
- * holds its endpoint when playback reaches it.
+ * Assign a world-local clip ID to `clip` and set `speed` to 1 for the authored rate.
+ * Set `loop` to repeat the clip. Components start zeroed, so a speed of zero
+ * holds the frame at `startOffset`. A non-looping clip holds its last frame.
  *
- * Sample time before wrapping or clamping is `startOffset + (time - startTime) * speed`.
- * Use the same clock when setting `startTime` and sampling the clip.
+ * The renderer maintains `activeClip` and `startTime`. When a different clip becomes
+ * active, it records `Time.elapsedSeconds` and resets `startOffset` to zero. Reassigning
+ * the same ID preserves playback. An unset, unloaded or incompatible clip selects
+ * the base appearance. Sample time in seconds before wrapping or clamping is
+ * `startOffset + (Time.elapsedSeconds - startTime) * speed`.
  */
-export const AnimationPlayback = component({
+export const Animation = component({
 	clip: u32,
+	activeClip: u32,
 	startTime: f64,
 	startOffset: f32,
 	speed: f32,
 	loop: bool
 }).meta({
-	displayName: 'Animation Playback',
-	name: '@dark-star/graphics/AnimationPlayback',
-	description: 'Stores a clip handle, clock anchor, time offset, speed, and loop mode.'
+	displayName: 'Animation',
+	name: '@dark-star/graphics/Animation',
+	description: 'Selects a sprite or model clip and tracks its playback against simulation time.'
 });
 
 /**
