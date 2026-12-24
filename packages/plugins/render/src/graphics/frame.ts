@@ -12,6 +12,7 @@ import {
 	type TextureImage
 } from '../model';
 import { visitPrimitives } from '../model-traversal';
+import type { DirectionalShadows } from '../shadows/directional-shadows';
 import { instanceLayouts, type InstanceLayout } from './instance-layout';
 
 /** @internal Byte width of a vertex or uniform float. */
@@ -40,13 +41,23 @@ export const MAX_FOG_LAYERS = 8;
 export const MAX_FOG_VOLUMES = 16;
 export const FOG_LAYER_FLOATS = 12;
 export const FOG_VOLUME_FLOATS = 16;
+export const MAX_DIRECTIONAL_LIGHTS = 8;
+export const MAX_LOCAL_LIGHTS = 64;
+export const DIRECTIONAL_LIGHT_FLOATS = 8;
+export const LOCAL_LIGHT_FLOATS = 12;
+
+const FOG_VOLUMES = 44 + MAX_FOG_LAYERS * FOG_LAYER_FLOATS;
+const EXTRA_DIRECTIONS = FOG_VOLUMES + MAX_FOG_VOLUMES * FOG_VOLUME_FLOATS;
 
 /**
  * @internal Float offsets into the view uniform block.
  *
  * Every field after the matrix is a vec4. Eye.w selects parallel rays and Ray.w
  * selects the up axis. The three ambient alpha slots hold the gradient flag,
- * atmospheric layer count and local volume count, respectively.
+ * atmospheric layer count and local volume count, respectively. The primary
+ * direction and radiance carry the total directional and local counts in w.
+ * Additional lights follow the fog arrays so a scene with one sun still
+ * uploads only the camera and its active environment.
  */
 export const ViewUniformOffset = {
 	Eye: 16,
@@ -57,7 +68,9 @@ export const ViewUniformOffset = {
 	AmbientGround: 36,
 	AmbientHorizon: 40,
 	FogLayers: 44,
-	FogVolumes: 44 + MAX_FOG_LAYERS * FOG_LAYER_FLOATS
+	FogVolumes: FOG_VOLUMES,
+	ExtraDirections: EXTRA_DIRECTIONS,
+	LocalLights: EXTRA_DIRECTIONS + (MAX_DIRECTIONAL_LIGHTS - 1) * DIRECTIONAL_LIGHT_FLOATS
 } as const;
 
 /** Float offsets into the draw uniform block. */
@@ -85,7 +98,7 @@ export const InstanceWinding = { Normal: 0, Mixed: 1, Mirrored: 2 } as const;
 export type InstanceWinding = (typeof InstanceWinding)[keyof typeof InstanceWinding];
 
 /** @internal Maximum capacity. Cameras upload only the active prefix of this block. */
-export const VIEW_FLOATS = ViewUniformOffset.FogVolumes + MAX_FOG_VOLUMES * FOG_VOLUME_FLOATS;
+export const VIEW_FLOATS = ViewUniformOffset.LocalLights + MAX_LOCAL_LIGHTS * LOCAL_LIGHT_FLOATS;
 
 /** @internal Node transform, normal transform, and material fields. */
 export const DRAW_FLOATS = 56;
@@ -132,7 +145,7 @@ export interface ModelBatch {
 
 /** Selects a precompiled shader for the current batch contents. */
 export const instanceVariant = (batch: ModelBatch): number => {
-	if (batch.attributeCount === 0) {
+	if (batch.attributeCount === 0 && batch.layout.receiver < 0) {
 		return TRANSLATION_VARIANT;
 	}
 
@@ -169,6 +182,7 @@ export interface Frame {
 }
 
 export interface ViewFrame {
+	readonly shadows?: DirectionalShadows;
 	readonly view: Float32Array<ArrayBuffer>;
 	readonly viewFloats: number;
 	readonly viewRevision: number;
@@ -198,6 +212,8 @@ export interface OpaqueOrder {
 
 export interface GraphicsBackend extends Disposable {
 	readonly gpuMilliseconds?: number;
+	readonly shadowGpuMilliseconds?: number;
+	readonly maxShadowMapSize?: number;
 	/** Backends can defer a layout switch until a compatible pipeline is drawable. */
 	readonly layoutRevision?: number;
 	instanceLayout?(model: ModelAsset, preferred: InstanceLayout): InstanceLayout;

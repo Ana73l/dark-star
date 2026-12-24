@@ -24,7 +24,6 @@ import {
 	FOG_VOLUME_FLOATS,
 	MAX_FOG_LAYERS,
 	MAX_FOG_VOLUMES,
-	VIEW_FLOATS,
 	ViewUniformOffset as Offset
 } from '../graphics/frame';
 import type { CameraView } from './camera-view';
@@ -57,7 +56,7 @@ export type EnvironmentRows = ReturnType<typeof environments.resolve>;
 export type EnvironmentAccess = ReturnType<typeof environmentAccess.resolve>;
 type EnvironmentView = Pick<
 	CameraView,
-	'entity' | 'layers' | 'planes' | 'view' | 'viewFloats' | 'viewRevision'
+	'entity' | 'layers' | 'planes' | 'view' | 'environmentFloats' | 'viewRevision'
 >;
 
 interface Region {
@@ -76,7 +75,7 @@ const FIRST_ENVIRONMENT_FLOAT = Offset.Ray + 3;
  * can invalidate the view uniforms without invalidating visibility or instance data.
  */
 export class SceneEnvironment {
-	readonly #data = new Float32Array(VIEW_FLOATS);
+	readonly #data = new Float32Array(Offset.ExtraDirections);
 	readonly #shape = new VolumeShape();
 	readonly #regions: Region[] = [];
 	readonly #distances = new Float64Array(MAX_FOG_VOLUMES);
@@ -176,7 +175,7 @@ export class SceneEnvironment {
 		if (this.#volumeCount > 0) {
 			data.fill(0, Offset.FogLayers + this.#fogCount * FOG_LAYER_FLOATS, Offset.FogVolumes);
 		}
-		let changed = view.viewFloats !== end;
+		let changed = view.environmentFloats !== end;
 		for (let i = FIRST_ENVIRONMENT_FLOAT; i < end; i++) {
 			if (data[i] !== view.view[i]) {
 				view.view[i] = data[i];
@@ -184,7 +183,7 @@ export class SceneEnvironment {
 			}
 		}
 		if (changed) {
-			view.viewFloats = end;
+			view.environmentFloats = end;
 			view.viewRevision++;
 		}
 	}

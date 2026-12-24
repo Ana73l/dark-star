@@ -140,7 +140,9 @@ Use `OrbitCamera3` to circle a point, add `FollowCamera3` to track an entity, or
 
 Asset fields hold numeric handles supplied by the renderer. Set `Mesh.asset` to a single mesh or a multi-part model. The entity supplies the root transform for the asset's mesh nodes. `MaterialOverride3` refers to a material set that replaces selected slots of the asset. Texture references and surface properties such as roughness and shininess live in the materials.
 
-Add `LightShadow3` to a light and choose shadow participation per mesh entity. Terrain can use `ShadowReceiver3` alone, while a building can use both `ShadowCaster3` and `ShadowReceiver3`. The [native renderer](../render/README.md#shadow-settings) stores quality settings for each world. Shadow drawing is still pending.
+Pair `Light3` with one light kind. Use `DirectionalLight3` with `Rotation3` for sunlight or `PointLight3` with `Position3` for a lamp. A `SpotLight3` needs both transforms. Directional lights and spotlights shine along local negative Z. Set the range of each lamp in world units and the spotlight's inner and outer half-angles in radians. See the [lighting examples](https://ana73l.github.io/dark-star/plugins/graphics/#lights-and-shadows).
+
+Add `LightShadow3` to a directional light and choose shadow participation per mesh entity. Terrain can use `ShadowReceiver3` alone, while a building can use both `ShadowCaster3` and `ShadowReceiver3`. The [native renderer](../render/README.md#shadow-settings) draws cascaded shadows for the first active directional light with `LightShadow3` on each camera's layers. Other lights still illuminate shaded surfaces. The world controls quality through `ShadowSettings3`.
 
 ## Environments
 

@@ -1,5 +1,6 @@
 import type { AssetStore } from '@dark-star/assets';
 import { NIL_ID, type World } from '@dark-star/ecs';
+import { ShadowCaster3, ShadowReceiver3 } from '@dark-star/graphics';
 import { SpatialStatic, type FrustumPages3 } from '@dark-star/spatial';
 
 import { prepareModel, type GraphicsBackend } from '../graphics/frame';
@@ -47,6 +48,8 @@ export interface MeshPage {
 	readonly pageId: number;
 	readonly capacity: number;
 	readonly fixed: boolean;
+	readonly casts?: boolean;
+	readonly receives?: boolean;
 	readonly ids: Column;
 	readonly position: VectorColumns;
 	readonly rotation?: VectorColumns & { w: Column };
@@ -80,12 +83,18 @@ export class MeshPages {
 	public projected = false;
 	public lod = false;
 	public detailedCount = 0;
+	public casters = 0;
+	public fixedCastersChanged = false;
+	public movingCastersChanged = false;
+	public receivers = 0;
 	public dirtyCount = 0;
 	public readonly pages = new Map<Page, MeshPage>();
 	public readonly models: ModelAsset[] = [];
 	public selections: ModelSelection[] = [];
 	public readonly layouts: InstanceLayout[] = [];
 	public layoutRevision = 0;
+	/** Index publication used to determine which mesh radii contribute to padding. */
+	public coverageRevision?: number;
 	public padding = 0;
 	public count = 0;
 	public scan = 0;
@@ -96,6 +105,8 @@ export class MeshPages {
 	#revision = -1;
 	#catalogDirty = false;
 	#layoutsDirty = false;
+	#shadowLayout = false;
+	#coverage?: FrustumPages3;
 	#backendRevision = 0;
 	readonly #masks: number[] = [];
 	readonly #layoutRows = new Uint32Array(instanceLayouts.length);
@@ -112,11 +123,18 @@ export class MeshPages {
 		rows: MeshRows,
 		modelsReady: boolean,
 		backend?: GraphicsBackend,
-		coverage?: FrustumPages3
+		coverage?: FrustumPages3,
+		shadows = false
 	): void {
 		const scan = ++this.scan;
+		this.fixedCastersChanged = this.movingCastersChanged = false;
+		if (shadows !== this.#shadowLayout) {
+			this.#shadowLayout = shadows;
+			this.#layoutsDirty = true;
+		}
 		let count = 0;
 		let seen = 0;
+		let changes = 0;
 		for (const table of rows.query.tables) {
 			let layout = this.#layouts.get(table);
 			if (!layout) {
@@ -132,10 +150,14 @@ export class MeshPages {
 				let entry = this.pages.get(page);
 				if (!entry) {
 					const tag = this.registry.getComponentId(SpatialStatic);
+					const caster = this.registry.getComponentId(ShadowCaster3);
+					const receiver = this.registry.getComponentId(ShadowReceiver3);
 					entry = {
 						tableId: table.id,
 						pageId: page.id,
 						capacity: table.pageCapacity,
+						casts: caster !== NIL_ID && this.registry.hasComponentInTable(caster, table.id),
+						receives: receiver !== NIL_ID && this.registry.hasComponentInTable(receiver, table.id),
 						fixed: tag !== NIL_ID && this.registry.hasComponentInTable(tag, table.id),
 						ids: column<{ asset: Column }>(page, layout[1])!.asset,
 						position: column<VectorColumns>(page, layout[2])!,
@@ -167,6 +189,7 @@ export class MeshPages {
 						}
 					}
 				}
+				changes |= dirty;
 				entry.dirty = dirty;
 				entry.count = page.count;
 				entry.seen = scan;
@@ -179,8 +202,13 @@ export class MeshPages {
 		}
 
 		if (seen !== this.pages.size) {
+			changes |= Change.Membership;
 			for (const [page, entry] of this.pages) {
 				if (entry.seen !== scan) {
+					if (entry.casts) {
+						this.fixedCastersChanged ||= entry.fixed;
+						this.movingCastersChanged ||= !entry.fixed;
+					}
 					entry.count = 0;
 					this.#trackAssets(entry);
 					this.pages.delete(page);
@@ -197,12 +225,27 @@ export class MeshPages {
 			layoutChanged = this.#resolveLayouts(backend);
 		}
 		const { fixed, moving } = this;
+
+		// Camera movement changes hits, but the same index publication still covers
+		// the same pages. Reuse layer lists, caster counts and mesh padding together.
+		if (
+			!changes && !refresh && !layoutChanged &&
+			this.#coverage === coverage && this.coverageRevision === coverage?.revision
+		) {
+			fixed.changed = moving.changed = false;
+			this.dirtyCount = 0;
+			return;
+		}
+
+		this.#coverage = coverage;
+		this.coverageRevision = coverage?.revision;
 		const oldFixed = fixed.count;
 		const oldMoving = moving.count;
 		fixed.count = moving.count = 0;
 		fixed.pages.length = moving.pages.length = 0;
 		fixed.changed = moving.changed = refresh || layoutChanged;
 		let padding = 0;
+		this.casters = this.receivers = 0;
 		let detailed = 0;
 		let dirty = 0;
 		for (const page of this.pages.values()) {
@@ -213,6 +256,16 @@ export class MeshPages {
 				this.#measure(page);
 			}
 			page.boundsDirty ||= !!(page.dirty & (Change.Position | Change.Membership));
+			if (page.casts) {
+				this.casters += page.count;
+				if (page.dirty) {
+					this.fixedCastersChanged ||= page.fixed;
+					this.movingCastersChanged ||= !page.fixed;
+				}
+			}
+			if (page.receives) {
+				this.receivers += page.count;
+			}
 			if (page.scale || page.rotation || page.tint) {
 				detailed += page.count;
 			}
@@ -296,7 +349,8 @@ export class MeshPages {
 		for (const page of this.pages.values()) {
 			const fields = (page.rotation ? InstanceField.Rotation : 0) |
 				(page.scale ? InstanceField.Scale : 0) |
-				(page.tint ? InstanceField.Tint : 0);
+				(page.tint ? InstanceField.Tint : 0) |
+				(this.#shadowLayout && page.receives ? InstanceField.Receiver : 0);
 			if (!fields) {
 				continue;
 			}
@@ -317,7 +371,7 @@ export class MeshPages {
 		// Avoid separate upload buffers for a handful of simpler meshes when a
 		// populated format already covers all their fields. Position-only models
 		// always keep their separate fast path.
-		const combine = rows[union] >= MIN_SLAB_INSTANCES && detailed - rows[union] < MIN_SLAB_INSTANCES;
+		const combine = !(union & InstanceField.Receiver) && rows[union] >= MIN_SLAB_INSTANCES && detailed - rows[union] < MIN_SLAB_INSTANCES;
 		let changed = false;
 		this.layouts.length = masks.length;
 		for (let i = 0; i < masks.length; i++) {

@@ -22,7 +22,8 @@ export const Range = {
 	Radius: 8,
 	/** Selection result. -1 rejects the page, 0 uses chosen per row, positive values draw a single model. */
 	Model: 9,
-	Size: 10
+	Receiver: 10,
+	Size: 11
 } as const;
 export const Stat = { Count: 0, Attributes: 1, Tinted: 2, Mirrored: 3, Size: 4 } as const;
 export const State = { Changed: 0, Pages: 1, Layers: 2, Capture: 3, Size: 4 } as const;
@@ -238,6 +239,7 @@ export class InstancePartition {
 				const rotation = page[3];
 				const scale = page[4];
 				const tint = page[5];
+				const receives = !!ranges[p + Range.Receiver];
 				const rowStart = ranges[p + Range.RowStart];
 				const start = ranges[p + Range.Start];
 				const end = ranges[p + Range.End];
@@ -267,7 +269,7 @@ export class InstancePartition {
 					const layout = layouts[index];
 					if (layout.stride) {
 						const offset = attributeOffsets[index] + slot * layout.stride;
-						writePageAttributes(streams[target + 1], offset, length, layout, rotation, scale, tint);
+						writePageAttributes(streams[target + 1], offset, length, layout, rotation, scale, tint, receives);
 					}
 					continue;
 				}
@@ -297,7 +299,7 @@ export class InstancePartition {
 					const layout = layouts[model - 1];
 					const a = attributeOffsets[model - 1] + slot * layout.stride;
 					if (layout.stride) {
-						writeAttributes(attributes, a, layout, rotation, scale, tint, row);
+						writeAttributes(attributes, a, layout, rotation, scale, tint, row, receives);
 					}
 				}
 			}

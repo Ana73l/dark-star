@@ -31,7 +31,7 @@ const makeView = () => ({
 	layers: 1,
 	view: new Float32Array(VIEW_FLOATS),
 	viewRevision: 0,
-	viewFloats: 0
+	environmentFloats: 0
 });
 
 const snapshot = (world: World) => {
@@ -49,7 +49,7 @@ describe('Camera environment', () => {
 		const camera = makeView();
 		update(camera);
 		expect(camera.view[Offset.AmbientSky]).toBeCloseTo(0.08);
-		expect(camera.viewFloats).toBe(Offset.FogLayers);
+		expect(camera.environmentFloats).toBe(Offset.FogLayers);
 
 		await world.execute([EntityCommands], (commands) => {
 			commands.spawn([Environment3, Fog3], (region, fog) => {
@@ -60,7 +60,7 @@ describe('Camera environment', () => {
 		});
 		update(camera);
 		const revision = camera.viewRevision;
-		expect(camera.viewFloats).toBe(Offset.FogLayers + FOG_LAYER_FLOATS);
+		expect(camera.environmentFloats).toBe(Offset.FogLayers + FOG_LAYER_FLOATS);
 		expect(camera.view[Offset.FogLayers + 6]).toBeCloseTo(0.012);
 		update(camera);
 		expect(camera.viewRevision).toBe(revision);
@@ -73,7 +73,7 @@ describe('Camera environment', () => {
 		});
 		update(camera);
 		expect(camera.viewRevision).toBe(revision + 1);
-		expect(camera.viewFloats).toBe(Offset.FogLayers);
+		expect(camera.environmentFloats).toBe(Offset.FogLayers);
 		expect(camera.view[Offset.AmbientGround + 3]).toBe(0);
 	});
 
@@ -162,7 +162,7 @@ describe('Camera environment', () => {
 		snapshot(world)(camera);
 		expect(camera.view[Offset.AmbientGround + 3]).toBe(MAX_FOG_LAYERS);
 		expect(camera.view[Offset.AmbientHorizon + 3]).toBe(MAX_FOG_VOLUMES);
-		expect(camera.viewFloats).toBe(VIEW_FLOATS);
+		expect(camera.environmentFloats).toBe(Offset.ExtraDirections);
 		for (let i = 0; i < MAX_FOG_LAYERS; i++) {
 			expect(camera.view[Offset.FogLayers + i * FOG_LAYER_FLOATS + 6]).toBe(
 				MAX_FOG_LAYERS + 1 - i
@@ -202,7 +202,7 @@ describe('Camera environment', () => {
 		frustumPlanes(camera.planes, identity());
 		const update = snapshot(world);
 		update(camera);
-		expect(camera.viewFloats).toBe(Offset.FogLayers);
+		expect(camera.environmentFloats).toBe(Offset.FogLayers);
 		const boxes = query().with(Box3, Rotation3).select(write(Rotation3));
 		await world.execute([boxes], (rows) => {
 			for (const [, rotation] of rows) {

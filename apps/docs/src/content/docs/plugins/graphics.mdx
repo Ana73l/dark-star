@@ -559,9 +559,70 @@ await world.execute([EntityCommands], (commands) => {
 | `ShadowReceiver3` | Tag | Marks a mesh whose lit surfaces can receive shadows. |
 | `LightShadow3` | `mapSize: u16`, `depthBias`, `normalBias: f32` | Per-light map size limit in texels, depth comparison bias, and world-space normal offset. A size of zero inherits the world's setting. |
 
-Use `Light3` with one light kind and attach `LightShadow3` to a light that should produce shadows. Casting and receiving are independent. For example, terrain can receive a tree's shadow with just `ShadowReceiver3`, while the tree can carry both tags to shade the ground and receive shadows from nearby trees.
+Pair `Light3` with one light kind. A directional light shines along the local negative Z axis of its `Rotation3`, so changing its position has no effect. Use a second directional light for a softer fill from another angle.
 
-`@dark-star/render` registers the `ShadowSettings3` singleton for world-wide shadow quality. Systems can read and write these settings, but WebGPU and WebGL2 do not draw shadow maps yet.
+For a lamp, add `PointLight3` and `Position3`. A spotlight also needs `Rotation3` to aim its beam along local negative Z. Both kinds fade with the inverse square of distance and reach zero at `range`. Set `innerCone` and `outerCone` between zero and π radians. The beam fades between the two half-angles, or has a sharp edge when the angles are equal.
+
+A warm lamp can light a doorway while a cooler spotlight points straight down at the steps.
+
+```ts
+import { EntityCommands } from '@dark-star/ecs';
+import { Light3, PointLight3, SpotLight3 } from '@dark-star/graphics';
+import { Position3, Rotation3 } from '@dark-star/transforms3';
+
+await world.execute([EntityCommands], (commands) => {
+	commands.spawn([Light3, Position3, PointLight3], (light, position, lamp) => {
+		light.r = 1;
+		light.g = 0.6;
+		light.b = 0.3;
+		light.intensity = 8;
+		position.y = 2;
+		lamp.range = 6;
+	});
+
+	commands.spawn([Light3, Position3, Rotation3, SpotLight3], (light, position, rotation, spot) => {
+		light.r = 0.7;
+		light.g = 0.8;
+		light.b = 1;
+		light.intensity = 20;
+		position.y = 3;
+		position.z = 2;
+		rotation.x = -Math.SQRT1_2;
+		rotation.w = Math.SQRT1_2;
+		spot.range = 8;
+		spot.innerCone = Math.PI / 8;
+		spot.outerCone = Math.PI / 6;
+	});
+});
+```
+
+On both WebGPU and WebGL2, `@dark-star/render` selects up to eight directional lights and 64 point lights and spotlights combined per camera. A lamp outside the image can still illuminate a visible surface, so the renderer tests its entire range against the camera frustum. If more than 64 ranges intersect the frustum, the nearest light origins take priority. Add `RenderLayers` to restrict a light to cameras with an overlapping layer mask. Set `Light3.intensity` to zero to switch it off.
+
+Attach `LightShadow3` to the directional light that should cast shadows. Casting and receiving are independent. For example, terrain can receive a tree's shadow with just `ShadowReceiver3`, while the tree can carry both tags to shade the ground and receive shadows from nearby trees.
+
+Each camera draws shadows for the first active directional light on its layers with `LightShadow3`. Only that light is shadowed, so other directional lights, point lights and spotlights can still illuminate the surface. The renderer looks toward the light to find objects that can cast a shadow into each camera's view, even when the object itself is off screen. A tree's cutout leaves can cast shadows through an alpha mask. Blended surfaces do not cast shadows, and unlit surfaces ignore them.
+
+`@dark-star/render` registers the `ShadowSettings3` singleton with the Medium preset. Each camera gets its own shadow maps. A cascade covers part of the viewing distance, so nearby surfaces can have sharper shadows than distant ones.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `enabled` | `bool` | Switches shadow drawing on or off while keeping the other settings. |
+| `mapSize` | `u16` | Maximum edge length in texels for each map, up to 4096 and the device limit. |
+| `cascades` | `u8` | Number of depth ranges per camera, up to four. |
+| `distance` | `f32` | Farthest camera depth that receives shadows, in world units. The camera's far plane still applies. |
+| `filter` | `u8` | Choose `ShadowFilter.Hard`, `PCF2x2`, `PCF3x3`, or `PCF5x5`. Wider filters sample more neighboring texels. |
+
+Change quality before the renderer's `prepare` system to apply the settings on the same tick. The Low preset uses one 512 × 512 map per camera. High uses three 2048 × 2048 maps, while Ultra uses four 4096 × 4096 maps.
+
+```ts
+import { write } from '@dark-star/ecs';
+import { ShadowQuality, ShadowSettings3 } from '@dark-star/render';
+
+await world.execute([write(ShadowSettings3)], (settings) => {
+	Object.assign(settings, ShadowQuality.Low);
+	settings.distance = 30;
+});
+```
 
 ### Animation and particles
 

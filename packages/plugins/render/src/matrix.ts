@@ -4,6 +4,8 @@ import type { Bounds3 } from './model';
 
 const FRUSTUM_PLANE_COUNT = 6;
 const FLOATS_PER_PLANE = 4;
+const FRUSTUM_CORNERS = 8;
+const MIN_CORNER_DETERMINANT = 1e-6;
 
 /** @internal Storage for a frustum's plane normals and distances. */
 export const FRUSTUM_PLANE_FLOATS = FRUSTUM_PLANE_COUNT * FLOATS_PER_PLANE;
@@ -209,4 +211,56 @@ export const frustumPlanes = (out: Float32Array, matrix: Matrix): void => {
 		out[offset + 2] = z * inverse;
 		out[offset + 3] = (matrix[15] + sign * matrix[12 + axis]) * inverse;
 	}
+};
+
+/**
+ * Tests whether the previous spatial query contains the entire current camera
+ * frustum, including the radius allowed for indexed mesh centers in both.
+ *
+ * @remarks
+ * Intersect one plane from each opposing pair to obtain the eight corners.
+ * A convex query contains the entire volume if it contains every corner.
+ * Use the actual clipping planes so rounding of the far plane, changes in
+ * aspect ratio and orthographic zoom all follow the exact mesh tests.
+ * Fall back to a fresh query for ill-conditioned or non-finite intersections.
+ */
+export const containsFrustum = (outer: Float64Array, inner: Float32Array, padding: number): boolean => {
+	for (let corner = 0; corner < FRUSTUM_CORNERS; corner++) {
+		const a = (corner & 1) * FLOATS_PER_PLANE;
+		const b = (2 + ((corner >> 1) & 1)) * FLOATS_PER_PLANE;
+		const c = (4 + (corner >> 2)) * FLOATS_PER_PLANE;
+		const ax = inner[a];
+		const ay = inner[a + 1];
+		const az = inner[a + 2];
+		const bx = inner[b];
+		const by = inner[b + 1];
+		const bz = inner[b + 2];
+		const cx = inner[c];
+		const cy = inner[c + 1];
+		const cz = inner[c + 2];
+		const nx = by * cz - bz * cy;
+		const ny = bz * cx - bx * cz;
+		const nz = bx * cy - by * cx;
+		const determinant = ax * nx + ay * ny + az * nz;
+		if (!(Math.abs(determinant) > MIN_CORNER_DETERMINANT)) {
+			return false;
+		}
+
+		// Solve the three plane equations without allocating a matrix or vector.
+		const u = -(inner[a + 3] + padding) / determinant;
+		const v = -(inner[b + 3] + padding) / determinant;
+		const w = -(inner[c + 3] + padding) / determinant;
+		const x = nx * u + (cy * az - cz * ay) * v + (ay * bz - az * by) * w;
+		const y = ny * u + (cz * ax - cx * az) * v + (az * bx - ax * bz) * w;
+		const z = nz * u + (cx * ay - cy * ax) * v + (ax * by - ay * bx) * w;
+
+		for (let i = 0; i < outer.length; i += FLOATS_PER_PLANE) {
+			const distance = x * outer[i] + y * outer[i + 1] + z * outer[i + 2] + outer[i + 3];
+			if (!(distance + padding > 0)) {
+				return false;
+			}
+		}
+	}
+
+	return true;
 };

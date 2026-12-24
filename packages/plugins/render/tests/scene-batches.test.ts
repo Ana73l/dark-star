@@ -1,7 +1,10 @@
 import { AssetManager } from '@dark-star/assets';
 import { createWorld, Entity, EntityCommands, NIL_ID, query, write } from '@dark-star/ecs';
 import { Aabb3, Geometry3 } from '@dark-star/geometry3';
-import { Graphics, Mesh, RenderLayers, Tint } from '@dark-star/graphics';
+import {
+	ActiveCamera, Graphics, Mesh, OrthographicCamera3, RenderLayers,
+	ShadowCaster3, ShadowReceiver3, Tint
+} from '@dark-star/graphics';
 import {
 	FrustumQueryBatch3,
 	PackedGrid3,
@@ -16,11 +19,13 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { instanceVariant, TRANSLATION_VARIANT, ViewUniformOffset } from '../src/graphics/frame';
 import { InstanceArena } from '../src/graphics/instance-arena';
-import { frustumPlanes, FRUSTUM_PLANE_FLOATS, identity } from '../src/matrix';
+import {
+	compose, containsFrustum, frustumPlanes, FRUSTUM_PLANE_FLOATS, identity, multiply, perspective
+} from '../src/matrix';
 import { MeshSpatialSource } from '../src/mesh-spatial-source';
 import { AlphaMode, type ModelAsset } from '../src/model';
 import { registerModelLods } from '../src/model-lods';
-import { meshes } from '../src/renderer.resource';
+import { cameras, meshes } from '../src/renderer.resource';
 import { CameraView } from '../src/scene/camera-view';
 import { InstanceExtraction } from '../src/scene/instance-extraction';
 import { Range } from '../src/scene/instance-partition';
@@ -28,6 +33,8 @@ import { LocalExtraction, preferLocalPacking } from '../src/scene/local-extracti
 import { MeshPages } from '../src/scene/mesh-pages';
 import { pageLod } from '../src/scene/page-visibility';
 import { SceneBatches } from '../src/scene/scene-batches';
+import { ShadowQuality } from '../src/shadow-settings3.singleton';
+import { DirectionalShadows } from '../src/shadows/directional-shadows';
 
 const gridOptions = {
 	cellSize: 1,
@@ -76,7 +83,203 @@ const model = (alphaMode: AlphaMode = AlphaMode.Opaque): ModelAsset => {
 	};
 };
 
+describe('directional shadow extraction', () => {
+	it('culls from the light, respects layers, and reuses depth until a caster moves', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		const spatial = spatialIndex3(PackedGrid3, gridOptions, MeshSpatialSource);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.addPlugin(Spatial3([spatial]))
+			.build();
+		world.revisions.enable();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(
+				[ActiveCamera, Position3, Rotation3, OrthographicCamera3, RenderLayers],
+				(p, q, lens, layers) => {
+					p.z = 4;
+					q.w = 1;
+					lens.height = 2;
+					lens.near = 0.1;
+					lens.far = 8;
+					layers.mask = 1;
+				}
+			);
+			commands.spawn([Position3, Mesh, ShadowReceiver3], (_, mesh) => {
+				mesh.asset = shape;
+			});
+			commands.spawn(2, [Position3, Mesh, ShadowCaster3, RenderLayers], (p, mesh, layers, row) => {
+				p.x = p.z = 2;
+				mesh.asset = shape;
+				layers.mask = row + 1;
+			});
+		});
+		await world.tick();
+
+		const pages = new MeshPages(store, world.registry);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		view.width = view.height = 64;
+		const [camera] = cameras.resolve(world);
+		view.updateCamera(camera, 0);
+		const shadows = new DirectionalShadows();
+		const light = Float32Array.of(Math.SQRT1_2, 0, Math.SQRT1_2);
+		const sun = { size: 256, depthBias: 0, normalBias: 0 };
+		const visibility = new FrustumQueryBatch3();
+		const update = () => {
+			const queries = [view];
+			shadows.prepare(view, light, sun, ShadowQuality.Low, queries);
+			visibility.prepare(world.resources.get(spatial), queries);
+			visibility.finish();
+			pages.update(meshes.resolve(world), false, undefined, visibility.result(0), true);
+			shadows.collect(pages, view, visibility);
+			return shadows.cascades[0];
+		};
+
+		const cascade = update();
+		expect(shadows.size).toBe(256);
+		expect(cascade.index).toBe(1);
+		expect(cascade.moving.batches[0].count).toBe(1);
+		expect(cascade.dirty).toBe(true);
+		expect(update().dirty).toBe(false);
+
+		const receivers = query().with(ShadowReceiver3, Position3).select(write(Position3));
+		await world.execute([receivers], (rows) => {
+			for (const [, p] of rows) {
+				p.x[0] = 0.2;
+			}
+		});
+		await world.tick();
+		expect(update().dirty).toBe(false);
+
+		const casters = query().with(ShadowCaster3, Position3).select(write(Position3));
+		await world.execute([casters], (rows) => {
+			for (const [, p] of rows) {
+				p.y[0] = 7;
+			}
+		});
+		await world.tick();
+		expect(update().dirty).toBe(true);
+		expect(cascade.moving.batches).toHaveLength(0);
+		expect(update().dirty).toBe(false);
+	});
+
+	it('packs the receiver flag per instance even when the asset is shared across worker ranges', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		await using world = await createWorld().addPlugin(Transforms3).addPlugin(Graphics).build();
+		world.revisions.enable();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(50_000, [Mesh, Position3], (mesh, p) => {
+				mesh.asset = shape;
+				p.x = -0.5;
+			});
+			commands.spawn(50_000, [Mesh, Position3, ShadowReceiver3], (mesh, p) => {
+				mesh.asset = shape;
+				p.x = 0.5;
+			});
+		});
+
+		const pages = new MeshPages(store, world.registry);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		frustumPlanes(view.planes, identity());
+		vi.spyOn(view, 'changed', 'get').mockReturnValue(true);
+		const update = extractionFrames(new InstanceExtraction(), pages, meshes.resolve(world), [view], true);
+		// The first incremental frame establishes the visible count for the worker cutoff.
+		expect(update()).toBe(0);
+		expect(update()).toBeGreaterThan(1);
+		const batch = view.batches[0];
+		expect(batch.count).toBe(100_000);
+		expect(batch.layout.receiver).toBe(0);
+		let mismatches = 0;
+		for (let i = 0; i < batch.count; i++) {
+			mismatches += Number(batch.attributes.data[i] !== Number(batch.positions.data[3 * i] > 0));
+		}
+		expect(mismatches).toBe(0);
+	});
+});
+
 describe('persistent scene batches', () => {
+	it('reuses spatial candidates across small camera moves while drawing the exact view', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		const spatial = spatialIndex3(PackedGrid3, gridOptions, MeshSpatialSource);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.addPlugin(Spatial3([spatial]))
+			.build();
+		world.revisions.enable();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([ActiveCamera, Position3, Rotation3, OrthographicCamera3], (p, q, lens) => {
+				p.z = 4;
+				q.w = 1;
+				lens.height = 2;
+				lens.near = 0.1;
+				lens.far = 8;
+			});
+			commands.spawn(3, [Mesh, Position3, SpatialStatic], (mesh, p, row) => {
+				mesh.asset = shape;
+				p.x = [0, 1.08, 1.4][row];
+			});
+		});
+		await world.tick();
+
+		const pages = new MeshPages(store, world.registry);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		view.width = view.height = 64;
+		const visibility = new FrustumQueryBatch3();
+		const index = world.resources.get(spatial);
+		const rows = meshes.resolve(world);
+		const [camera] = cameras.resolve(world);
+		const update = () => {
+			view.updateCamera(camera, 0);
+			visibility.prepare(index, [view.spatialQuery()]);
+			visibility.finish();
+			const hits = visibility.result(0);
+			pages.update(rows, false, undefined, hits);
+			view.scene.update(view.planes, view.layers, view.changed, undefined, undefined, hits);
+			return view.batches[0]?.count ?? 0;
+		};
+		const move = query()
+			.with(ActiveCamera, Position3, Rotation3, OrthographicCamera3)
+			.select(write(Position3), write(Rotation3), write(OrthographicCamera3));
+		const look = async (x: number, height: number, yaw = 0) => {
+			await world.execute([move], (batches) => {
+				for (const [, p, q, lens] of batches) {
+					p.x[0] = x;
+					q.y[0] = Math.sin(yaw / 2);
+					q.w[0] = Math.cos(yaw / 2);
+					lens.height[0] = height;
+				}
+			});
+			return update();
+		};
+
+		// Once the mesh radius is known, the second mesh is inside the
+		// spatial margin but outside the camera until it moves right.
+		expect(update()).toBe(1);
+		expect(update()).toBe(1);
+		const reset = vi.spyOn(visibility.result(0), 'reset');
+		expect(await look(0.02, 2)).toBe(2);
+		expect(await look(0, 2, 0.001)).toBe(1);
+		expect(reset).not.toHaveBeenCalled();
+		expect(pages.fixed.changed).toBe(false);
+		expect(pages.dirtyCount).toBe(0);
+
+		expect(await look(0, 3)).toBe(3);
+		expect(await look(0, 2)).toBe(1);
+		expect(await look(3, 2)).toBe(0);
+		expect(await look(0, 2, Math.PI)).toBe(0);
+		expect(reset).toHaveBeenCalledTimes(4);
+	});
+
 	it('shares a compatible slab for small groups and repacks unchanged meshes when the format changes', async () => {
 		using assets = new AssetManager('https://example.test/');
 		const store = assets.addLoaders({ mesh: { load: async () => model() } });
@@ -1161,7 +1364,8 @@ function extractionFrames(
 	plan: InstanceExtraction,
 	pages: MeshPages,
 	rows: ReturnType<typeof meshes.resolve>,
-	cameras: CameraView[]
+	cameras: CameraView[],
+	shadows = false
 ) {
 	const worker = new InstanceExtraction();
 	const sync = () => {
@@ -1170,12 +1374,11 @@ function extractionFrames(
 			worker.applyChanges(structuredClone(change));
 		}
 	};
-	const light = new Float32Array(6);
 	return (views = cameras) => {
-		pages.update(rows, false);
+		pages.update(rows, false, undefined, undefined, shadows);
 		plan.prepare(pages, rows, views, 8);
 		for (const view of views) {
-			view.prepareScene(light, 0, undefined, !!plan.layers);
+			view.prepareScene(undefined, !!plan.layers);
 		}
 
 		// Count in reverse order and pack in forward order, just as independent jobs can.
@@ -1194,6 +1397,29 @@ function extractionFrames(
 }
 
 describe('page visibility', () => {
+	it('checks the expanded perspective corners when a camera turns near large meshes', () => {
+		const projection = identity();
+		perspective(projection, 1, Math.PI / 2, 0.1, 10);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, projection);
+		const cached = Float64Array.from(planes);
+		for (let i = 3; i < cached.length; i += 4) {
+			cached[i] += 0.2;
+		}
+
+		const rotation = identity();
+		const rotated = identity();
+		compose(rotation, 0, 0, 0, 0, Math.sin(0.005), 0, Math.cos(0.005));
+		multiply(rotated, projection, rotation);
+		frustumPlanes(planes, rotated);
+		expect(containsFrustum(cached, planes, 0)).toBe(true);
+		expect(containsFrustum(cached, planes, 5)).toBe(false);
+
+		// A degenerate near/far intersection cannot prove containment.
+		planes.fill(0, 16);
+		expect(containsFrustum(cached, planes, 0)).toBe(false);
+	});
+
 	it('uses the coarser LOD at exact thresholds and falls back for a straddling box', () => {
 		const selection = {
 			base: 1,

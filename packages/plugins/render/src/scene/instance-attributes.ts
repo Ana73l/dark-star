@@ -20,8 +20,12 @@ export const writeAttributes = (
 	rotation: MeshBatch[3] | undefined,
 	scale: MeshBatch[4] | undefined,
 	tint: MeshBatch[5] | undefined,
-	row: number
+	row: number,
+	receives = false
 ): void => {
+	if (layout.receiver >= 0) {
+		attributes[start + layout.receiver] = Number(receives);
+	}
 	if (layout.rotation >= 0) {
 		if (rotation) {
 			attributes[start] = rotation.x[row];
@@ -88,9 +92,15 @@ export const writePageAttributes = (
 	layout: InstanceLayout,
 	rotation: MeshBatch[3] | undefined,
 	scale: MeshBatch[4] | undefined,
-	tint: MeshBatch[5] | undefined
+	tint: MeshBatch[5] | undefined,
+	receives = false
 ): void => {
 	const { stride } = layout;
+	if (layout.receiver >= 0) {
+		for (let row = 0; row < count; row++) {
+			attributes[start + layout.receiver + row * stride] = Number(receives);
+		}
+	}
 	if (layout.rotation >= 0) {
 		let offset = start + layout.rotation;
 		if (rotation) {

@@ -3,18 +3,16 @@ import { assert, Entity, query, read, type EntityId, type ParametersOf, type Wor
 import {
 	ActiveCamera,
 	CameraViewport,
-	DirectionalLight3,
-	Light3,
 	Mesh,
 	OrthographicCamera3,
 	PerspectiveCamera3,
 	RenderLayers,
 	Tint
 } from '@dark-star/graphics';
-import type { FrustumQueryBatch3 } from '@dark-star/spatial';
+import type { FrustumQueryBatch3, FrustumView3 } from '@dark-star/spatial';
 import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
-import { ViewUniformOffset, type Frame } from './graphics/frame';
+import type { Frame } from './graphics/frame';
 import { ModelUploads } from './graphics/model-uploads';
 import { createWebGl2 } from './graphics/webgl2/backend';
 import { createWebGpu } from './graphics/webgpu/backend';
@@ -22,9 +20,11 @@ import { registerRenderAssets } from './loaders/render-assets';
 import type { ModelAsset } from './model';
 import type { ModelLods } from './model-lods';
 import { RenderBackend, type RenderOptions } from './render-options';
+import { DirectionalShadows, type ShadowSettings } from './shadows/directional-shadows';
 import { CameraView } from './scene/camera-view';
 import { SceneEnvironment, type EnvironmentAccess, type EnvironmentRows } from './scene/environment';
 import type { InstanceExtraction } from './scene/instance-extraction';
+import { SceneLights, type DirectionalRows, type LocalRows } from './scene/lights';
 import { MeshPages } from './scene/mesh-pages';
 import { SceneBatches } from './scene/scene-batches';
 
@@ -55,14 +55,7 @@ export const meshes = query()
 		read(RenderLayers)
 	);
 
-/** @internal */
-export const lights = query()
-	.with(DirectionalLight3, Light3, Rotation3)
-	.select(read(Light3), read(Rotation3));
-
 type Rows<T> = ParametersOf<[T]>[0];
-
-const LIGHT_INPUTS = 6;
 
 export type CameraPage = Rows<typeof cameras> extends Iterable<infer T> ? T : never;
 
@@ -88,10 +81,9 @@ export class Renderer implements Disposable {
 	readonly #frame: CameraFrame = { width: 0, height: 0, fullscreen: false, views: [] };
 	#cameraScan = 0;
 
-	readonly #lightInputs = new Float64Array(LIGHT_INPUTS).fill(NaN);
-	readonly #light = new Float32Array(ViewUniformOffset.Ray - ViewUniformOffset.LightDirection);
+	readonly #lights = new SceneLights();
 	readonly #environment = new SceneEnvironment();
-	#lightRevision = 0;
+	readonly #queries: FrustumView3[] = [];
 	readonly #modelReady = (model: ModelAsset) => this.#uploads?.ready(model) === true;
 
 	#started = 0;
@@ -148,8 +140,12 @@ export class Renderer implements Disposable {
 	public prepare(
 		cameraRows: Rows<typeof cameras>,
 		regions: EnvironmentRows,
-		effects: EnvironmentAccess
-	): readonly CameraView[] {
+		effects: EnvironmentAccess,
+		directions: DirectionalRows,
+		local: LocalRows,
+		settings: ShadowSettings,
+		spatialRevision?: number
+	): readonly FrustumView3[] {
 		this.cpuMilliseconds = 0;
 		this.#started = performance.now();
 		const uploads = this.#uploads;
@@ -157,6 +153,7 @@ export class Renderer implements Disposable {
 		const frame = this.#frame;
 		const { views } = frame;
 		views.length = 0;
+		this.#queries.length = 0;
 
 		if (!uploads || !canvas || canvas.width === 0 || canvas.height === 0) {
 			return views;
@@ -230,14 +227,32 @@ export class Renderer implements Disposable {
 			views.sort((a, b) => a.order - b.order || Number(a.entity - b.entity));
 		}
 
-		return views;
+		const lights = this.#lights;
+		const queries = this.#queries;
+		const stableIndex = spatialRevision !== undefined && spatialRevision === this.#pages.coverageRevision;
+		queries.length = views.length;
+		for (let i = 0; i < views.length; i++) {
+			const view = views[i];
+			queries[i] = stableIndex ? view.spatialQuery() : view;
+			lights.update(view, directions, local);
+			if (lights.casts && settings.enabled && settings.distance > view.near &&
+				settings.distance > 0 && settings.mapSize && settings.cascades) {
+				view.shadows ??= new DirectionalShadows();
+				view.shadows.prepare(
+					view, lights.directions, lights.sun, settings, queries, uploads.backend.maxShadowMapSize
+				);
+			} else {
+				view.shadows = undefined;
+			}
+		}
+
+		return queries;
 	}
 
 	/** Consume the prepared camera snapshot and any completed per-view page results. */
 	public extract(
 		extraction: InstanceExtraction,
 		meshRows: Rows<typeof meshes>,
-		lightRows: Rows<typeof lights>,
 		visibility?: FrustumQueryBatch3
 	): void {
 		const uploads = this.#uploads;
@@ -251,11 +266,10 @@ export class Renderer implements Disposable {
 		const modelsReady = uploads.advance();
 		// All cameras query the same index and category mask. Page coverage
 		// includes misses, so one completed view suffices for the next frame.
-		this.#pages.update(meshRows, modelsReady, uploads.backend, visibility?.result(0));
+		this.#pages.update(
+			meshRows, modelsReady, uploads.backend, visibility?.result(0), this.#queries.length > views.length
+		);
 		extraction.prepare(this.#pages, meshRows, views, this.world.threads.ecsCount, visibility);
-		if (this.#prepareLight(lightRows)) {
-			this.#lightRevision++;
-		}
 
 		for (let index = 0; index < views.length; index++) {
 			const view = views[index];
@@ -272,12 +286,8 @@ export class Renderer implements Disposable {
 					break;
 				}
 			}
-			view.prepareScene(
-				this.#light,
-				this.#lightRevision,
-				visibility?.result(index),
-				!!extraction.layers
-			);
+			view.shadows?.collect(this.#pages, view, visibility);
+			view.prepareScene(visibility?.result(index), !!extraction.layers);
 		}
 	}
 
@@ -307,6 +317,10 @@ export class Renderer implements Disposable {
 			}
 		}
 		this.cpuMilliseconds = performance.now() - this.#started;
+	}
+
+	public get shadowGpuMilliseconds(): number | undefined {
+		return this.#uploads?.backend.shadowGpuMilliseconds;
 	}
 
 	public get gpuMilliseconds(): number | undefined {
@@ -344,55 +358,14 @@ export class Renderer implements Disposable {
 		}
 		this.#cameras.clear();
 		this.#frame.views.length = 0;
+		this.#queries.length = 0;
 		uploads?.clear();
 		uploads?.backend[Symbol.dispose]();
 	}
 
-	#prepareLight(rows: Rows<typeof lights>): boolean {
-		for (const [count, colors, rotation] of rows) {
-			if (count === 0) {
-				continue;
-			}
-
-			const x = rotation.x[0];
-			const y = rotation.y[0];
-			const z = rotation.z[0];
-			const w = rotation.w[0];
-			const intensity = colors.intensity[0];
-
-			return this.#writeLight(
-				2 * (x * z + w * y),
-				2 * (y * z - w * x),
-				1 - 2 * (x * x + y * y),
-				colors.r[0] * intensity,
-				colors.g[0] * intensity,
-				colors.b[0] * intensity
-			);
-		}
-
-		return this.#writeLight(0, 0, 1, 0, 0, 0);
-	}
-
-	#writeLight(x: number, y: number, z: number, r: number, g: number, b: number): boolean {
-		const inputs = [x, y, z, r, g, b];
-
-		if (this.#lightInputs.every((value, index) => value === inputs[index])) {
-			return false;
-		}
-
-		this.#lightInputs.set(inputs);
-		this.#light[0] = x;
-		this.#light[1] = y;
-		this.#light[2] = z;
-		this.#light[4] = r;
-		this.#light[5] = g;
-		this.#light[6] = b;
-
-		return true;
-	}
-
 	#release(model: ModelAsset): void {
 		for (const view of this.#cameras.values()) {
+			view.shadows?.release(model);
 			view.release(model);
 		}
 		this.#uploads?.release(model);

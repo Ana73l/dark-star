@@ -230,7 +230,7 @@ export class LocalExtraction {
 			positions[k + 1] = py;
 			positions[k + 2] = pz;
 			if (layout.stride) {
-				writeAttributes(batch.attributes.data, slot * layout.stride, layout, rotation, scale, tint, row);
+				writeAttributes(batch.attributes.data, slot * layout.stride, layout, rotation, scale, tint, row, page.receives);
 			}
 			if (detailed) {
 				totals[base + Stat.Attributes]++;
@@ -275,7 +275,7 @@ export class LocalExtraction {
 		}
 
 		if (layout.stride) {
-			writePageAttributes(batch.attributes.data, start * layout.stride, count, layout, rotation, scale, tint);
+			writePageAttributes(batch.attributes.data, start * layout.stride, count, layout, rotation, scale, tint, page.receives);
 		}
 		if (scale) {
 			totals[base + Stat.Mirrored] += countMirrored(scale, count);

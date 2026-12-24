@@ -1,7 +1,9 @@
 import { AlphaMode } from '../../model';
-import { MAX_FOG_LAYERS, MAX_FOG_VOLUMES } from '../frame';
+import { MAX_DIRECTIONAL_LIGHTS, MAX_FOG_LAYERS, MAX_FOG_VOLUMES, MAX_LOCAL_LIGHTS } from '../frame';
 import { MeshAttribute, type MeshShader } from '../mesh-layout';
+import { ShadowPass } from '../../shadows/directional-shadows';
 import { environmentShader } from './environment';
+import { lightingShader } from './lighting';
 
 const glUniforms = `
 	struct FogLayer {
@@ -15,6 +17,15 @@ const glUniforms = `
 		vec4 rotation;
 		vec4 color;
 	};
+	struct DirectionalLight {
+		vec4 axis;
+		vec4 energy;
+	};
+	struct LocalLight {
+		vec4 position;
+		vec4 energy;
+		vec4 axis;
+	};
 	layout(std140) uniform View {
 		mat4 viewProjection;
 		vec4 eye;
@@ -26,6 +37,8 @@ const glUniforms = `
 		vec4 ambientHorizon;
 		FogLayer fogLayers[${MAX_FOG_LAYERS}];
 		FogVolume fogVolumes[${MAX_FOG_VOLUMES}];
+		DirectionalLight extraDirections[${MAX_DIRECTIONAL_LIGHTS - 1}];
+		LocalLight localLights[${MAX_LOCAL_LIGHTS}];
 	};
 
 	layout(std140) uniform Draw {
@@ -51,6 +64,10 @@ export const GL_TEXTURE_NAMES = [
 const glVertex = `
 	layout(location=0) in vec3 position;
 	out vec3 vWorld;
+#if RECEIVE_SHADOW
+	layout(location=9) in float receives;
+	flat out float vReceives;
+#endif
 #if !UNLIT
 	layout(location=1) in vec3 normal;
 	out vec3 vNormal;
@@ -99,6 +116,9 @@ const glVertex = `
 #endif
 		gl_Position = viewProjection * vec4(world, 1.0);
 		vWorld = world;
+#if RECEIVE_SHADOW
+		vReceives = receives;
+#endif
 #if !UNLIT
 #if IDENTITY_NODE
 		vec3 localNormal = normal;
@@ -141,7 +161,45 @@ const glSrgb = `
 const glFragment = `
 	${environmentShader}
 	in vec3 vWorld;
+#if RECEIVE_SHADOW
+	flat in float vReceives;
+	layout(std140) uniform Shadows {
+		mat4 sunMatrix[4];
+		vec4 splits;
+		vec4 params;
+	};
+	uniform highp sampler2DArrayShadow shadowMaps;
+
+	float visibility(vec3 n) {
+		float depth = dot(vWorld - eye.xyz, cameraRay.xyz);
+		if (vReceives < 0.5 || depth > splits.w) {
+			return 1.0;
+		}
+		int layer = depth <= splits.x ? 0 : depth <= splits.y ? 1 : depth <= splits.z ? 2 : 3;
+		vec3 coord = (sunMatrix[layer] * vec4(vWorld + n * params.y, 1.0)).xyz * 0.5 + 0.5;
+		if (any(lessThan(coord, vec3(0.0))) || any(greaterThan(coord, vec3(1.0)))) {
+			return 1.0;
+		}
+		// A linear comparison sampler filters four depth tests in one lookup.
+		// Snap hard shadows to a texel center so they use only one result.
+		if (params.w < 2.0) {
+			vec2 uv = params.w < 1.0 ? (floor(coord.xy / params.z) + 0.5) * params.z : coord.xy;
+			return texture(shadowMaps, vec4(uv, float(layer), coord.z - params.x));
+		}
+		int width = params.w < 3.0 ? 3 : 5;
+		float center = float(width - 1) * 0.5;
+		float sum = 0.0;
+		for (int y = 0; y < width; ++y) {
+			for (int x = 0; x < width; ++x) {
+				vec2 uv = coord.xy + (vec2(x, y) - center) * params.z;
+				sum += texture(shadowMaps, vec4(uv, float(layer), coord.z - params.x));
+			}
+		}
+		return sum / float(width * width);
+	}
+#endif
 #if !UNLIT
+	${lightingShader}
 	in vec3 vNormal;
 #endif
 #if UV0
@@ -227,24 +285,22 @@ const glFragment = `
 #else
 		float metallic = clamp(factors.x, 0.0, 1.0);
 		float roughness = clamp(factors.y, 0.045, 1.0);
-		vec3 v = normalize(eye.xyz - vWorld);
-		vec3 h = normalize(v + light.xyz);
-		float nl = max(dot(n, light.xyz), 0.0);
-		float nv = max(dot(n, v), 0.001);
-		float nh = max(dot(n, h), 0.0);
-		float vh = max(dot(v, h), 0.0);
-		float a2 = roughness * roughness * roughness * roughness;
-		float d = nh * nh * (a2 - 1.0) + 1.0;
-		float distribution = a2 / (3.141593 * d * d);
-		float k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
-		float g = (nl / max(nl * (1.0 - k) + k, 0.001)) * (nv / max(nv * (1.0 - k) + k, 0.001));
-		vec3 f0 = mix(vec3(0.04), color.rgb, metallic);
-		vec3 f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
-		vec3 diffuse = (1.0 - f) * (1.0 - metallic) * color.rgb / 3.141593;
-		vec3 direct = (diffuse + distribution * g * f / max(4.0 * nv * nl, 0.001)) * radiance.rgb * nl;
+		SurfaceLighting s = surfaceLighting(n, vWorld, color.rgb, metallic, roughness);
+		vec3 direct = vec3(0.0);
+		if (light.w > 0.0) {
+			direct = directLight(s, light.xyz, radiance.rgb);
+#if RECEIVE_SHADOW
+			direct *= visibility(n);
+#endif
+		}
+		if (light.w > 1.0 || radiance.w > 0.0) {
+			direct += additionalLights(s, vWorld);
+		}
 		outColor = vec4(direct + color.rgb * ambientLight(n) * occlusion + emitted, alpha);
 #endif
+#if !DEPTH_ONLY
 		outColor.rgb = applyFog(outColor.rgb, vWorld);
+#endif
 #if DIRECT_COLOR
 		outColor.rgb = encodeSrgb(outColor.rgb);
 #endif
@@ -256,12 +312,15 @@ const textureDefines = ['BASE', 'METAL', 'NORMAL', 'OCCLUSION', 'EMISSIVE'] as c
 /** Builds GLSL from the same material and attribute choices used by WebGPU. */
 export const webGlShaders = (
 	shader: MeshShader,
-	direct: boolean
+	direct: boolean,
+	pass: ShadowPass = ShadowPass.Off
 ): { vertex: string; fragment: string } => {
 	const hasAttribute = (slot: number) => Number((shader.attributes & (1 << slot)) !== 0);
 	const prefix = `#version 300 es
 	precision highp float;
-	#define UNLIT ${Number(shader.unlit)}
+	#define UNLIT ${Number(shader.unlit || pass === ShadowPass.Depth)}
+	#define DEPTH_ONLY ${Number(pass === ShadowPass.Depth)}
+	#define RECEIVE_SHADOW ${Number(pass === ShadowPass.Receive)}
 	#define TRANSLATION_ONLY ${Number(!!shader.translationOnly)}
 	#define IDENTITY_NODE ${Number(shader.identityNode)}
 	#define DIRECT_COLOR ${Number(direct)}

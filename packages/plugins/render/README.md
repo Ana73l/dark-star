@@ -273,7 +273,15 @@ Attach or detach `ActiveCamera` to switch views at runtime. Visibility, model LO
 
 ## Lighting and fog
 
-The renderer resolves lighting and fog independently for each camera on WebGPU and WebGL2. Group shared settings on an `Environment3` entity and set its `weight` to `1`. A weather system can fade them in by changing that weight before `renderer.prepare`.
+The renderer resolves lighting and fog independently for each camera on WebGPU and WebGL2. Pair `Light3` with one of these components.
+
+- `DirectionalLight3` uses `Rotation3` for sunlight or fill light.
+- `PointLight3` radiates from `Position3` in every direction.
+- `SpotLight3` uses `Position3` and `Rotation3` to aim a beam along local negative Z. Its inner and outer half-angles are in radians.
+
+Point lights and spotlights fade with the inverse square of distance and reach zero at their range. Each camera accepts up to eight directional lights and the 64 nearest point lights and spotlights whose ranges intersect its frustum. Attach `RenderLayers` to restrict a light to cameras with a matching layer. Set `Light3.intensity` to zero to disable the light.
+
+Group shared settings on an `Environment3` entity and set its `weight` to `1`. A weather system can fade them in by changing that weight before `renderer.prepare`.
 
 - Pair `AmbientLight3` with `Light3` for uniform illumination. Add `HemisphereLight3` for a separate ground color and `AmbientHorizon3` to control the light on vertical surfaces.
 - Add `Fog3` for linear, exponential or squared exponential distance fog. Combine exponential fog with `HeightFog3` for denser air at low elevations.
@@ -285,7 +293,26 @@ Camera effects override shared settings. For example, a minimap can use `FogMode
 
 ## Shadow settings
 
-`Render` registers one `ShadowSettings3` singleton per world with the `ShadowQuality.Medium` preset. A settings menu can read or change it without editing lights or mesh entities. The settings and tags are available to ECS systems now. Neither graphics backend draws shadow maps yet.
+`Render` registers one `ShadowSettings3` singleton per world with the `ShadowQuality.Medium` preset. Both WebGL2 and WebGPU draw cascaded shadows for the first active directional light with `LightShadow3` on each camera's layers. Add `ShadowCaster3` to meshes that block the light and `ShadowReceiver3` to surfaces that should show the shadow. A tree can have both tags while the ground only needs to receive shadows.
+
+```ts
+import { EntityCommands } from '@dark-star/ecs';
+import { DirectionalLight3, Light3, LightShadow3 } from '@dark-star/graphics';
+import { Rotation3 } from '@dark-star/transforms3';
+
+await world.execute([EntityCommands], (commands) => {
+	commands.spawn([DirectionalLight3, Light3, Rotation3, LightShadow3], (light, rotation, shadow) => {
+		light.r = light.g = light.b = 1;
+		light.intensity = 3;
+		rotation.x = -Math.sin(Math.PI / 8);
+		rotation.w = Math.cos(Math.PI / 8);
+		shadow.depthBias = 0.00035;
+		shadow.normalBias = 0.035;
+	});
+});
+```
+
+The renderer compares each receiver against the nearest surface seen by the light. Increase `depthBias` in normalized depth units or `normalBias` in world units if a surface shades itself in stripes. Too much bias separates a shadow from the object casting it. A light's `mapSize` limits the world setting when positive. Zero inherits the world setting.
 
 | Preset | Map edge (texels) | Cascades | Distance (world units) | Filter |
 | --- | ---: | ---: | ---: | --- |
@@ -308,7 +335,11 @@ await world.execute([write(ShadowSettings3)], (shadows) => {
 const enabled = await world.execute([read(ShadowSettings3)], (shadows) => shadows.enabled);
 ```
 
-Changing only `enabled` preserves the custom `distance`, `mapSize`, `cascades` and `filter` values. Applying a preset replaces all five fields.
+Changing only `enabled` preserves the custom `distance`, `mapSize`, `cascades` and `filter` values. Applying a preset replaces all five fields. Each camera divides the range from its near plane to the smaller of `distance` and its far plane into up to four cascades. Each map is capped at 4096 texels per edge and the device limit. Setting `enabled` to false releases the maps on the next draw.
+
+Each cascade checks the camera's render layers and searches toward the light for casters outside the camera view. With a spatial index, the renderer submits these frustums alongside the camera queries. Projected LODs use the size of the caster in shadow texels, while distance LODs use their configured camera distances. Opaque and alpha-masked surfaces cast shadows. Blended surfaces do not cast. Shadows affect only the selected light. Other light sources, ambient illumination and emissive materials remain visible.
+
+A stationary view can reuse its maps while the light and casters stay still. Mark fixed casters with `SpatialStatic` to let the renderer cache their depth separately when moving casters share a cascade. A mixed cascade can use one additional depth layer. At four bytes per texel, the primary maps alone take about 1, 8, 48, or 256 MiB per camera from Low through Ultra.
 
 ## Backends and models
 
@@ -316,7 +347,7 @@ Changing only `enabled` preserves the custom `distance`, `mapSize`, `cascades` a
 
 Set `clearColor` to a linear RGB triple with channels between 0 and 1. Pass `after: [updateCamera, updateEffects]` to wait for those registered systems before capturing the scene. When a system queues spawns or removals that should appear in the same frame, commit them before the renderer runs.
 
-Keep the plugin returned by `const renderer = Render({ canvas, profile: true })` and call `renderer.stats(world)` after building the world. The returned object updates each frame. `cpuMilliseconds` measures elapsed time from camera preparation through submission, including worker waits. With profiling enabled, `gpuMilliseconds` reports the latest completed render pass sample when the device supports timer queries. `countInstances(assetId)` counts the instances selected for that model across all views after LOD selection.
+Keep the plugin returned by `const renderer = Render({ canvas, profile: true })` and call `renderer.stats(world)` after building the world. The returned object updates each frame. `cpuMilliseconds` measures elapsed time from camera preparation through submission, including worker waits. With profiling enabled, `gpuMilliseconds` reports the latest completed main pass sample when the device supports timer queries. `shadowGpuMilliseconds` reports the depth passes separately and returns zero on frames that skip those passes. `countInstances(assetId)` counts the instances selected for that model across all views after LOD selection.
 
 WebGL2 draws directly to the canvas when the scene can use an opaque pass. When visible primitives need alpha blending, it blends in linear color and stores the result in an sRGB framebuffer. The optional `webglMultiDraw: true` setting groups compatible opaque draws on browsers that expose instanced multi-draw with base offsets. Its performance depends on the graphics driver, so measure it on the target device before enabling it.
 
@@ -326,7 +357,7 @@ Set `webgpuOcclusion: true` to let WebGPU test opaque batches against a large op
 
 WebGPU uses the maximum 2D texture dimensions reported by the selected adapter. A model whose texture exceeds the active device's limit stays hidden and the renderer reports the upload error. Other models continue to draw.
 
-The renderer loads glTF 2.0 and GLB triangle models, resolves their selected scene's node hierarchy, and batches entities that share a model. The drawing path supports perspective and orthographic cameras, instance transforms and tint, textured metallic-roughness and unlit materials, alpha masks and blending, and a directional light. Tint alpha participates in alpha masking and blending according to the material's alpha mode.
+The renderer loads glTF 2.0 and GLB triangle models, resolves their selected scene's node hierarchy, and batches entities that share a model. The drawing path supports perspective and orthographic cameras, instance transforms and tint, textured metallic-roughness and unlit materials, alpha masks and blending, and directional, point and spot lights. Tint alpha participates in alpha masking and blending according to the material's alpha mode.
 
 Both graphics backends honor glTF sampler mip filters. For `MSFT_texture_dds` textures, the renderer can upload 2D BC1, BC2, and BC3 DDS mip levels directly on devices with BC compression support. Provide a standard glTF image source alongside the DDS source for devices that need a fallback.
 
@@ -356,7 +387,7 @@ You can assign `Mesh.asset` as soon as the asset has an ID. Start `assets.load(i
 
 Await `assets.load(id)` or `assets.preload(ids)` before starting the loop when you want to finish loading and decoding first. GPU preparation still runs during ticks. The upload budget applies between mesh and texture uploads, so a single large upload can exceed it. Unloading cancels queued preparation and releases any GPU resources already created.
 
-The importer retains skins, morph targets, and animation clips. This version draws the model's undeformed geometry and authored node transforms. Animation playback, shadows, reflections, and 2D drawing are future additions.
+The importer retains skins, morph targets, and animation clips. This version draws the model's undeformed geometry and authored node transforms. Animation playback, reflections, and 2D drawing are future additions.
 
 ## Model LODs
 

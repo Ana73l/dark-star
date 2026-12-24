@@ -10,6 +10,7 @@ import {
 	type ModelPrimitive,
 	type TextureAsset
 } from '../../model';
+import { ShadowPass } from '../../shadows/directional-shadows';
 import type { RenderOptions } from '../../render-options';
 import type { BufferStorage } from '../buffer-storage';
 import {
@@ -56,6 +57,7 @@ import {
 } from './device';
 import { Occlusion, type OcclusionPacket } from './occlusion';
 import { mipShader, webGpuShader } from './shaders';
+import { GpuShadowMap } from './shadow-map';
 import { GpuTimer } from './timer';
 
 const ShaderStage = { Vertex: 1, Fragment: 2 } as const;
@@ -64,6 +66,10 @@ const GPU_BUFFER_ALIGNMENT = 4;
 const OPAQUE_BATCHES_PER_BUNDLE = 128;
 const INDIRECT_WORDS = 5;
 const DEPTH_FORMAT = 'depth24plus';
+// The lower eight bits identify the layout, winding and tint combination.
+const RECEIVER_VARIANT = 1 << 8;
+const DEPTH_VARIANT = 1 << 9;
+const SHADOW_PASS_SHIFT = 27;
 const FALLBACK_VARIANT = (InstanceWinding.Mixed << 1) | 1;
 // The low three bits select a shader. Full and translation-only layouts are
 // compiled during upload. Other formats are requested only for models using them.
@@ -157,6 +163,7 @@ interface BundleChunk {
 }
 
 class GpuView {
+	public shadows?: GpuShadowMap<GpuModel>;
 	public readonly draws = new InstanceDraws<GpuBuffer, GpuModel>();
 	public readonly chunks: (BundleChunk | undefined)[] = [];
 	public readonly bundles: object[] = [];
@@ -225,6 +232,9 @@ const bufferStorage = <TData extends Float32Array | Uint8Array<ArrayBuffer>>(
 class WebGpuBackend implements GraphicsBackend {
 	readonly #clearColor;
 	readonly #timer?: GpuTimer;
+	#shadowTimer?: GpuTimer;
+	#shadowLayout?: object;
+	#shadowPasses = 0;
 
 	public layoutRevision = 0;
 	readonly #models = new Map<ModelAsset, GpuModel>();
@@ -400,7 +410,7 @@ class WebGpuBackend implements GraphicsBackend {
 	 * compiles. A fallback must accept the same stride as the specialized pipeline.
 	 */
 	public instanceLayout(asset: ModelAsset, preferred: InstanceLayout): InstanceLayout {
-		if (!preferred.stride || preferred === fullLayout) {
+		if (!preferred.stride || preferred === fullLayout || preferred.receiver >= 0) {
 			return preferred;
 		}
 		const model = this.#models.get(asset)!;
@@ -512,6 +522,7 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		const commands = this.device.createCommandEncoder();
+		this.#drawShadows(commands, frame);
 		const color = this.context.getCurrentTexture().createView({ format: this.viewFormat });
 		let occluder: ModelBatch | undefined;
 		if (frame.fullscreen) {
@@ -520,10 +531,131 @@ class WebGpuBackend implements GraphicsBackend {
 			this.#drawViewports(commands, color, frame.views);
 		}
 		this.#timer?.resolve(commands);
+		if (this.#shadowPasses) {
+			this.#shadowTimer?.resolve(commands);
+		}
 		this.device.queue.submit([commands.finish()]);
 		this.#timer?.read();
+		if (this.#shadowPasses) {
+			this.#shadowTimer?.read();
+		}
 		this.#depthOccluder = occluder;
 		return true;
+	}
+
+	#drawShadows(commands: GpuCommandEncoder, frame: Frame): void {
+		this.#shadowPasses = 0;
+		const device = this.device;
+		for (const camera of frame.views) {
+			const view = this.#getView(camera);
+			const shadows = camera.shadows;
+			if (view.shadows && (!shadows?.active || !view.shadows.matches(shadows))) {
+				view.shadows.clear();
+				view.shadows = undefined;
+				view.batchRevision = -1;
+				for (const chunk of view.chunks) {
+					releaseChunk(chunk);
+				}
+				view.chunks.length = 0;
+			}
+			if (!shadows?.active) {
+				continue;
+			}
+			if (!view.shadows) {
+				const visibility = ShaderStage.Fragment;
+				this.#shadowLayout ??= device.createBindGroupLayout({
+					entries: [
+						{ binding: 0, visibility, buffer: { type: 'uniform' } },
+						{ binding: 1, visibility, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
+						{ binding: 2, visibility, sampler: { type: 'comparison' } }
+					]
+				});
+				view.shadows = new GpuShadowMap(device, shadows, this.#instances, this.#shadowLayout, this.viewLayout, DEPTH_FORMAT);
+				view.batchRevision = -1;
+				for (const cascade of shadows.cascades) {
+					cascade.dirty = true;
+				}
+			}
+			device.queue.writeBuffer(view.shadows.uniform, 0, shadows.uniforms);
+			for (const cascade of shadows.cascades) {
+				if (cascade.dirty) {
+					this.#shadowPasses++;
+				}
+			}
+		}
+
+		if (!this.#shadowPasses) {
+			return;
+		}
+		if (this.#timer) {
+			this.#shadowTimer ??= new GpuTimer(device);
+		}
+		let recorded = 0;
+		const timestamps = this.#shadowTimer?.writes;
+		for (const camera of frame.views) {
+			const map = this.#getView(camera).shadows;
+			if (!map) {
+				continue;
+			}
+			for (let i = 0; i < map.count; i++) {
+				const cascade = camera.shadows!.cascades[i];
+				if (!cascade.dirty) {
+					continue;
+				}
+				const slice = map.slices[i];
+				device.queue.writeBuffer(slice.uniform, 0, cascade.matrix);
+				const first = recorded === 0;
+				const last = ++recorded === this.#shadowPasses;
+				const reuse = cascade.cacheFixed && slice.valid;
+				const store = cascade.cacheFixed && !slice.valid;
+				if (reuse) {
+					map.copyDepth(commands, i, false);
+				} else {
+					slice.valid = false;
+				}
+				let pass = commands.beginRenderPass({
+					colorAttachments: [],
+					depthStencilAttachment: reuse ? slice.load : slice.attachment,
+					timestampWrites: timestamps && (first || (last && !store)) ? {
+						querySet: timestamps.querySet,
+						beginningOfPassWriteIndex: first ? 0 : undefined,
+						endOfPassWriteIndex: last && !store ? 1 : undefined
+					} : undefined
+				});
+				let state: DrawState = {};
+				pass.setBindGroup(0, slice.bindings);
+				for (let layer = reuse ? 1 : 0; layer < 2; layer++) {
+					const batches = (layer ? cascade.moving : cascade.fixed).batches;
+					const draws = map.layers[i * 2 + layer];
+					draws.update(batches, this.#models);
+					this.#instances.uploadDirty(batches, draws.active);
+					for (const batch of batches) {
+						const draw = draws.active[batch.activeIndex];
+						this.#bindInstances(pass, draw.allocation!, 0, FALLBACK_VARIANT);
+						for (const primitive of draw.model.primitives) {
+							if (!primitive.prepared.blend) {
+								const variant = this.#shadowVariant(primitive, FALLBACK_VARIANT, fullLayout, ShadowPass.Depth);
+								this.#drawPrimitive(pass, state, primitive, variant, batch.count);
+							}
+						}
+					}
+					if (!layer && store) {
+						pass.end();
+						map.copyDepth(commands, i, true);
+						pass = commands.beginRenderPass({
+							colorAttachments: [],
+							depthStencilAttachment: slice.load,
+							timestampWrites: timestamps && last ? {
+								querySet: timestamps.querySet, endOfPassWriteIndex: 1
+							} : undefined
+						});
+						state = {};
+						pass.setBindGroup(0, slice.bindings);
+					}
+				}
+				pass.end();
+			}
+		}
 	}
 
 	#getView(frame: ViewFrame): GpuView {
@@ -561,6 +693,13 @@ class WebGpuBackend implements GraphicsBackend {
 				const draw = view.draws.active[index];
 				const batch = batches[index];
 				const variant = instanceVariant(batch);
+				if (batch.layout.receiver >= 0) {
+					for (const primitive of draw.model.primitives) {
+						const mode = view.shadows && !primitive.shaders[variant].unlit ? ShadowPass.Receive : ShadowPass.Off;
+						draw.variant = this.#shadowVariant(primitive, variant, batch.layout, mode, !!view.shadows);
+					}
+					continue;
+				}
 				draw.variant = variant === TRANSLATION_VARIANT
 					? variant
 					: this.#selectVariant(draw.model, variant, batch.layout);
@@ -688,6 +827,9 @@ class WebGpuBackend implements GraphicsBackend {
 		if (frame.transparent.length !== 0) {
 			const state: DrawState = {};
 			pass.setBindGroup(0, view.bindings);
+			if (view.shadows) {
+				pass.setBindGroup(2, view.shadows.bindings);
+			}
 
 			for (const draw of frame.transparent) {
 				const { model, allocation, variant } = view.draws.active[draw.batch.activeIndex];
@@ -729,6 +871,9 @@ class WebGpuBackend implements GraphicsBackend {
 	#drawOccluder(pass: GpuDrawEncoder, view: GpuView, batch: ModelBatch): void {
 		const { model, allocation, variant } = view.draws.active[batch.activeIndex];
 		pass.setBindGroup(0, view.bindings);
+		if (view.shadows) {
+			pass.setBindGroup(2, view.shadows.bindings);
+		}
 		this.#bindInstances(pass, allocation!, 0, variant);
 		const state: DrawState = {};
 		for (const primitive of model.primitives) {
@@ -768,6 +913,7 @@ class WebGpuBackend implements GraphicsBackend {
 		for (const chunk of view.chunks) {
 			releaseChunk(chunk);
 		}
+		view.shadows?.clear();
 		view.draws.clear(this.#instances);
 		view.uniform.destroy();
 		this.#views.delete(frame);
@@ -784,6 +930,7 @@ class WebGpuBackend implements GraphicsBackend {
 		this.#models.delete(asset);
 
 		for (const view of this.#views.values()) {
+			view.shadows?.release(asset);
 			if (!view.draws.release(asset, this.#instances)) {
 				continue;
 			}
@@ -818,12 +965,21 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 	}
 
+	public get maxShadowMapSize(): number {
+		return this.device.limits.maxTextureDimension2D;
+	}
+
+	public get shadowGpuMilliseconds(): number | undefined {
+		return this.#shadowPasses ? this.#shadowTimer?.milliseconds : 0;
+	}
+
 	public get gpuMilliseconds(): number | undefined {
 		return this.#timer?.milliseconds;
 	}
 
 	public [Symbol.dispose](): void {
 		this.#timer?.[Symbol.dispose]();
+		this.#shadowTimer?.[Symbol.dispose]();
 		for (const frame of this.#views.keys()) {
 			this.releaseView(frame);
 		}
@@ -1024,6 +1180,9 @@ class WebGpuBackend implements GraphicsBackend {
 					depthStencilFormat: DEPTH_FORMAT
 				});
 				encoder.setBindGroup(0, view.bindings);
+				if (view.shadows) {
+					encoder.setBindGroup(2, view.shadows.bindings);
+				}
 			}
 
 			this.#bindInstances(encoder, allocation!, 0, variant);
@@ -1136,8 +1295,22 @@ class WebGpuBackend implements GraphicsBackend {
 		return ready;
 	}
 
-	#pipeline(shader: MeshShader, vertices: VertexLayout, instances = fullLayout): MeshPipeline {
-		const key = shader.key | (layoutKey(instances) << 18);
+	/** All primitives of a batch use one variant index, including any unlit parts. */
+	#shadowVariant(
+		primitive: GpuPrimitive, variant: number, layout: InstanceLayout, pass: ShadowPass, enabled = true
+	): number {
+		const key = (pass === ShadowPass.Depth ? DEPTH_VARIANT : enabled ? RECEIVER_VARIANT : 0) | layoutKey(layout) | variant;
+		let entry = primitive.pipelines[key];
+		if (!entry) {
+			entry = this.#pipeline(primitive.shaders[variant], primitive.geometry.storage.source.layout, layout, pass);
+			primitive.pipelines[key] = entry;
+		}
+		entry.pipeline ??= this.device.createRenderPipeline(entry.descriptor);
+		return key;
+	}
+
+	#pipeline(shader: MeshShader, vertices: VertexLayout, instances = fullLayout, pass: ShadowPass = ShadowPass.Off): MeshPipeline {
+		const key = shader.key | (layoutKey(instances) << 18) | (pass << SHADOW_PASS_SHIFT);
 		const cached = this.#pipelines.get(key);
 
 		if (cached) {
@@ -1174,7 +1347,7 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		const label = 'Dark Star mesh ' + key;
-		const module = device.createShaderModule({ label, code: webGpuShader(shader, instances) });
+		const module = device.createShaderModule({ label, code: webGpuShader(shader, instances, pass) });
 		const transparent = shader.alpha === AlphaMode.Blend;
 		const buffers = [
 			vertices.buffer,
@@ -1199,6 +1372,9 @@ class WebGpuBackend implements GraphicsBackend {
 					format: 'float32x' + instances.tintWidth
 				});
 			}
+			if (pass === ShadowPass.Receive) {
+				inputs.push({ shaderLocation: 9, offset: instances.receiver * FLOAT32_BYTES, format: 'float32' });
+			}
 			buffers.push({
 				arrayStride: instances.stride * FLOAT32_BYTES,
 				stepMode: 'instance',
@@ -1207,7 +1383,9 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 		const descriptor = {
 			label,
-			layout: layout.pipeline,
+			layout: pass === ShadowPass.Receive
+				? device.createPipelineLayout({ bindGroupLayouts: [this.viewLayout, layout.draw, this.#shadowLayout] })
+				: layout.pipeline,
 			vertex: {
 				module,
 				entryPoint: 'vertex',
@@ -1216,7 +1394,7 @@ class WebGpuBackend implements GraphicsBackend {
 			fragment: {
 				module,
 				entryPoint: 'fragment',
-				targets: [
+				targets: pass === ShadowPass.Depth ? [] : [
 					{
 						format: this.viewFormat,
 						blend: transparent

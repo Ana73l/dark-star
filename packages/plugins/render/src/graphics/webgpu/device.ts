@@ -108,8 +108,9 @@ export const BufferUsage = {
 	Storage: 128,
 	Indirect: 256
 } as const;
-export const TextureUsage = { CopyDestination: 2, Sampled: 4, Attachment: 16 } as const;
+export const TextureUsage = { CopySource: 1, CopyDestination: 2, Sampled: 4, Attachment: 16 } as const;
 export interface GpuCommandEncoder {
+	copyTextureToTexture(source: object, destination: object, size: object): void;
 	resolveQuerySet(set: object, first: number, count: number, target: GpuBuffer, offset: number): void;
 	copyBufferToBuffer(source: GpuBuffer, start: number, target: GpuBuffer, offset: number, size: number): void;
 	beginRenderPass(descriptor: object): GpuPass;

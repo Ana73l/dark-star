@@ -11,6 +11,7 @@ import {
 import {
 	cameraView,
 	compose,
+	containsFrustum,
 	frustumPlanes,
 	FRUSTUM_PLANE_FLOATS,
 	identity,
@@ -20,18 +21,23 @@ import {
 } from '../matrix';
 import type { ModelAsset } from '../model';
 import type { CameraPage } from '../renderer.resource';
+import type { DirectionalShadows } from '../shadows/directional-shadows';
 import type { InstanceLayer } from './instance-partition';
 import { OpaqueDepthOrder } from './opaque-depth-order';
 import { SceneBatches, type LodProjection } from './scene-batches';
 
 const ALL_RENDER_LAYERS = 0xffff_ffff;
 const CAMERA_INPUTS = 14;
+const QUERY_MARGIN = 0.02;
 
 /** Stores the projection, visibility, and draw state for one active camera. */
 export class CameraView implements ViewFrame, FrustumView3 {
+	public shadows?: DirectionalShadows;
+
 	public readonly planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 	public readonly view = new Float32Array(VIEW_FLOATS);
-	public viewFloats: number = ViewUniformOffset.FogLayers;
+	public environmentFloats: number = ViewUniformOffset.FogLayers;
+	public lightFloats = 0;
 	public viewRevision = 0;
 	public readonly transparent: TransparentDraw[] = [];
 	public readonly opaqueOrder?: OpaqueDepthOrder;
@@ -50,7 +56,7 @@ export class CameraView implements ViewFrame, FrustumView3 {
 	readonly #cameraInputs = new Float64Array(CAMERA_INPUTS).fill(NaN);
 	readonly #nextCameraInputs = new Float64Array(CAMERA_INPUTS);
 	#cameraChanged = false;
-	#lightRevision = -1;
+	readonly #query = { planes: new Float64Array(FRUSTUM_PLANE_FLOATS), padding: -1 };
 	readonly #camera = identity();
 	readonly #eye = this.#camera.subarray(12, 15);
 	readonly #viewMatrix = identity();
@@ -71,6 +77,23 @@ export class CameraView implements ViewFrame, FrustumView3 {
 		if (depthOrder) {
 			this.opaqueOrder = new OpaqueDepthOrder();
 		}
+	}
+
+	/** Skip the unused tail of the shared view buffer on both graphics backends. */
+	public get viewFloats(): number {
+		return Math.max(this.environmentFloats, this.lightFloats);
+	}
+
+	public get near(): number {
+		return this.#cameraInputs[9];
+	}
+
+	public get far(): number {
+		return this.#cameraInputs[10];
+	}
+
+	public get projection(): Float32Array {
+		return this.#projection;
 	}
 
 	/** Expand the query by the largest indexed mesh radius from the previous frame. */
@@ -131,6 +154,16 @@ export class CameraView implements ViewFrame, FrustumView3 {
 			return;
 		}
 
+		// Zooming in can leave a much wider query valid indefinitely. Start
+		// with a tight candidate set whenever the projection changes.
+		const previous = this.#cameraInputs;
+		if (
+			aspect !== previous[0] || inputs[8] !== previous[8] ||
+			inputs[9] !== previous[9] || inputs[10] !== previous[10] || inputs[11] !== previous[11]
+		) {
+			this.#query.padding = -1;
+		}
+
 		compose(
 			this.#camera,
 			x,
@@ -172,19 +205,38 @@ export class CameraView implements ViewFrame, FrustumView3 {
 		this.#cameraInputs.set(inputs);
 	}
 
-	/** Share lighting updates and run incremental extraction when no compact work is pending. */
+	/**
+	 * Keeps the same broad-phase planes across small camera motions so the
+	 * spatial batch can reuse its results. Only the candidate set is wider.
+	 * Extraction, LODs, shadows and drawing still use the current camera.
+	 */
+	public spatialQuery(): FrustumView3 {
+		const { planes, padding } = this;
+		const query = this.#query;
+		if (query.padding === padding && containsFrustum(query.planes, planes, padding)) {
+			return query;
+		}
+
+		// Limit expansion by the smaller view dimension for narrow lenses
+		// and orthographic cameras with a long clipping range.
+		const scale = this.#lodProjection.perspective ? this.far : 1;
+		const span = 2 * scale / Math.max(this.#projection[0], this.#projection[5]);
+		const margin = QUERY_MARGIN * Math.min(this.far - this.near, span);
+		query.padding = padding;
+		query.planes.set(planes);
+		for (let i = 3; i < planes.length; i += 4) {
+			query.planes[i] += margin;
+		}
+
+		return query;
+	}
+
+	/** Run incremental extraction when no compact work is pending. */
 	public prepareScene(
-		light: Float32Array<ArrayBuffer>,
-		lightRevision: number,
 		candidates?: FrustumPages3,
 		compact = false
 	): void {
-		const lightChanged = this.#lightRevision !== lightRevision;
-		if (lightChanged) {
-			this.view.set(light, ViewUniformOffset.LightDirection);
-			this.#lightRevision = lightRevision;
-		}
-		if (this.#cameraChanged || lightChanged) {
+		if (this.#cameraChanged) {
 			this.viewRevision++;
 		}
 

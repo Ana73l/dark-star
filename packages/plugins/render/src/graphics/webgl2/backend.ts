@@ -1,6 +1,7 @@
 import { assert } from '@dark-star/ecs';
 
 import { IndexFormat, type ModelAsset, type ModelPrimitive, type TextureAsset } from '../../model';
+import { ShadowPass } from '../../shadows/directional-shadows';
 import type { RenderOptions } from '../../render-options';
 import type { BufferStorage } from '../buffer-storage';
 import {
@@ -34,6 +35,7 @@ import { SamplerCache, type SamplerDescription, type SharedSampler } from '../sa
 import { GL_TEXTURE_NAMES, glScreenFragment, glScreenVertex, webGlShaders } from './shaders';
 import { TextureStorage, type SharedTexture } from '../texture-storage';
 import { DrawCommands, type InstancedMultiDraw } from './multi-draw';
+import { GlShadowMap, SHADOW_BINDING, SHADOW_UNIT } from './shadow-map';
 import { GlTimer } from './timer';
 
 interface GlGeometry {
@@ -45,6 +47,7 @@ interface GlGeometry {
 }
 
 interface GlProgram {
+	readonly pass: ShadowPass;
 	readonly handle: WebGLProgram;
 	readonly shader: MeshShader;
 	pending?: Promise<void>;
@@ -87,6 +90,7 @@ interface GlDraw {
 }
 
 class GlView {
+	public shadows?: GlShadowMap<GlModel>;
 	public readonly draws = new InstanceDraws<WebGLBuffer, GlModel>();
 	public readonly opaque: GlDraw[] = [];
 	public readonly multiBatches = new Map<number, DrawCommands>();
@@ -97,6 +101,9 @@ class GlView {
 
 const VIEW_BINDING = 0;
 const DRAW_BINDING = 1;
+// Mixed winding and RGBA tint cover mirrored instances and alpha-tested foliage.
+const DEPTH_VARIANT = 3;
+const SHADOW_PASS_SHIFT = 21;
 const POSITION_LOCATION = 5;
 const MIN_MULTI_DRAWS = 4;
 /** Multi-draw stores each index buffer byte offset in an Int32Array. */
@@ -179,6 +186,8 @@ class WebGlBackend implements GraphicsBackend {
 	readonly #clearColor;
 	readonly #directClear;
 	readonly #timer?: GlTimer;
+	#shadowTimer?: GlTimer;
+	#shadowDrawn = false;
 
 	readonly #models = new Map<ModelAsset, GlModel>();
 	readonly #programs = new Map<number, GlProgram>();
@@ -294,6 +303,10 @@ class WebGlBackend implements GraphicsBackend {
 		gl.uniform1i(gl.getUniformLocation(this.#screen, 'sceneColor'), 0);
 	}
 
+	public get maxShadowMapSize(): number {
+		return this.#maxTextureSize;
+	}
+
 	public get needsInstanceCapacityHint(): boolean {
 		return this.#instances.empty;
 	}
@@ -345,11 +358,15 @@ class WebGlBackend implements GraphicsBackend {
 		}
 
 		let opaque = true;
+		this.#shadowDrawn = false;
 		for (const view of frame.views) {
 			this.#prepareView(view);
 			opaque &&= view.transparent.length === 0;
 		}
 
+		if (this.#shadowDrawn) {
+			this.#shadowTimer?.end();
+		}
 		let direct = opaque && this.#canvasHasDepth;
 		if (direct) {
 			for (const view of frame.views) {
@@ -396,6 +413,64 @@ class WebGlBackend implements GraphicsBackend {
 		return true;
 	}
 
+	#drawShadows(frame: ViewFrame, view: GlView): void {
+		const shadows = frame.shadows;
+		if (view.shadows && (!shadows?.active || !view.shadows.matches(shadows))) {
+			view.shadows.clear();
+			view.shadows = undefined;
+			view.batchRevision = -1;
+		}
+		if (!shadows?.active) {
+			return;
+		}
+
+		const gl = this.gl;
+		const fresh = !view.shadows;
+		if (fresh) {
+			view.batchRevision = -1;
+		}
+		const map = view.shadows ??= new GlShadowMap(gl, shadows, this.#instances);
+		for (let i = 0; i < shadows.cascades.length; i++) {
+			const cascade = shadows.cascades[i];
+			if (!fresh && !cascade.dirty) {
+				continue;
+			}
+			if (!this.#shadowDrawn) {
+				this.#shadowDrawn = true;
+				gl.enable(gl.DEPTH_TEST);
+				gl.depthMask(true);
+				gl.disable(gl.BLEND);
+				if (this.#timer) {
+					this.#shadowTimer ??= new GlTimer(gl);
+					this.#shadowTimer.begin();
+				}
+			}
+
+			const drawFixed = map.begin(i, cascade.cacheFixed);
+			gl.bindBuffer(gl.UNIFORM_BUFFER, this.#view);
+			gl.bufferSubData(gl.UNIFORM_BUFFER, 0, cascade.matrix);
+			this.#boundView = undefined;
+			for (let layer = drawFixed ? 0 : 1; layer < 2; layer++) {
+				const batches = (layer ? cascade.moving : cascade.fixed).batches;
+				const draws = map.layers[i * 2 + layer];
+				draws.update(batches, this.#models);
+				this.#instances.uploadDirty(batches, draws.active);
+				for (const batch of batches) {
+					const draw = draws.active[batch.activeIndex];
+					for (const primitive of draw.model.primitives) {
+						if (!primitive.prepared.blend) {
+							const program = this.#program(primitive.programs[DEPTH_VARIANT].shader, false, ShadowPass.Depth);
+							this.#drawPrimitive(draw.allocation!, primitive, program, 0, batch.count);
+						}
+					}
+				}
+				if (!layer && cascade.cacheFixed) {
+					map.store(i);
+				}
+			}
+		}
+	}
+
 	#prepareView(frame: ViewFrame): void {
 		let view = this.#views.get(frame);
 		if (view === undefined) {
@@ -403,6 +478,9 @@ class WebGlBackend implements GraphicsBackend {
 			this.#views.set(frame, view);
 		}
 
+		if (frame.shadows || view.shadows) {
+			this.#drawShadows(frame, view);
+		}
 		const { batches } = frame;
 		const batchesChanged = view.batchRevision !== frame.batchRevision;
 		const orderChanged = view.orderRevision !== frame.opaqueOrder?.revision;
@@ -432,6 +510,7 @@ class WebGlBackend implements GraphicsBackend {
 			this.#viewRevision = frame.viewRevision;
 		}
 
+		view.shadows?.bind(frame.shadows!);
 		this.#drawOpaque(view, direct);
 
 		if (frame.transparent.length !== 0) {
@@ -445,7 +524,7 @@ class WebGlBackend implements GraphicsBackend {
 				this.#drawPrimitive(
 					allocation!,
 					primitive,
-					primitive.programs[variant],
+					this.#surface(view, draw.batch, primitive.programs[variant]),
 					draw.row,
 					draw.count
 				);
@@ -477,6 +556,7 @@ class WebGlBackend implements GraphicsBackend {
 	}
 
 	public releaseView(frame: ViewFrame): void {
+		this.#views.get(frame)?.shadows?.clear();
 		this.#views.get(frame)?.draws.clear(this.#instances);
 		this.#views.delete(frame);
 		if (this.#boundView === frame) {
@@ -495,6 +575,7 @@ class WebGlBackend implements GraphicsBackend {
 		const gl = this.gl;
 
 		for (const view of this.#views.values()) {
+			view.shadows?.release(asset);
 			if (view.draws.release(asset, this.#instances)) {
 				view.batchRevision = -1;
 			}
@@ -521,12 +602,17 @@ class WebGlBackend implements GraphicsBackend {
 		this.#boundTextures.fill(undefined);
 	}
 
+	public get shadowGpuMilliseconds(): number | undefined {
+		return this.#shadowDrawn ? this.#shadowTimer?.milliseconds : 0;
+	}
+
 	public get gpuMilliseconds(): number | undefined {
 		return this.#timer?.milliseconds;
 	}
 
 	public [Symbol.dispose](): void {
 		this.#timer?.[Symbol.dispose]();
+		this.#shadowTimer?.[Symbol.dispose]();
 		this.#disposed = true;
 
 		for (const frame of this.#views.keys()) {
@@ -554,6 +640,12 @@ class WebGlBackend implements GraphicsBackend {
 		gl.deleteVertexArray(this.#multiVao);
 	}
 
+	#surface(view: GlView, batch: ModelBatch, program: GlProgram): GlProgram {
+		return view.shadows && batch.layout.receiver >= 0 && !program.shader.unlit
+			? this.#program(program.shader, false, ShadowPass.Receive)
+			: program;
+	}
+
 	#collectDraws(view: GlView, batches: readonly ModelBatch[], depth?: Uint8Array): void {
 		view.directReady = false;
 		let count = 0;
@@ -565,7 +657,7 @@ class WebGlBackend implements GraphicsBackend {
 
 			for (const primitive of instances.model.primitives) {
 				if (!primitive.prepared.blend) {
-					const program = primitive.programs[variant];
+					const program = this.#surface(view, batch, primitive.programs[variant]);
 					const draw = (view.opaque[count++] ??= { batch, instances, primitive, program });
 					draw.batch = batch;
 					draw.instances = instances;
@@ -592,7 +684,7 @@ class WebGlBackend implements GraphicsBackend {
 		if (!view.directReady) {
 			let ready = true;
 			for (const draw of view.opaque) {
-				draw.direct ??= this.#program(draw.program.shader, true);
+				draw.direct ??= this.#program(draw.program.shader, true, draw.program.pass);
 				ready &&= draw.direct.pending === undefined;
 			}
 			view.directReady = ready;
@@ -704,8 +796,8 @@ class WebGlBackend implements GraphicsBackend {
 		}
 	}
 
-	#program(shader: MeshShader, direct = false): GlProgram {
-		const key = shader.key | (Number(direct) << 19);
+	#program(shader: MeshShader, direct = false, pass: ShadowPass = ShadowPass.Off): GlProgram {
+		const key = shader.key | (Number(direct) << 19) | (pass << SHADOW_PASS_SHIFT);
 		const cached = this.#programs.get(key);
 
 		if (cached) {
@@ -713,8 +805,13 @@ class WebGlBackend implements GraphicsBackend {
 		}
 
 		const gl = this.gl;
-		const { vertex, fragment } = webGlShaders(shader, direct);
-		const program: GlProgram = { shader, handle: link(gl, vertex, fragment) };
+		const { vertex, fragment } = webGlShaders(shader, direct, pass);
+		const program: GlProgram = { shader, pass, handle: link(gl, vertex, fragment) };
+		if (pass !== ShadowPass.Off) {
+			this.#bindProgram(program);
+			this.#programs.set(key, program);
+			return program;
+		}
 		this.#programs.set(key, program);
 		program.pending = this.#finishProgram(program).then(
 			() => {
@@ -740,7 +837,7 @@ class WebGlBackend implements GraphicsBackend {
 
 	async #finishProgram(program: GlProgram): Promise<void> {
 		const gl = this.gl;
-		const { handle, shader } = program;
+		const { handle } = program;
 		const extension = this.#parallelCompile;
 
 		while (
@@ -755,11 +852,24 @@ class WebGlBackend implements GraphicsBackend {
 			return;
 		}
 
+		this.#bindProgram(program);
+	}
+
+	#bindProgram(program: GlProgram): void {
+		const gl = this.gl;
+		const { handle, shader } = program;
 		checkLink(gl, handle);
 		gl.uniformBlockBinding(handle, gl.getUniformBlockIndex(handle, 'View'), VIEW_BINDING);
-		gl.uniformBlockBinding(handle, gl.getUniformBlockIndex(handle, 'Draw'), DRAW_BINDING);
+		const block = gl.getUniformBlockIndex(handle, 'Draw');
+		if (block !== gl.INVALID_INDEX) {
+			gl.uniformBlockBinding(handle, block, DRAW_BINDING);
+		}
 		gl.useProgram(handle);
 		this.#boundProgram = undefined;
+		if (program.pass === ShadowPass.Receive) {
+			gl.uniformBlockBinding(handle, gl.getUniformBlockIndex(handle, 'Shadows'), SHADOW_BINDING);
+			gl.uniform1i(gl.getUniformLocation(handle, 'shadowMaps'), SHADOW_UNIT);
+		}
 
 		for (const [slot, name] of GL_TEXTURE_NAMES.entries()) {
 			if ((shader.textures & (1 << slot)) !== 0) {
@@ -1134,9 +1244,9 @@ class WebGlBackend implements GraphicsBackend {
 		if (attributes) {
 			gl.bindBuffer(gl.ARRAY_BUFFER, slab.attributes!.buffer);
 		}
-		for (let i = 0; i < 3; i++) {
+		for (let i = 0; i < 4; i++) {
 			const location = POSITION_LOCATION + i + 1;
-			const offset = i === 0 ? layout.rotation : i === 1 ? layout.scale : layout.tint;
+			const offset = i === 0 ? layout.rotation : i === 1 ? layout.scale : i === 2 ? layout.tint : layout.receiver;
 			if (!attributes || offset < 0) {
 				gl.disableVertexAttribArray(location);
 				// Disabled attributes are context state. Use an identity quaternion,
@@ -1145,7 +1255,7 @@ class WebGlBackend implements GraphicsBackend {
 				gl.vertexAttrib4f(location, value, value, value, 1);
 				continue;
 			}
-			const size = i === 0 ? 4 : i === 1 ? 3 : layout.tintWidth;
+			const size = i === 0 ? 4 : i === 1 ? 3 : i === 2 ? layout.tintWidth : 1;
 			gl.enableVertexAttribArray(location);
 			gl.vertexAttribPointer(
 				location,

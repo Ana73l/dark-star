@@ -1,8 +1,10 @@
 import { AlphaMode } from '../../model';
-import { MAX_FOG_LAYERS, MAX_FOG_VOLUMES } from '../frame';
+import { MAX_DIRECTIONAL_LIGHTS, MAX_FOG_LAYERS, MAX_FOG_VOLUMES, MAX_LOCAL_LIGHTS } from '../frame';
 import { fullLayout, type InstanceLayout } from '../instance-layout';
 import { MaterialTexture, MeshAttribute, type MeshShader } from '../mesh-layout';
+import { ShadowPass } from '../../shadows/directional-shadows';
 import { environmentShader } from './environment';
+import { lightingShader } from './lighting';
 
 /** Downsamples one texture level by sampling it in linear color space. */
 export const mipShader = `
@@ -35,6 +37,15 @@ const uniforms = `
 		rotation: vec4f,
 		color: vec4f
 	}
+	struct DirectionalLight {
+		axis: vec4f,
+		energy: vec4f
+	}
+	struct LocalLight {
+		position: vec4f,
+		energy: vec4f,
+		axis: vec4f
+	}
 	struct View {
 		viewProjection: mat4x4f,
 		eye: vec4f,
@@ -45,7 +56,9 @@ const uniforms = `
 		ambientGround: vec4f,
 		ambientHorizon: vec4f,
 		fogLayers: array<FogLayer, ${MAX_FOG_LAYERS}>,
-		fogVolumes: array<FogVolume, ${MAX_FOG_VOLUMES}>
+		fogVolumes: array<FogVolume, ${MAX_FOG_VOLUMES}>,
+		extraDirections: array<DirectionalLight, ${MAX_DIRECTIONAL_LIGHTS - 1}>,
+		localLights: array<LocalLight, ${MAX_LOCAL_LIGHTS}>
 	}
 
 	struct Draw {
@@ -78,27 +91,63 @@ const attributes = [
 const maps = ['base', 'metal', 'normal', 'occlusion', 'emissive'] as const;
 
 const lighting = `
-		let metallic = clamp(factors.x, 0.0, 1.0);
-		let roughness = clamp(factors.y, 0.045, 1.0);
-		let v = normalize(view.eye.xyz - input.world);
-		let h = normalize(v + view.light.xyz);
-		let nl = max(dot(n, view.light.xyz), 0.0);
-		let nv = max(dot(n, v), 0.001);
-		let nh = max(dot(n, h), 0.0);
-		let vh = max(dot(v, h), 0.0);
-		let a2 = roughness * roughness * roughness * roughness;
-		let d = nh * nh * (a2 - 1.0) + 1.0;
-		let distribution = a2 / (3.141593 * d * d);
-		let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
-		let g = (nl / max(nl * (1.0 - k) + k, 0.001)) * (nv / (nv * (1.0 - k) + k));
-		let f0 = mix(vec3f(0.04), color.rgb, metallic);
-		let f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
-		let diffuse = (1.0 - f) * (1.0 - metallic) * color.rgb / 3.141593;
-		let direct = (diffuse + distribution * g * f / max(4.0 * nv * nl, 0.001)) * view.radiance.rgb * nl;
+		let s = surfaceLighting(n, input.world, color.rgb, factors);
+		var direct = vec3f(0.0);
+		if (view.light.w > 0.0) {
+			direct = directLight(s, view.light.xyz, view.radiance.rgb);
+		}
+`;
+
+const shadows = `
+	struct Shadows {
+		matrices: array<mat4x4f, 4>,
+		splits: vec4f,
+		params: vec4f
+	}
+	@group(2) @binding(0) var<uniform> shadow: Shadows;
+	@group(2) @binding(1) var shadowMaps: texture_depth_2d_array;
+	@group(2) @binding(2) var shadowSampler: sampler_comparison;
+
+	fn visibility(world: vec3f, n: vec3f, receives: f32) -> f32 {
+		let depth = dot(world - view.eye.xyz, view.cameraRay.xyz);
+		let splits = shadow.splits;
+		if (receives < 0.5 || depth > splits.w) {
+			return 1.0;
+		}
+		let layer = select(select(select(3, 2, depth <= splits.z), 1, depth <= splits.y), 0, depth <= splits.x);
+		let params = shadow.params;
+		let clip = shadow.matrices[layer] * vec4f(world + n * params.y, 1);
+		let coord = clip.xyz * vec3f(0.5, -0.5, 0.5) + 0.5;
+		if (any(coord < vec3f(0)) || any(coord > vec3f(1))) {
+			return 1.0;
+		}
+		// A linear comparison sampler filters four depth tests in one lookup.
+		// Snap hard shadows to a texel center so they use only one result.
+		if (params.w < 2.0) {
+			let center = (floor(coord.xy / params.z) + 0.5) * params.z;
+			let uv = select(coord.xy, center, params.w < 1.0);
+			return textureSampleCompareLevel(shadowMaps, shadowSampler, uv, layer, coord.z - params.x);
+		}
+		let width = select(5, 3, params.w < 3);
+		let center = f32(width - 1) * 0.5;
+		var sum = 0.0;
+		for (var y = 0; y < width; y++) {
+			for (var x = 0; x < width; x++) {
+				let uv = coord.xy + (vec2f(f32(x), f32(y)) - center) * params.z;
+				sum += textureSampleCompareLevel(shadowMaps, shadowSampler, uv, layer, coord.z - params.x);
+			}
+		}
+		return sum / f32(width * width);
+	}
 `;
 
 /** Emits only the vertex inputs, varyings, and material operations used by a pipeline. */
-export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLayout): string => {
+export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLayout, pass: ShadowPass = ShadowPass.Off): string => {
+	const depth = pass === ShadowPass.Depth;
+	const receive = pass === ShadowPass.Receive;
+	if (depth) {
+		shader = { ...shader, unlit: true };
+	}
 	const hasAttribute = (slot: number) => (shader.attributes & (1 << slot)) !== 0;
 	const hasTexture = (slot: number) => (shader.textures & (1 << slot)) !== 0;
 	const uv = (slot: number) =>
@@ -149,12 +198,18 @@ export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLa
 		let emitted = ${applyTexture(MaterialTexture.Emissive, '.rgb', 'draw.emission.rgb')};
 		${fragments}
 		${lighting}
+		${receive ? 'direct *= visibility(input.world, n, input.receives);' : ''}
+		if (view.light.w > 1.0 || view.radiance.w > 0.0) {
+			direct += additionalLights(s, input.world);
+		}
 		let shaded = direct + color.rgb * ambientLight(n) * occlusion + emitted;
 	`;
 
 	return `
 	${uniforms}
 	${environmentShader}
+	${shader.unlit ? '' : lightingShader}
+	${receive ? shadows : ''}
 	${maps
 		.map((name, slot) =>
 			hasTexture(slot)
@@ -173,6 +228,7 @@ export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLa
 		${hasAttribute(MeshAttribute.Uv0) ? '@location(2) uv0: vec2f,' : ''}
 		${hasAttribute(MeshAttribute.Uv1) ? '@location(3) uv1: vec2f,' : ''}
 		${vertexColor ? '@location(4) color: vec4f,' : ''}
+		${receive ? '@location(6) @interpolate(flat) receives: f32,' : ''}
 		${shader.varyingWinding ? '@location(5) @interpolate(flat) winding: f32,' : ''}
 	}
 
@@ -185,6 +241,7 @@ export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLa
 		@location(5) translation: vec3f,
 		${rotation ? '@location(6) rotation: vec4f,' : ''}
 		${scale ? '@location(7) scale: vec3f,' : ''}
+		${receive ? '@location(9) receives: f32,' : ''}
 		${tint ? (layout.tintWidth === 3 ? '@location(8) rgb: vec3f,' : '@location(8) tint: vec4f,') : ''}
 	) -> Vertex {
 		${shader.tinted && !tint ? 'let tint = vec4f(1);' : ''}
@@ -195,6 +252,7 @@ export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLa
 		var output: Vertex;
 		output.clip = vec4f(clip.xy, (clip.z + clip.w) * 0.5, clip.w);
 		output.world = world;
+		${receive ? 'output.receives = receives;' : ''}
 		${
 			!shader.unlit
 				? `
@@ -210,11 +268,11 @@ export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLa
 		return output;
 	}
 
-	@fragment fn fragment(input: Vertex${face ? ', @builtin(front_facing) face: bool' : ''}) -> @location(0) vec4f {
+	@fragment fn fragment(input: Vertex${face ? ', @builtin(front_facing) face: bool' : ''}) ${depth ? '' : '-> @location(0) vec4f'} {
 		let color = ${applyTexture(MaterialTexture.BaseColor, '', 'draw.baseColor' + (vertexColor ? ' * input.color' : ''))};
 		${face ? `let front = ${shader.varyingWinding ? 'face == (input.winding >= 0.0)' : 'face'};` : ''}
 		${shader.unlit ? fragments : litFragment}
-		return vec4f(applyFog(${shader.unlit ? 'color.rgb' : 'shaded'}, input.world), ${alpha});
+		${depth ? '' : `return vec4f(applyFog(${shader.unlit ? 'color.rgb' : 'shaded'}, input.world), ${alpha});`}
 	}
 	`;
 };

@@ -448,6 +448,7 @@ export class InstanceExtraction implements ResourcePartitions<InstancePartition>
 			ranges[p + Range.Membership] = page.revisions[0];
 			ranges[p + Range.Asset] = page.uniformAsset;
 			ranges[p + Range.Radius] = page.maxRadius;
+			ranges[p + Range.Receiver] = Number(!!page.receives);
 			ranges[p + Range.Start] = cursor;
 			if (sparse) {
 				ranges[p + Range.RowStart] = partial;

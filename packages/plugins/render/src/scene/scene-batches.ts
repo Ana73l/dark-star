@@ -918,6 +918,10 @@ export class SceneBatches {
 			return;
 		}
 
+		if (layout.receiver >= 0) {
+			data[offset + layout.receiver] = Number(!!entry.mesh.receives);
+		}
+
 		if (layout.rotation >= 0 && dirty & Change.Rotation) {
 			const rotation = entry.rotation;
 			data[offset] = rotation?.x[row] ?? 0;

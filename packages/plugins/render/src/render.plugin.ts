@@ -14,9 +14,10 @@ import { FrustumQueryBatch3 } from '@dark-star/spatial';
 
 import { createCameraSystem } from './camera/update-cameras.system';
 import type { RenderOptions } from './render-options';
-import { cameras, lights, meshes, Renderer } from './renderer.resource';
+import { cameras, meshes, Renderer } from './renderer.resource';
 import { environmentAccess, environments } from './scene/environment';
 import { InstanceExtraction } from './scene/instance-extraction';
+import { directionalLights, localLights } from './scene/lights';
 import { ShadowQuality, ShadowSettings3 } from './shadow-settings3.singleton';
 
 /** Read-only counters for one world's renderer. */
@@ -25,6 +26,8 @@ export interface RenderStats {
 	readonly cpuMilliseconds: number;
 	/** Latest completed GPU render pass sample, or undefined until a supported query completes. */
 	readonly gpuMilliseconds?: number;
+	/** GPU time for directional shadow depth passes, zero when reused and undefined when unavailable. */
+	readonly shadowGpuMilliseconds?: number;
 	/** Count the given model's visible instances across views, after LOD selection. */
 	countInstances(asset: AssetId): number;
 }
@@ -59,6 +62,15 @@ export interface RenderPlugin extends Plugin {
  * cameras and gameplay. After publication the main thread snapshots all cameras,
  * workers query eligible grid ranges, and the draw system consumes the results
  * in viewport order. Without an index the renderer culls meshes directly.
+ *
+ * Each camera selects up to eight directional lights and the nearest 64 point
+ * lights and spotlights whose ranges intersect its frustum. A light with
+ * `RenderLayers` contributes only to cameras with an overlapping layer mask.
+ * The first active directional light with `LightShadow3` casts shadows.
+ * Add `ShadowCaster3` to meshes that block it and `ShadowReceiver3` to surfaces
+ * that receive its shadows. Other lights still illuminate these surfaces.
+ * Each camera queries its own light frustums, including off-screen casters.
+ * Order changes to light transforms and shadow quality before `prepare`.
  *
  * Both backends resolve ambient light and atmospheric fog for each active camera
  * during `prepare`. Order weather systems before this point. Register `Geometry3`
@@ -102,11 +114,17 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 						cameras,
 						environments,
 						environmentAccess,
+						directionalLights,
+						localLights,
+						read(ShadowSettings3),
 						read(spatial),
 						write(visibility)
 					],
-					(renderer, cameras, regions, effects, index, batch) => {
-						batch.prepare(index, renderer.prepare(cameras, regions, effects));
+					(renderer, cameras, regions, effects, directions, local, settings, index, batch) => {
+						const queries = renderer.prepare(
+							cameras, regions, effects, directions, local, settings, index.revision
+						);
+						batch.prepare(index, queries);
 					}
 				)
 					.forceOnMainThread()
@@ -125,12 +143,14 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 						environments,
 						environmentAccess,
 						meshes,
-						lights,
+						directionalLights,
+						localLights,
+						read(ShadowSettings3),
 						write(extraction)
 					],
-					(renderer, _assets, cameras, regions, effects, meshes, lights, work) => {
-						renderer.prepare(cameras, regions, effects);
-						renderer.extract(work, meshes, lights);
+					(renderer, _assets, cameras, regions, effects, meshes, directions, local, settings, work) => {
+						renderer.prepare(cameras, regions, effects, directions, local, settings);
+						renderer.extract(work, meshes);
 					}
 				)
 					.forceOnMainThread()
@@ -164,14 +184,13 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 					write(renderer),
 					read(Assets),
 					meshes,
-					lights,
 					write(visibility),
 					read(spatial),
 					write(extraction)
 				],
-				(renderer, _assets, meshes, lights, batch, _index, work) => {
+				(renderer, _assets, meshes, batch, _index, work) => {
 					batch.finish();
-					renderer.extract(work, meshes, lights, batch);
+					renderer.extract(work, meshes, batch);
 				}
 			)
 				.forceOnMainThread()
