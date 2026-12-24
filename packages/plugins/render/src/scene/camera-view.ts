@@ -31,6 +31,7 @@ const CAMERA_INPUTS = 14;
 export class CameraView implements ViewFrame, FrustumView3 {
 	public readonly planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 	public readonly view = new Float32Array(VIEW_FLOATS);
+	public viewFloats: number = ViewUniformOffset.FogLayers;
 	public viewRevision = 0;
 	public readonly transparent: TransparentDraw[] = [];
 	public readonly opaqueOrder?: OpaqueDepthOrder;
@@ -162,6 +163,11 @@ export class CameraView implements ViewFrame, FrustumView3 {
 		this.view[ViewUniformOffset.Eye] = x;
 		this.view[ViewUniformOffset.Eye + 1] = y;
 		this.view[ViewUniformOffset.Eye + 2] = z;
+		// Orthographic rays start at different positions on the camera plane.
+		this.view[ViewUniformOffset.Eye + 3] = lens ? 0 : 1;
+		this.view[ViewUniformOffset.Ray] = -this.#viewMatrix[2];
+		this.view[ViewUniformOffset.Ray + 1] = -this.#viewMatrix[6];
+		this.view[ViewUniformOffset.Ray + 2] = -this.#viewMatrix[10];
 		this.#viewLayers = layersMask;
 		this.#cameraInputs.set(inputs);
 	}

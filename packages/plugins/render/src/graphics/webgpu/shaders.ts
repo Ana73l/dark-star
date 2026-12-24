@@ -1,6 +1,8 @@
 import { AlphaMode } from '../../model';
+import { MAX_FOG_LAYERS, MAX_FOG_VOLUMES } from '../frame';
 import { fullLayout, type InstanceLayout } from '../instance-layout';
 import { MaterialTexture, MeshAttribute, type MeshShader } from '../mesh-layout';
+import { environmentShader } from './environment';
 
 /** Downsamples one texture level by sampling it in linear color space. */
 export const mipShader = `
@@ -22,11 +24,28 @@ export const mipShader = `
 `;
 
 const uniforms = `
+	struct FogLayer {
+		color: vec4f,
+		curve: vec4f,
+		height: vec4f
+	}
+	struct FogVolume {
+		center: vec4f,
+		extent: vec4f,
+		rotation: vec4f,
+		color: vec4f
+	}
 	struct View {
 		viewProjection: mat4x4f,
 		eye: vec4f,
 		light: vec4f,
-		radiance: vec4f
+		radiance: vec4f,
+		cameraRay: vec4f,
+		ambientSky: vec4f,
+		ambientGround: vec4f,
+		ambientHorizon: vec4f,
+		fogLayers: array<FogLayer, ${MAX_FOG_LAYERS}>,
+		fogVolumes: array<FogVolume, ${MAX_FOG_VOLUMES}>
 	}
 
 	struct Draw {
@@ -130,11 +149,12 @@ export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLa
 		let emitted = ${applyTexture(MaterialTexture.Emissive, '.rgb', 'draw.emission.rgb')};
 		${fragments}
 		${lighting}
-		return vec4f(direct + color.rgb * 0.08 * occlusion + emitted, ${alpha});
+		let shaded = direct + color.rgb * ambientLight(n) * occlusion + emitted;
 	`;
 
 	return `
 	${uniforms}
+	${environmentShader}
 	${maps
 		.map((name, slot) =>
 			hasTexture(slot)
@@ -148,7 +168,8 @@ export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLa
 
 	struct Vertex {
 		@builtin(position) clip: vec4f,
-		${!shader.unlit ? '@location(0) world: vec3f, @location(1) normal: vec3f,' : ''}
+		@location(0) world: vec3f,
+		${!shader.unlit ? '@location(1) normal: vec3f,' : ''}
 		${hasAttribute(MeshAttribute.Uv0) ? '@location(2) uv0: vec2f,' : ''}
 		${hasAttribute(MeshAttribute.Uv1) ? '@location(3) uv1: vec2f,' : ''}
 		${vertexColor ? '@location(4) color: vec4f,' : ''}
@@ -173,10 +194,10 @@ export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLa
 		let clip = view.viewProjection * vec4f(world, 1);
 		var output: Vertex;
 		output.clip = vec4f(clip.xy, (clip.z + clip.w) * 0.5, clip.w);
+		output.world = world;
 		${
 			!shader.unlit
 				? `
-			output.world = world;
 			let localNormal = ${shader.identityNode ? 'normal' : '(draw.nodeNormal * vec4f(normal, 0)).xyz'};
 			output.normal = ${transform('localNormal', ' / ')};
 		`
@@ -192,7 +213,8 @@ export const webGpuShader = (shader: MeshShader, layout: InstanceLayout = fullLa
 	@fragment fn fragment(input: Vertex${face ? ', @builtin(front_facing) face: bool' : ''}) -> @location(0) vec4f {
 		let color = ${applyTexture(MaterialTexture.BaseColor, '', 'draw.baseColor' + (vertexColor ? ' * input.color' : ''))};
 		${face ? `let front = ${shader.varyingWinding ? 'face == (input.winding >= 0.0)' : 'face'};` : ''}
-		${shader.unlit ? `${fragments}\nreturn vec4f(color.rgb, ${alpha});` : litFragment}
+		${shader.unlit ? fragments : litFragment}
+		return vec4f(applyFog(${shader.unlit ? 'color.rgb' : 'shaded'}, input.world), ${alpha});
 	}
 	`;
 };

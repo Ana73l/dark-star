@@ -11,12 +11,18 @@ import {
 	OrthographicCamera3,
 	PerspectiveCamera3
 } from './components/camera.components';
+import { Environment3, EnvironmentVolume3 } from './components/environment.components';
+import { Fog3, FogVolume3, HeightFog3 } from './components/fog.components';
 import {
+	AmbientHorizon3,
+	AmbientLight3,
 	DirectionalLight3,
+	HemisphereLight3,
 	Light3,
 	LightShadow3,
 	PointLight3,
 	ShadowCaster3,
+	ShadowReceiver3,
 	SpotLight3
 } from './components/light.components';
 import { DrawOrder2, Sprite2, Text2, TileMap2 } from './components/render2.components';
@@ -32,11 +38,10 @@ import { ParticleEmitter, RenderLayers, Tint } from './components/shared.compone
  * Registers the shared components for 2D and 3D rendering.
  *
  * @remarks
- * Registers descriptors for cameras, visibility, animation, particles, sprites, text, tile
- * maps, meshes, models, lights, and shadows. Application systems and renderers can use the
- * same descriptors in queries. Renderers provide the asset registries and views that
- * interpret these components. Register the transform components used by your application
- * alongside this plugin.
+ * Systems and renderers can query the same cameras, meshes, lights, and environments.
+ * For example, a weather system can update {@link Fog3} on an {@link Environment3}
+ * entity. The renderer decides which effects to draw. Register the transform and
+ * geometry components used by your application alongside this plugin.
  *
  * @example
  * ```ts
@@ -76,10 +81,20 @@ export const Graphics = plugin((builder) => {
 		.registerComponent(PointLight3)
 		.registerComponent(SpotLight3)
 		.registerComponent(ShadowCaster3)
+		.registerComponent(ShadowReceiver3)
 		.registerComponent(LightShadow3)
-		.registerComponent(CameraViewport);
+		.registerComponent(CameraViewport)
+		.registerComponent(Environment3)
+		.registerComponent(EnvironmentVolume3)
+		.registerComponent(AmbientLight3)
+		.registerComponent(HemisphereLight3)
+		.registerComponent(AmbientHorizon3)
+		.registerComponent(Fog3)
+		.registerComponent(HeightFog3)
+		.registerComponent(FogVolume3);
 }).meta({
 	displayName: 'Graphics',
 	name: '@dark-star/graphics/Graphics',
-	description: 'Registers shared renderable, camera, light, animation, and particle components.'
+	description:
+		'Registers shared 2D and 3D rendering components, including lights and environments.'
 });

@@ -427,7 +427,7 @@ class WebGlBackend implements GraphicsBackend {
 		const view = this.#views.get(frame)!;
 		if (this.#boundView !== frame || this.#viewRevision !== frame.viewRevision) {
 			gl.bindBuffer(gl.UNIFORM_BUFFER, this.#view);
-			gl.bufferSubData(gl.UNIFORM_BUFFER, 0, frame.view);
+			gl.bufferSubData(gl.UNIFORM_BUFFER, 0, frame.view, 0, frame.viewFloats);
 			this.#boundView = frame;
 			this.#viewRevision = frame.viewRevision;
 		}

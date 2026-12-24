@@ -538,7 +538,7 @@ class WebGpuBackend implements GraphicsBackend {
 	#prepareView(frame: ViewFrame, view: GpuView, occlusionActive: boolean): boolean {
 		const { queue } = this.device;
 		if (view.viewRevision !== frame.viewRevision) {
-			queue.writeBuffer(view.uniform, 0, frame.view);
+			queue.writeBuffer(view.uniform, 0, frame.view, 0, frame.viewFloats);
 			view.viewRevision = frame.viewRevision;
 		}
 

@@ -204,6 +204,10 @@ By default, the renderer estimates the object's diameter in framebuffer pixels f
 | Up to 48 px | 20% |
 | Up to 16 px | 5% |
 
+These percentages are targets. Open edges, seams and the shape of the model can limit the reduction. For models with at least 512 triangles eligible for simplification, the renderer can simplify across seams on opaque surfaces at 48 pixels or less. At 16 pixels or less, differences in normals, texture coordinates and vertex colors carry less weight. Open borders stay fixed so adjacent pieces still meet.
+
+Low-poly models, larger projected levels, distance-based levels and materials that use alpha masking or blending keep stricter seam protection. Skinned primitives and primitives with morph targets keep their original geometry. The renderer skips any level that saves no triangles.
+
 For a fixed viewing distance, pass levels in order from nearest to farthest. Each `ratio` refers to the original triangle count. To tune the screen sizes instead, replace each `distance` with a `maxProjectedDiameter` in descending order.
 
 ```js
@@ -218,9 +222,9 @@ const tower = model('/models/tower.glb')
 
 Use one kind of threshold per asset and choose strictly decreasing ratios between 0 and 1. Calling `.lods()` with explicit models replaces the automatic settings, and calling `.autoLods()` replaces an explicit list.
 
-The renderer loads the WebAssembly simplifier from its `meshoptimizer` peer dependency during asset loading. Generating levels adds work to `preload()` and stores extra geometry until the asset unloads. All instances share those levels, including the original materials and textures.
+The renderer loads the WebAssembly simplifier from its `meshoptimizer` peer dependency during asset loading. For indexed glTF geometry and generated levels, it also groups triangles that share vertices when that improves estimated GPU vertex reuse. Blended surfaces keep their draw order. Generating levels adds work to `preload()` and stores extra geometry until the asset unloads. All instances share those levels, including the original materials and textures.
 
-Ratios are targets. Open edges, seams and the shape of the model can limit the reduction. The renderer keeps skinned primitives and primitives with morph targets unchanged, and skips any level that saves no triangles. For a distant silhouette with fewer materials or a different shader, supply an explicit model.
+For a distant silhouette with fewer materials or a different shader, supply an explicit model.
 
 ### Explicit levels of detail
 
@@ -378,18 +382,186 @@ For picking, `CameraProjection3` from `@dark-star/render` converts between world
 
 The helper copies the camera values and reuses a separate result object for each method. Copy the fields before the next call if the application needs to keep them.
 
+### Environments
+
+An `Environment3` entity groups the settings that describe a scene's lighting and atmosphere. A forest might have cool skylight and a little haze throughout the day. A second environment can add heavier fog near a river while keeping the forest's lighting.
+
+On WebGPU and WebGL2, `@dark-star/render` evaluates the environment separately for each active camera. Systems that update the weather can run before `renderer.prepare` to affect the current frame. Add `RenderLayers` to restrict an environment or a patch of mist to cameras with a matching layer.
+
+| Component | Fields | Meaning |
+| --- | --- | --- |
+| `Environment3` | `priority: i32`, `weight: f32` | Higher priorities take precedence for shared effects. Weight ranges from `0` for no influence to `1` for full influence. |
+| `EnvironmentVolume3` | `blendDistance: f32` | Distance in world units over which the environment fades outside its boundary. Use `0` for an immediate transition. |
+
+An environment applies everywhere by default. To limit it to a region, add `EnvironmentVolume3` and a boundary to the same entity. The camera gets the full environment weight inside the boundary. With a blend distance of `5`, the influence falls to zero five world units beyond the boundary.
+
+The renderer resolves light and fog independently. A higher-priority region with a weight of `0.75` supplies 75% of each effect it defines, leaving 25% for lower priorities. Equal priorities favor the smaller entity ID. Attach an effect directly to a camera to override that effect for its view.
+
+Choose a boundary from [`@dark-star/geometry3`](/dark-star/plugins/geometry3/). An [`Aabb3`](/dark-star/plugins/geometry3/#aabb3) stores both corners in world coordinates. For a sphere or box, pair `Sphere3` or `Box3` with [`Position3`](/dark-star/plugins/transforms3/#position3) for its center. Add `Rotation3` to turn a box. Register the geometry and transform plugins separately when using their components.
+
+### Ambient lighting
+
+Ambient light describes the illumination a surface receives from its surroundings. On a forest trail, the tops of rocks catch blue skylight while their undersides pick up light reflected from the soil.
+
+| Component | Fields | Meaning |
+| --- | --- | --- |
+| `AmbientLight3` | Tag | Identifies a `Light3` as ambient light. The color and intensity come from `Light3`. |
+| `HemisphereLight3` | `groundR`, `groundG`, `groundB: f32` | Linear RGB color for downward-facing surfaces. The color in `Light3` becomes the sky color. |
+| `AmbientHorizon3` | `r`, `g`, `b: f32` | Linear RGB color for vertical surfaces, halfway between the sky and ground directions. |
+
+Start with `Light3` and `AmbientLight3` for uniform lighting. Add `HemisphereLight3` to vary the color with the surface normal. Vertical surfaces receive the average of the sky and ground colors unless `AmbientHorizon3` supplies a separate color. The intensity in `Light3` scales the entire gradient.
+
+Without an ambient light, lit materials receive the renderer's default linear RGB of `(0.08, 0.08, 0.08)`. Set the light intensity to zero to remove that contribution. Unlit materials skip lighting, while fog still affects their color.
+
+At sunset, a warm horizon can light the sides of tree trunks while the canopy still receives blue skylight. The `AmbientLight3` tag has no fields, so the spawn callback receives only the four components that store data.
+
+```js
+import { createWorld, EntityCommands } from '@dark-star/ecs';
+import {
+	AmbientHorizon3,
+	AmbientLight3,
+	Environment3,
+	Graphics,
+	HemisphereLight3,
+	Light3
+} from '@dark-star/graphics';
+
+const world = await createWorld()
+	.addPlugin(Graphics)
+	.build();
+
+await world.execute([EntityCommands], (commands) => {
+	commands.spawn(
+		[Environment3, Light3, AmbientLight3, HemisphereLight3, AmbientHorizon3],
+		(environment, sky, hemisphere, horizon) => {
+			environment.weight = 1;
+
+			sky.r = 0.55;
+			sky.g = 0.72;
+			sky.b = 1;
+			sky.intensity = 0.4;
+
+			hemisphere.groundR = 0.24;
+			hemisphere.groundG = 0.18;
+			hemisphere.groundB = 0.12;
+
+			horizon.r = 1;
+			horizon.g = 0.58;
+			horizon.b = 0.25;
+		}
+	);
+});
+```
+
+### Fog
+
+Distance fog fades surfaces toward a common color as they recede from the camera. Add `Fog3` to an environment for shared settings or to a camera for a view-specific override. A minimap can request a clear view with `FogMode.Disabled` while the player camera inherits the forest's haze.
+
+| Component | Fields | Meaning |
+| --- | --- | --- |
+| `Fog3` | `mode: u8`, `r`, `g`, `b`, `start`, `end`, `density: f32` | Distance curve, linear RGB color, and the range or density of atmospheric fog. |
+| `HeightFog3` | `baseHeight`, `falloff: f32` | Reference elevation and rate at which exponential fog thins with height. |
+| `FogVolume3` | `r`, `g`, `b`, `density: f32` | Linear RGB color and density of mist confined to a shape. |
+
+Choose a `FogMode` for `Fog3.mode`. Distances use world units, and density uses inverse world units. Both exponential modes ignore `end`.
+
+| Mode | How visibility changes |
+| --- | --- |
+| `FogMode.Disabled` | Keeps the view clear of distance fog. |
+| `FogMode.Linear` | Fades evenly from clear at `start` to fully obscured at `end`. Set `end` greater than `start`. |
+| `FogMode.Exponential` | Each additional unit beyond `start` removes the same fraction of the remaining light. Higher `density` shortens the visible range. |
+| `FogMode.ExponentialSquared` | Squares the product of density and distance beyond `start`, giving a clearer foreground and a steeper fade in the distance. |
+
+For mist that collects in valleys, add `HeightFog3` to the same entity as exponential `Fog3`. At `baseHeight` the fog has its specified density. A positive `falloff` in inverse world units makes the air clearer at higher elevations. A value of `0` keeps density constant with height.
+
+Both hemisphere lighting and height fog use Y as the vertical axis by default. A camera controlled by `OrbitCamera3` or `FlyCamera3` with `upAxis` set to `CameraUp.Z` uses Z instead.
+
+### Fog in a region
+
+The difference between `EnvironmentVolume3` and `FogVolume3` is easiest to see from a ridge overlooking a river.
+
+- Use `EnvironmentVolume3` with `Environment3` and `Fog3` to change the whole view as the camera approaches the riverbank.
+- Use `FogVolume3` with a boundary to describe mist over the water that is visible from the ridge. Only the part of a viewing ray inside the shape contributes to this fog.
+
+Each camera can blend up to eight atmospheric fog layers and draw the 16 nearest fog volumes that intersect its frustum. The renderer measures distance to the volume boundary, counting cameras inside as zero distance. It composites the patches from farthest to nearest. A camera with `FogMode.Disabled` still sees these patches.
+
+The riverbank can have a broad region of haze and a shallow layer of mist over the water. Use separate entities so the haze can fade in as the camera approaches the bank while the mist stays within two units of the water's surface. Each `Aabb3` supplies both corners in world coordinates, so neither entity needs a position component.
+
+```js
+import { createWorld, EntityCommands } from '@dark-star/ecs';
+import { Aabb3, Geometry3 } from '@dark-star/geometry3';
+import {
+	Environment3,
+	EnvironmentVolume3,
+	Fog3,
+	FogMode,
+	FogVolume3,
+	Graphics,
+	HeightFog3
+} from '@dark-star/graphics';
+
+const world = await createWorld()
+	.addPlugin(Graphics)
+	.addPlugin(Geometry3)
+	.build();
+
+await world.execute([EntityCommands], (commands) => {
+	commands.spawn(
+		[Aabb3, Environment3, EnvironmentVolume3, Fog3, HeightFog3],
+		(bounds, environment, region, fog, height) => {
+			bounds.minX = -12;
+			bounds.minY = -2;
+			bounds.minZ = -30;
+			bounds.maxX = 12;
+			bounds.maxY = 8;
+			bounds.maxZ = 30;
+
+			environment.priority = 10;
+			environment.weight = 1;
+			region.blendDistance = 5;
+
+			fog.mode = FogMode.Exponential;
+			fog.r = 0.65;
+			fog.g = 0.75;
+			fog.b = 0.82;
+			fog.density = 0.02;
+			height.baseHeight = 0;
+			height.falloff = 0.25;
+		}
+	);
+
+	commands.spawn([Aabb3, FogVolume3], (bounds, mist) => {
+		bounds.minX = -4;
+		bounds.minY = 0;
+		bounds.minZ = -30;
+		bounds.maxX = 4;
+		bounds.maxY = 2;
+		bounds.maxZ = 30;
+
+		mist.r = 0.65;
+		mist.g = 0.75;
+		mist.b = 0.82;
+		mist.density = 0.1;
+	});
+});
+```
+
 ### Lights and shadows
 
 | Component | Fields | Meaning |
 | --- | --- | --- |
 | `Light3` | `r`, `g`, `b`, `intensity: f32` | Linear RGB color and light strength. |
+| [`AmbientLight3`](#ambient-lighting) | Tag | Light from the surroundings, with optional ground and horizon colors. |
 | `DirectionalLight3` | Tag | Light with a direction set by the entity's rotation. |
 | `PointLight3` | `range: f32` | Light from the entity's position with a distance cutoff in world units. |
 | `SpotLight3` | `range`, `innerCone`, `outerCone: f32` | Cone from the entity's position and rotation. Cone angles are half-angles in radians. |
-| `ShadowCaster3` | Tag | Makes a renderable eligible to cast shadows. |
-| `LightShadow3` | `mapSize: u16`, `depthBias`, `normalBias: f32` | Shadow map edge length in texels, depth comparison bias, and world-space normal offset. |
+| `ShadowCaster3` | Tag | Marks a mesh that can block light and cast shadows. |
+| `ShadowReceiver3` | Tag | Marks a mesh whose lit surfaces can receive shadows. |
+| `LightShadow3` | `mapSize: u16`, `depthBias`, `normalBias: f32` | Per-light map size limit in texels, depth comparison bias, and world-space normal offset. A size of zero inherits the world's setting. |
 
-Use `Light3` with one light kind. Set `LightShadow3` on the light entity and `ShadowCaster3` on the entities that should appear in its shadow pass.
+Use `Light3` with one light kind and attach `LightShadow3` to a light that should produce shadows. Casting and receiving are independent. For example, terrain can receive a tree's shadow with just `ShadowReceiver3`, while the tree can carry both tags to shade the ground and receive shadows from nearby trees.
+
+`@dark-star/render` registers the `ShadowSettings3` singleton for world-wide shadow quality. Systems can read and write these settings, but WebGPU and WebGL2 do not draw shadow maps yet.
 
 ### Animation and particles
 

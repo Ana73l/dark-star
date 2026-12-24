@@ -1,12 +1,31 @@
 import { AlphaMode } from '../../model';
+import { MAX_FOG_LAYERS, MAX_FOG_VOLUMES } from '../frame';
 import { MeshAttribute, type MeshShader } from '../mesh-layout';
+import { environmentShader } from './environment';
 
 const glUniforms = `
+	struct FogLayer {
+		vec4 color;
+		vec4 curve;
+		vec4 height;
+	};
+	struct FogVolume {
+		vec4 center;
+		vec4 extent;
+		vec4 rotation;
+		vec4 color;
+	};
 	layout(std140) uniform View {
 		mat4 viewProjection;
 		vec4 eye;
 		vec4 light;
 		vec4 radiance;
+		vec4 cameraRay;
+		vec4 ambientSky;
+		vec4 ambientGround;
+		vec4 ambientHorizon;
+		FogLayer fogLayers[${MAX_FOG_LAYERS}];
+		FogVolume fogVolumes[${MAX_FOG_VOLUMES}];
 	};
 
 	layout(std140) uniform Draw {
@@ -31,9 +50,9 @@ export const GL_TEXTURE_NAMES = [
 
 const glVertex = `
 	layout(location=0) in vec3 position;
+	out vec3 vWorld;
 #if !UNLIT
 	layout(location=1) in vec3 normal;
-	out vec3 vWorld;
 	out vec3 vNormal;
 #endif
 #if UV0
@@ -79,8 +98,8 @@ const glVertex = `
 		vec3 world = translation + rotate(rotation, local * scale);
 #endif
 		gl_Position = viewProjection * vec4(world, 1.0);
-#if !UNLIT
 		vWorld = world;
+#if !UNLIT
 #if IDENTITY_NODE
 		vec3 localNormal = normal;
 #else
@@ -120,8 +139,9 @@ const glSrgb = `
 `;
 
 const glFragment = `
-#if !UNLIT
+	${environmentShader}
 	in vec3 vWorld;
+#if !UNLIT
 	in vec3 vNormal;
 #endif
 #if UV0
@@ -222,8 +242,9 @@ const glFragment = `
 		vec3 f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
 		vec3 diffuse = (1.0 - f) * (1.0 - metallic) * color.rgb / 3.141593;
 		vec3 direct = (diffuse + distribution * g * f / max(4.0 * nv * nl, 0.001)) * radiance.rgb * nl;
-		outColor = vec4(direct + color.rgb * 0.08 * occlusion + emitted, alpha);
+		outColor = vec4(direct + color.rgb * ambientLight(n) * occlusion + emitted, alpha);
 #endif
+		outColor.rgb = applyFog(outColor.rgb, vWorld);
 #if DIRECT_COLOR
 		outColor.rgb = encodeSrgb(outColor.rgb);
 #endif

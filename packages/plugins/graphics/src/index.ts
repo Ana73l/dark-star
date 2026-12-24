@@ -21,6 +21,8 @@ export type { Matrix4, Transformable, TransformOptions, Vector3 } from './geomet
 
 export * from './components/animation.components';
 export * from './components/camera.components';
+export * from './components/environment.components';
+export * from './components/fog.components';
 export * from './components/light.components';
 export * from './components/render2.components';
 export * from './components/render3.components';

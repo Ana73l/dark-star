@@ -117,6 +117,17 @@ try {
 			await world.tick();
 		}
 	};
+	// Parallel shader compilation can outlast the first frames of a model upload.
+	// Wait for the near camera to select the procedural model over its fallback.
+	const waitForProcedural = async () => {
+		const deadline = performance.now() + 10000;
+		do {
+			await tick();
+			if (performance.now() > deadline) {
+				throw new Error('Timed out waiting for the procedural model to draw');
+			}
+		} while (stats.countInstances(procedural) === 0);
+	};
 	window.testViewports = async (step) => {
 		switch (step) {
 			case 'first':
@@ -195,7 +206,7 @@ try {
 						part.asset = ids.sign;
 					});
 				});
-				return tick(40);
+				return waitForProcedural();
 			}
 			case 'reverse-detail':
 				await world.execute([cameras], (rows) => {
@@ -215,7 +226,7 @@ try {
 						await assets.load(procedural);
 					}
 				});
-				return tick(40);
+				return step === 'reload-procedural' ? waitForProcedural() : tick(40);
 			case 'automatic': {
 				const beacon = mesh()
 					.sphere({ radius: 0.4 }, unlit({ color: 0x00ff00 }))
@@ -230,7 +241,7 @@ try {
 						part.asset = ids.beacon;
 					});
 				});
-				return tick(40);
+				return waitForProcedural();
 			}
 			case 'blend':
 				await world.execute([cameras, read(registered), EntityCommands], (rows, ids, commands) => {

@@ -35,11 +35,29 @@ export const frameClearColor = (color?: Color3) => {
 /** @internal Material texture slots sampled in sRGB. */
 export const ColorTextureSlot = { BaseColor: 0, Emissive: 4 } as const;
 
-/** @internal Float offsets into the view uniform block. */
+/** @internal Shared limits for the std140 and WGSL view blocks. */
+export const MAX_FOG_LAYERS = 8;
+export const MAX_FOG_VOLUMES = 16;
+export const FOG_LAYER_FLOATS = 12;
+export const FOG_VOLUME_FLOATS = 16;
+
+/**
+ * @internal Float offsets into the view uniform block.
+ *
+ * Every field after the matrix is a vec4. Eye.w selects parallel rays and Ray.w
+ * selects the up axis. The three ambient alpha slots hold the gradient flag,
+ * atmospheric layer count and local volume count, respectively.
+ */
 export const ViewUniformOffset = {
 	Eye: 16,
 	LightDirection: 20,
-	LightRadiance: 24
+	LightRadiance: 24,
+	Ray: 28,
+	AmbientSky: 32,
+	AmbientGround: 36,
+	AmbientHorizon: 40,
+	FogLayers: 44,
+	FogVolumes: 44 + MAX_FOG_LAYERS * FOG_LAYER_FLOATS
 } as const;
 
 /** Float offsets into the draw uniform block. */
@@ -66,8 +84,8 @@ export const TRANSLATION_VARIANT = 6;
 export const InstanceWinding = { Normal: 0, Mixed: 1, Mirrored: 2 } as const;
 export type InstanceWinding = (typeof InstanceWinding)[keyof typeof InstanceWinding];
 
-/** @internal View-projection matrix, eye, and directional light. */
-export const VIEW_FLOATS = 28;
+/** @internal Maximum capacity. Cameras upload only the active prefix of this block. */
+export const VIEW_FLOATS = ViewUniformOffset.FogVolumes + MAX_FOG_VOLUMES * FOG_VOLUME_FLOATS;
 
 /** @internal Node transform, normal transform, and material fields. */
 export const DRAW_FLOATS = 56;
@@ -152,6 +170,7 @@ export interface Frame {
 
 export interface ViewFrame {
 	readonly view: Float32Array<ArrayBuffer>;
+	readonly viewFloats: number;
 	readonly viewRevision: number;
 	readonly dirtyBatches: readonly ModelBatch[];
 	/** Changes when batch membership, counts, or instance formats can change. */

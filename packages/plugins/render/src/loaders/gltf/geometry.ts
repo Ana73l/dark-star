@@ -2,6 +2,8 @@ import { assert } from '@dark-star/ecs';
 
 import type { ModelPrimitive } from '../../model';
 import { bindGeometry, packGeometry } from '../geometry';
+import { optimizeVertexCache, type ReorderMesh } from '../vertex-cache';
+
 import type { Accessors } from './accessors';
 import type { GltfDocument } from './document';
 
@@ -45,7 +47,8 @@ export const readPrimitive = (
 	reader: Accessors,
 	buffers: Uint8Array<ArrayBuffer>[],
 	materialSlot: number,
-	unlit: boolean
+	unlit: boolean,
+	reorder?: ReorderMesh
 ): ModelPrimitive => {
 	const p = source.attributes;
 	assert(p.POSITION !== undefined, 'glTF primitive is missing POSITION');
@@ -92,10 +95,28 @@ export const readPrimitive = (
 		}
 	}
 
-	const packed = packGeometry(
+	let packed = packGeometry(
 		{ positions, normals, uvs: uv0, uvs2: uv1, colors: color, indices: indexOrder },
 		unlit
 	);
+
+	// Skin and morph streams use the source vertex numbering independently.
+	if (
+		reorder &&
+		packed.indices &&
+		p.JOINTS_0 === undefined &&
+		p.WEIGHTS_0 === undefined &&
+		!source.targets?.length
+	) {
+		const streams = optimizeVertexCache(
+			new Float32Array(packed.vertices.buffer),
+			packed.indices,
+			reorder
+		);
+		if (streams) {
+			packed = { ...packed, ...streams };
+		}
+	}
 
 	const retain = (
 		values: Float32Array<ArrayBuffer> | undefined

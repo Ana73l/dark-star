@@ -18,6 +18,8 @@ import {
 } from '../../model';
 import { modelBounds } from '../../model-traversal';
 import { decodeBitmap, fetchFile } from '../texture';
+import { loadReorderMesh } from '../vertex-cache';
+
 import { Accessors } from './accessors';
 import { readDds } from './dds';
 import type { GltfDocument, GltfTextureInfo } from './document';
@@ -394,12 +396,23 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 		const defaultSlot = materials.length;
 		materials.push(material());
 
+		const indexed = document.meshes?.some((mesh) =>
+			mesh.primitives.some((source) => source.indices !== undefined)
+		);
+		const reorder = indexed ? await loadReorderMesh() : undefined;
 		const meshes = (document.meshes ?? []).map((mesh) => ({
 			primitives: mesh.primitives.map((source) => {
 				const slot = source.material ?? defaultSlot;
 				const surface = materials[slot];
 				assert(surface, 'Missing model material slot');
-				return readPrimitive(source, reader, buffers, slot, surface.unlit);
+				return readPrimitive(
+					source,
+					reader,
+					buffers,
+					slot,
+					surface.unlit,
+					surface.alphaMode === AlphaMode.Blend ? undefined : reorder
+				);
 			}),
 			morphWeights: mesh.weights ? Float32Array.from(mesh.weights) : undefined
 		}));

@@ -2,6 +2,7 @@ import { assert } from '@dark-star/ecs';
 import type { AutoLodLevel, LodLevel } from '@dark-star/graphics';
 
 import {
+	AlphaMode,
 	IndexFormat,
 	modelBytes,
 	VERTEX_FLOATS,
@@ -10,18 +11,22 @@ import {
 } from '../model';
 
 import { bindGeometry } from './geometry';
+import { compactGeometry, loadReorderMesh, optimizeVertexCache } from './vertex-cache';
 
 const POSITION_SIZE = 3;
 const TRIANGLE_SIZE = 3;
-const UINT16_VERTEX_CAPACITY = 0x1_0000;
-const UNUSED_VERTEX = 0xffff_ffff;
 const MAX_RELATIVE_ERROR = 0.125;
 const PIXEL_ERROR = 2;
 const DISTANCE_ERROR = 0.01;
+const SMALL_DIAMETER = 48;
+const DISTANT_DIAMETER = 16;
+const MIN_SEAM_REDUCTION_TRIANGLES = 512;
 
 // Packed position already contributes to the geometric error. Include normals,
 // both UV sets and RGBA in the appearance error without deinterleaving the buffer.
 const ATTRIBUTE_WEIGHTS = [0, 0, 0, 0.5, 0.5, 0.5, 1, 1, 1, 1, 1, 1, 1, 1];
+const SMALL_WEIGHTS = ATTRIBUTE_WEIGHTS.map((weight) => weight * 0.5);
+const DISTANT_WEIGHTS = ATTRIBUTE_WEIGHTS.map((weight) => weight * 0.25);
 
 const indexCount = (primitive: ModelPrimitive): number =>
 	primitive.indices?.count ?? primitive.vertexCount;
@@ -90,22 +95,41 @@ const triangleIndices = (
 };
 
 /**
- * Copy only referenced vertices in first-use order. Keeping every attribute
- * of each selected vertex preserves the layout expected by both GPU backends.
+ * A new level costs a selection per instance even when it saves very little
+ * geometry. Keep stricter seams for low-poly assets. Count across primitives
+ * because a model with many materials still shares one LOD decision.
  */
-const compactVertices = (source: Float32Array, remap: Uint32Array, count: number) => {
-	const vertices = new Float32Array(count * VERTEX_FLOATS);
-	for (let row = 0; row < remap.length; row++) {
-		const target = remap[row];
-		if (target === UNUSED_VERTEX) {
-			continue;
-		}
-		for (let lane = 0; lane < VERTEX_FLOATS; lane++) {
-			vertices[target * VERTEX_FLOATS + lane] = source[row * VERTEX_FLOATS + lane];
+const canRelaxSeams = (model: ModelAsset): boolean => {
+	let indices = 0;
+	for (const mesh of model.meshes) {
+		for (const primitive of mesh.primitives) {
+			if (canSimplify(primitive)) {
+				indices += indexCount(primitive);
+				if (indices >= MIN_SEAM_REDUCTION_TRIANGLES * TRIANGLE_SIZE) {
+					return true;
+				}
+			}
 		}
 	}
 
-	return new Uint8Array(vertices.buffer);
+	return false;
+};
+
+/**
+ * Allow collapses across attribute seams only when the projected model is small.
+ * The geometric error budget and open borders still constrain every collapse.
+ * A distance threshold alone says nothing about the size of the image on screen.
+ */
+const simplification = (target: AutoLodLevel, relaxSeams: boolean) => {
+	const diameter = target.maxProjectedDiameter;
+	if (!relaxSeams || diameter === undefined || diameter > SMALL_DIAMETER) {
+		return { weights: ATTRIBUTE_WEIGHTS, permissive: false };
+	}
+
+	return {
+		weights: diameter <= DISTANT_DIAMETER ? DISTANT_WEIGHTS : SMALL_WEIGHTS,
+		permissive: true
+	};
 };
 
 /**
@@ -128,7 +152,7 @@ export const generateLods = async (
 
 	const { MeshoptSimplifier: simplifier } = await import('meshoptimizer/simplifier');
 	assert(simplifier.supported, 'Automatic LOD generation requires WebAssembly');
-	await simplifier.ready;
+	const [, reorder] = await Promise.all([simplifier.ready, loadReorderMesh()]);
 
 	const buffers = model.buffers.slice();
 	const levels = targets.map(() => ({
@@ -137,6 +161,7 @@ export const generateLods = async (
 		meshes: model.meshes.map((mesh) => ({ ...mesh, primitives: mesh.primitives.slice() }))
 	}));
 	const changed = new Uint8Array(levels.length);
+	const relaxSeams = canRelaxSeams(model);
 
 	for (const [meshIndex, mesh] of model.meshes.entries()) {
 		for (const [slot, primitive] of mesh.primitives.entries()) {
@@ -153,6 +178,7 @@ export const generateLods = async (
 			const remap = simplifier.generatePositionRemap(vertices, VERTEX_FLOATS);
 			weld(vertices, remap);
 			const indices = triangleIndices(model, primitive, remap);
+			const alpha = model.materials[model.materialSlots[primitive.materialSlot]].alphaMode;
 			let current = primitive;
 
 			for (const [index, target] of targets.entries()) {
@@ -164,6 +190,11 @@ export const generateLods = async (
 					target.maxProjectedDiameter !== undefined
 						? PIXEL_ERROR / target.maxProjectedDiameter
 						: DISTANCE_ERROR / target.ratio;
+				const { weights, permissive } = simplification(
+					target,
+					relaxSeams && alpha === AlphaMode.Opaque
+				);
+
 				// Ignore vertices made unreachable by welding. Otherwise their coincident
 				// positions look like extra seams and can prevent every edge collapse.
 				const [reduced] = simplifier.simplifyWithAttributes(
@@ -172,23 +203,26 @@ export const generateLods = async (
 					VERTEX_FLOATS,
 					vertices,
 					VERTEX_FLOATS,
-					ATTRIBUTE_WEIGHTS,
+					weights,
 					null,
 					triangles * TRIANGLE_SIZE,
 					Math.min(error, MAX_RELATIVE_ERROR),
-					['Sparse', 'LockBorder']
+					permissive ? ['Sparse', 'LockBorder', 'Permissive'] : ['Sparse', 'LockBorder']
 				);
 
 				if (reduced.length && reduced.length < indexCount(current)) {
-					const [order, count] = simplifier.compactMesh(reduced);
+					let streams =
+						reorder && alpha !== AlphaMode.Blend
+							? optimizeVertexCache(vertices, reduced, reorder)
+							: undefined;
+					if (!streams) {
+						const [order, count] = simplifier.compactMesh(reduced);
+						streams = compactGeometry(vertices, reduced, order, count);
+					}
+
 					current = bindGeometry(
 						{
-							vertices: compactVertices(vertices, order, count),
-							vertexCount: count,
-							indices:
-								count <= UINT16_VERTEX_CAPACITY
-									? Uint16Array.from(reduced)
-									: reduced.slice(),
+							...streams,
 							hasVertexColors: primitive.hasVertexColors !== false,
 							bounds: primitive.bounds
 						},

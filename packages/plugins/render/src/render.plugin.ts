@@ -15,7 +15,9 @@ import { FrustumQueryBatch3 } from '@dark-star/spatial';
 import { createCameraSystem } from './camera/update-cameras.system';
 import type { RenderOptions } from './render-options';
 import { cameras, lights, meshes, Renderer } from './renderer.resource';
+import { environmentAccess, environments } from './scene/environment';
 import { InstanceExtraction } from './scene/instance-extraction';
+import { ShadowQuality, ShadowSettings3 } from './shadow-settings3.singleton';
 
 /** Read-only counters for one world's renderer. */
 export interface RenderStats {
@@ -42,7 +44,8 @@ export interface RenderPlugin extends Plugin {
  * Creates the native renderer for a world.
  *
  * @remarks
- * Registers camera controllers, the renderer, visibility and instance extraction systems. Add
+ * Registers camera controllers, the renderer, visibility and instance extraction systems,
+ * and the {@link ShadowSettings3} singleton with {@link ShadowQuality.Medium}. Add
  * `AssetsPlugin`, `Transforms3`, and `Graphics` to the world before
  * adding `Render`. Tag camera entities with `ActiveCamera` and use
  * `CameraViewport` to place their views on the canvas. Assign a registered model
@@ -56,6 +59,11 @@ export interface RenderPlugin extends Plugin {
  * cameras and gameplay. After publication the main thread snapshots all cameras,
  * workers query eligible grid ranges, and the draw system consumes the results
  * in viewport order. Without an index the renderer culls meshes directly.
+ *
+ * Both backends resolve ambient light and atmospheric fog for each active camera
+ * during `prepare`. Order weather systems before this point. Register `Geometry3`
+ * when using regional environments or bounded fog. Their shapes are independent
+ * of the optional mesh visibility index.
  *
  * The renderer shares mesh bounds across cameras. Fixed cameras can update
  * persistent slots when only a few mesh pages change over successive frames.
@@ -89,9 +97,16 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 	const prepare =
 		spatial && visibility
 			? system(
-					[write(renderer), cameras, read(spatial), write(visibility)],
-					(renderer, cameras, index, batch) => {
-						batch.prepare(index, renderer.prepare(cameras));
+					[
+						write(renderer),
+						cameras,
+						environments,
+						environmentAccess,
+						read(spatial),
+						write(visibility)
+					],
+					(renderer, cameras, regions, effects, index, batch) => {
+						batch.prepare(index, renderer.prepare(cameras, regions, effects));
 					}
 				)
 					.forceOnMainThread()
@@ -103,9 +118,18 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 							'Snapshots active camera frustums and prepares their visibility queries.'
 					})
 			: system(
-					[write(renderer), read(Assets), cameras, meshes, lights, write(extraction)],
-					(renderer, _assets, cameras, meshes, lights, work) => {
-						renderer.prepare(cameras);
+					[
+						write(renderer),
+						read(Assets),
+						cameras,
+						environments,
+						environmentAccess,
+						meshes,
+						lights,
+						write(extraction)
+					],
+					(renderer, _assets, cameras, regions, effects, meshes, lights, work) => {
+						renderer.prepare(cameras, regions, effects);
 						renderer.extract(work, meshes, lights);
 					}
 				)
@@ -115,6 +139,7 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 
 	const descriptor = plugin((builder) => {
 		builder
+			.registerComponent(ShadowSettings3, ShadowQuality.Medium)
 			.registerResource(renderer)
 			.registerResource(extraction)
 			.registerSystem(updateCameras)

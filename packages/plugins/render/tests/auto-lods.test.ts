@@ -1,11 +1,11 @@
 import { AssetManager } from '@dark-star/assets';
-import { mesh, model, unlit } from '@dark-star/graphics';
+import { geometry, mesh, model, unlit } from '@dark-star/graphics';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { prepareModel } from '../src/graphics/frame';
 import { generateLods } from '../src/loaders/auto-lods';
 import { registerRenderAssets } from '../src/loaders/render-assets';
-import { IndexFormat, modelBytes, VERTEX_FLOATS, type ModelAsset } from '../src/model';
+import { AlphaMode, IndexFormat, modelBytes, VERTEX_FLOATS, type ModelAsset } from '../src/model';
 
 const vertexRows = (asset: ModelAsset): string[] => {
 	const primitive = asset.meshes[0].primitives[0];
@@ -121,6 +121,64 @@ describe('automatic levels of detail', () => {
 		});
 		expect(border).toHaveLength(size * 4);
 	});
+
+	it.each([8, 16])(
+		'protects borders and only relaxes detailed meshes on a %i tile grid',
+		async (size) => {
+			using assets = new AssetManager();
+			const { models } = registerRenderAssets(assets, vi.fn(), () => false);
+			const positions: number[] = [];
+			const uvs: number[] = [];
+			for (let y = 0; y < size; y++) {
+				for (let x = 0; x < size; x++) {
+					positions.push(x, y, 0, x + 1, y, 0, x, y + 1, 0);
+					positions.push(x + 1, y, 0, x + 1, y + 1, 0, x, y + 1, 0);
+					// Each tile has a separate UV island at the shared edges.
+					uvs.push(0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1);
+				}
+			}
+
+			const tiles = geometry({
+				positions: Float32Array.from(positions),
+				uvs: Float32Array.from(uvs)
+			});
+			const { id } = await assets.preload({ id: mesh().add(tiles, unlit()).build() });
+			const source = models.get(id)!;
+			const ratio = 0.05;
+			const near = await generateLods(source, [{ maxProjectedDiameter: 128, ratio }]);
+			const distance = await generateLods(source, [{ distance: 100, ratio }]);
+			const far = await generateLods(source, [{ maxProjectedDiameter: 16, ratio }]);
+
+			expect(near).toHaveLength(0);
+			expect(distance).toHaveLength(0);
+			if (size === 8) {
+				expect(far).toHaveLength(0);
+				return;
+			}
+
+			expect(far).toHaveLength(1);
+			for (const alphaMode of [AlphaMode.Mask, AlphaMode.Blend]) {
+				const transparent = {
+					...source,
+					materials: [source.materials[0], { ...source.materials[0], alphaMode }],
+					materialSlots: Uint32Array.of(1)
+				};
+				const protectedLevels = await generateLods(transparent, [
+					{ maxProjectedDiameter: 16, ratio }
+				]);
+				expect(protectedLevels).toHaveLength(0);
+			}
+
+			const rows = vertexRows(far[0].model);
+			const perimeter = new Set(rows.map((row) => row.split(',').slice(0, 2).join(',')));
+			for (let edge = 0; edge <= size; edge++) {
+				expect(perimeter.has(edge + ',0')).toBe(true);
+				expect(perimeter.has(edge + ',' + size)).toBe(true);
+				expect(perimeter.has('0,' + edge)).toBe(true);
+				expect(perimeter.has(size + ',' + edge)).toBe(true);
+			}
+		}
+	);
 
 	it('omits redundant levels and leaves skinned and morph target streams intact', async () => {
 		using assets = new AssetManager();

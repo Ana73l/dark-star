@@ -271,6 +271,45 @@ await world.execute([EntityCommands], (commands) => {
 
 Attach or detach `ActiveCamera` to switch views at runtime. Visibility, model LODs, and transparent sorting are evaluated for each viewport. Models, textures, and materials are shared across views.
 
+## Lighting and fog
+
+The renderer resolves lighting and fog independently for each camera on WebGPU and WebGL2. Group shared settings on an `Environment3` entity and set its `weight` to `1`. A weather system can fade them in by changing that weight before `renderer.prepare`.
+
+- Pair `AmbientLight3` with `Light3` for uniform illumination. Add `HemisphereLight3` for a separate ground color and `AmbientHorizon3` to control the light on vertical surfaces.
+- Add `Fog3` for linear, exponential or squared exponential distance fog. Combine exponential fog with `HeightFog3` for denser air at low elevations.
+- Attach `EnvironmentVolume3` and a shape to blend settings as a camera approaches a region. A separate `FogVolume3` entity with a shape describes mist visible from outside its boundary.
+
+For either volume, register `Geometry3` and use an `Aabb3` or a `Position3` with `Sphere3` or `Box3`. Add `Rotation3` to orient a box. A camera blends up to eight distance fog layers in priority order and uses the 16 nearest patches intersecting its frustum.
+
+Camera effects override shared settings. For example, a minimap can use `FogMode.Disabled` while the player sees distance haze. Bounded mist remains visible in both views. See the [environment guide](https://ana73l.github.io/dark-star/plugins/graphics/#environments) for complete examples.
+
+## Shadow settings
+
+`Render` registers one `ShadowSettings3` singleton per world with the `ShadowQuality.Medium` preset. A settings menu can read or change it without editing lights or mesh entities. The settings and tags are available to ECS systems now. Neither graphics backend draws shadow maps yet.
+
+| Preset | Map edge (texels) | Cascades | Distance (world units) | Filter |
+| --- | ---: | ---: | ---: | --- |
+| `Low` | 512 | 1 | 40 | `ShadowFilter.Hard` |
+| `Medium` | 1024 | 2 | 80 | `ShadowFilter.PCF2x2` |
+| `High` | 2048 | 3 | 150 | `ShadowFilter.PCF3x3` |
+| `Ultra` | 4096 | 4 | 250 | `ShadowFilter.PCF5x5` |
+
+Pass `ShadowQuality.Disabled` to start with the medium settings switched off. To choose another starting preset, call `.registerComponent(ShadowSettings3, ShadowQuality.High)` after `.addPlugin(renderer)` on the builder.
+
+```js
+import { read, write } from '@dark-star/ecs';
+import { ShadowQuality, ShadowSettings3 } from '@dark-star/render';
+
+await world.execute([write(ShadowSettings3)], (shadows) => {
+	Object.assign(shadows, ShadowQuality.High);
+	shadows.distance = 100;
+});
+
+const enabled = await world.execute([read(ShadowSettings3)], (shadows) => shadows.enabled);
+```
+
+Changing only `enabled` preserves the custom `distance`, `mapSize`, `cascades` and `filter` values. Applying a preset replaces all five fields.
+
 ## Backends and models
 
 `Render` tries WebGPU and falls back to WebGL2 if it cannot acquire a WebGPU device or context. Pass `backend: RenderBackend.WebGL2` or `backend: RenderBackend.WebGPU` to select explicitly.
@@ -321,6 +360,8 @@ The importer retains skins, morph targets, and animation clips. This version dra
 
 ## Model LODs
 
+When loading a rigid, indexed glTF mesh, the renderer tests a triangle order that groups neighboring faces together so the GPU can reuse transformed vertices. It keeps the new order only when the estimated number of vertex transformations drops. Blended surfaces retain their draw order, and skinning and morph targets keep their original vertex indices. The same optimization runs on eligible generated LODs.
+
 ### Automatic geometry reduction
 
 Use `.autoLods()` to generate simpler geometry once per loaded asset. The renderer imports the WebAssembly simplifier from `meshoptimizer` on demand. Every instance uses the base `Mesh.asset` ID, and unloading that asset releases the generated levels.
@@ -341,7 +382,9 @@ const beacon = mesh()
 
 By default, the renderer targets 50%, 20% and 5% of the original triangle count at projected diameters of 128, 48 and 16 framebuffer pixels. Custom levels accept decreasing pixel diameters or increasing distances in world units. Ratios must decrease and stay between 0 and 1.
 
-Open borders, seams and geometric error can limit simplification. Skinned primitives and primitives with morph targets keep their original geometry. The renderer skips redundant levels and shares the original materials, textures and node transforms. Use explicit alternatives when a distant model also needs fewer material slots or simpler shading.
+For models with at least 512 triangles eligible for simplification, the renderer can collapse edges across attribute seams on opaque surfaces at projected diameters up to 48 pixels. At 16 pixels or less, it gives less weight to differences in normals, UVs and vertex colors. The geometric error limit still applies, and open borders stay fixed so adjacent pieces can meet without gaps. Low-poly models, larger projected levels, distance-based levels and materials that use alpha masking or blending keep stricter seam protection.
+
+These safeguards can leave more triangles than the requested ratio. Skinned primitives and primitives with morph targets keep their original geometry. The renderer skips redundant levels and shares the original materials, textures and node transforms. Use explicit alternatives when a distant model also needs fewer material slots or simpler shading.
 
 ### Explicit alternatives
 

@@ -1,6 +1,6 @@
 # @dark-star/graphics
 
-Shared 2D and 3D rendering components for [`@dark-star/ecs`](https://github.com/Ana73l/dark-star). Build procedural meshes and materials with `@dark-star/assets`, or use the components to share cameras, lights, sprites, and animation data across renderers.
+Shared 2D and 3D rendering components for [`@dark-star/ecs`](https://github.com/Ana73l/dark-star). Build procedural meshes and materials with `@dark-star/assets`, or use the components to share cameras, environments, lights, sprites, and animation data across renderers.
 
 ## Install
 
@@ -128,7 +128,10 @@ const imported = model('/models/enemy.glb')
 | 3D rendering | `Mesh`, `MaterialOverride3`, `Billboard3`, `TransformParent3` |
 | Cameras | `ActiveCamera`, `CameraViewport`, `OrthographicCamera2`, `PerspectiveCamera3`, `OrthographicCamera3` |
 | 3D camera controls | `OrbitCamera3`, `FollowCamera3`, `FlyCamera3` |
-| Lights and shadows | `Light3`, `DirectionalLight3`, `PointLight3`, `SpotLight3`, `ShadowCaster3`, `LightShadow3` |
+| Environments | `Environment3`, `EnvironmentVolume3` |
+| Ambient lighting | `AmbientLight3`, `HemisphereLight3`, `AmbientHorizon3` |
+| Fog | `Fog3`, `HeightFog3`, `FogVolume3` |
+| Lights and shadows | `Light3`, `DirectionalLight3`, `PointLight3`, `SpotLight3`, `ShadowCaster3`, `ShadowReceiver3`, `LightShadow3` |
 | Animation and particles | `AnimationPlayback`, `SkinPose3`, `MorphWeights3`, `ParticleEmitter` |
 
 `CameraViewport` describes a camera's output rectangle for renderers with viewport support. Its coordinates and dimensions are fractions of the output, measured from the top left. Lower `order` values draw first when cameras share an output.
@@ -136,6 +139,18 @@ const imported = model('/models/enemy.glb')
 Use `OrbitCamera3` to circle a point, add `FollowCamera3` to track an entity, or use `FlyCamera3` to move freely. Both controllers default to `CameraUp.Y`. Choose `CameraUp.Z` for worlds with an XY ground plane. The [native renderer](../render/README.md#camera-controls) updates `Position3` and `Rotation3` from these components before drawing.
 
 Asset fields hold numeric handles supplied by the renderer. Set `Mesh.asset` to a single mesh or a multi-part model. The entity supplies the root transform for the asset's mesh nodes. `MaterialOverride3` refers to a material set that replaces selected slots of the asset. Texture references and surface properties such as roughness and shininess live in the materials.
+
+Add `LightShadow3` to a light and choose shadow participation per mesh entity. Terrain can use `ShadowReceiver3` alone, while a building can use both `ShadowCaster3` and `ShadowReceiver3`. The [native renderer](../render/README.md#shadow-settings) stores quality settings for each world. Shadow drawing is still pending.
+
+## Environments
+
+Group ambient light and fog on an `Environment3` entity. Set `weight` to `1` for full influence. A gameplay system can fade an environment by changing its weight or give a weather event higher priority than the usual conditions.
+
+Pair the `AmbientLight3` tag with `Light3` for uniform light. Add `HemisphereLight3` for a separate ground color and `AmbientHorizon3` for a third color on vertical surfaces. Use `FogMode` to select the distance curve for `Fog3` and add `HeightFog3` to vary exponential fog with elevation.
+
+Use `EnvironmentVolume3` to change camera settings as the camera enters a region. Use `FogVolume3` for a patch of mist visible from outside its shape. Both use a boundary supplied separately by [`@dark-star/geometry3`](../geometry3/README.md).
+
+The native [renderer](../render/README.md#lighting-and-fog) evaluates these effects per camera on WebGPU and WebGL2. See [Environments](https://ana73l.github.io/dark-star/plugins/graphics/#environments) for field definitions and examples.
 
 [Plugin documentation](https://ana73l.github.io/dark-star/plugins/graphics/)
 

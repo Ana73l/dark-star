@@ -14,7 +14,7 @@ import {
 import type { FrustumQueryBatch3 } from '@dark-star/spatial';
 import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
-import { VIEW_FLOATS, ViewUniformOffset, type Frame } from './graphics/frame';
+import { ViewUniformOffset, type Frame } from './graphics/frame';
 import { ModelUploads } from './graphics/model-uploads';
 import { createWebGl2 } from './graphics/webgl2/backend';
 import { createWebGpu } from './graphics/webgpu/backend';
@@ -23,6 +23,7 @@ import type { ModelAsset } from './model';
 import type { ModelLods } from './model-lods';
 import { RenderBackend, type RenderOptions } from './render-options';
 import { CameraView } from './scene/camera-view';
+import { SceneEnvironment, type EnvironmentAccess, type EnvironmentRows } from './scene/environment';
 import type { InstanceExtraction } from './scene/instance-extraction';
 import { MeshPages } from './scene/mesh-pages';
 import { SceneBatches } from './scene/scene-batches';
@@ -88,7 +89,8 @@ export class Renderer implements Disposable {
 	#cameraScan = 0;
 
 	readonly #lightInputs = new Float64Array(LIGHT_INPUTS).fill(NaN);
-	readonly #light = new Float32Array(VIEW_FLOATS - ViewUniformOffset.LightDirection);
+	readonly #light = new Float32Array(ViewUniformOffset.Ray - ViewUniformOffset.LightDirection);
+	readonly #environment = new SceneEnvironment();
 	#lightRevision = 0;
 	readonly #modelReady = (model: ModelAsset) => this.#uploads?.ready(model) === true;
 
@@ -143,7 +145,11 @@ export class Renderer implements Disposable {
 	}
 
 	/** Capture the active cameras in the same order used for visibility and drawing. */
-	public prepare(cameraRows: Rows<typeof cameras>): readonly CameraView[] {
+	public prepare(
+		cameraRows: Rows<typeof cameras>,
+		regions: EnvironmentRows,
+		effects: EnvironmentAccess
+	): readonly CameraView[] {
 		this.cpuMilliseconds = 0;
 		this.#started = performance.now();
 		const uploads = this.#uploads;
@@ -204,6 +210,7 @@ export class Renderer implements Disposable {
 				view.height = viewHeight;
 				view.order = viewport?.order[row] ?? 0;
 				view.updateCamera(page, row);
+				this.#environment.update(view, regions, effects);
 				view.seen = scan;
 				views.push(view);
 			}
