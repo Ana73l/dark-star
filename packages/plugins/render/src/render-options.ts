@@ -1,4 +1,3 @@
-import type { System } from '@dark-star/ecs';
 import type { Color3 } from '@dark-star/graphics';
 import type { SpatialIndexDescriptor3 } from '@dark-star/spatial';
 
@@ -39,8 +38,6 @@ export interface ModelLod {
 export interface RenderOptions {
 	/** Output canvas supplied by the main-world caller of the bootstrap. */
 	readonly canvas?: HTMLCanvasElement;
-	/** Systems that must finish before animation transitions, camera updates and scene extraction. */
-	readonly after?: readonly System[];
 	/** Background color in linear RGB. Each channel is in the range [0, 1]. */
 	readonly clearColor?: Color3;
 	/** Sample elapsed GPU render time asynchronously when the device supports timer queries. */

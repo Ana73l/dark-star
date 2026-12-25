@@ -1,6 +1,6 @@
 import { World, query, read, system, write } from '@dark-star/ecs';
 import { ActiveCamera, OrbitCamera3, PerspectiveCamera3 } from '@dark-star/graphics';
-import type { RenderPlugin } from '@dark-star/render';
+import { updateAnimations, updateCameras, type RenderPlugin } from '@dark-star/render';
 import { Rotation3 } from '@dark-star/transforms3';
 
 import { upgradeTower } from '../building/upgrade-tower.system';
@@ -37,7 +37,8 @@ export const createCameraFraming = (canvas?: HTMLCanvasElement) =>
 			});
 		})
 		.forceOnMainThread()
-		.after(commitScene);
+		.after(commitScene)
+		.before(updateAnimations, updateCameras);
 
 const billboards = query().with(Rotation3).withAny(Projectile, Impact).select(write(Rotation3));
 
@@ -60,5 +61,5 @@ export const createFaceCamera = (renderer: RenderPlugin) =>
 			});
 		})
 		.forceOnMainThread()
-		.after(renderer.updateCameras)
+		.after(updateCameras)
 		.before(renderer.prepare);

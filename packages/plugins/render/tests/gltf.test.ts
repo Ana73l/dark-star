@@ -5,10 +5,12 @@ import { Animation, geometry, Graphics, mesh, Mesh, model, unlit } from '@dark-s
 import { describe, expect, it, vi } from 'vitest';
 
 import { AnimationClips, Render } from '../src';
+import { bakeBones, modelAnimations } from '../src/animation/baked-bones';
 import { createBatch, InstanceWinding, TRANSLATION_VARIANT } from '../src/graphics/frame';
 import { meshPreparation, meshShader, vertexLayout } from '../src/graphics/mesh-layout';
 import { GltfLoader } from '../src/loaders/gltf/gltf-loader';
 import { registerRenderAssets } from '../src/loaders/render-assets';
+import { MATRIX_FLOATS } from '../src/matrix';
 import { IndexFormat, modelBytes, VERTEX_FLOATS } from '../src/model';
 
 const exampleGlb = (unlit = false): ArrayBuffer => {
@@ -79,6 +81,41 @@ const exampleGlb = (unlit = false): ArrayBuffer => {
 };
 
 describe('native model loading', () => {
+	it.each([
+		['unknown', 'LINEAR', 'SCALAR', 'VEC3', /animation channel/],
+		['translation', 'unknown', 'SCALAR', 'VEC3', /interpolation/],
+		['scale', 'STEP', 'VEC2', 'VEC3', /animation times/],
+		['rotation', 'LINEAR', 'SCALAR', 'VEC3', /animation output type/]
+	] as const)(
+		'rejects invalid animation data for %s with %s interpolation',
+		async (path, interpolation, input, output, error) => {
+			const document = {
+				asset: { version: '2.0' },
+				nodes: [{}],
+				accessors: [
+					{ componentType: 5126, count: 1, type: input },
+					{ componentType: 5126, count: 1, type: output }
+				],
+				animations: [
+					{
+						samplers: [{ input: 0, output: 1, interpolation }],
+						channels: [{ sampler: 0, target: { node: 0, path } }]
+					}
+				]
+			};
+			const fetch = vi
+				.spyOn(globalThis, 'fetch')
+				.mockResolvedValueOnce(Response.json(document));
+
+			try {
+				const load = new GltfLoader().load(new URL('https://example.test/invalid.gltf'));
+				await expect(load).rejects.toThrow(error);
+			} finally {
+				fetch.mockRestore();
+			}
+		}
+	);
+
 	it('resolves model clips once by exact name and keeps unknown selections inactive', async () => {
 		const fetch = vi
 			.spyOn(globalThis, 'fetch')
@@ -119,6 +156,138 @@ describe('native model loading', () => {
 			expect(state.activeClip[0]).toBe(ids.clips.walk);
 			expect(state.startTime[0]).toBe(0.5);
 			expect(state.activeClip[1]).toBe(0);
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
+	it('shares the imported rig and keeps clip bounds separate from authored bounds', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const { models, modelClips } = registerRenderAssets(assets, vi.fn(), () => false);
+		const fetch = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce(new Response(exampleGlb()));
+
+		try {
+			const { hero } = await assets.preload({
+				hero: model('hero.glb')
+					.bakeBones({ fps: 1.25 })
+					.clips({ walk: 'Walk', stroll: 'Walk', absent: 'Run' })
+			});
+			const { rig, clip, bounds } = modelClips.get(hero.clips.walk)!;
+			const pose = rig.createPose();
+			pose.evaluate(clip, 1);
+
+			expect(rig.model).toBe(models.get(hero.asset));
+			expect(modelClips.get(hero.clips.absent)).toBeUndefined();
+			const offset = MATRIX_FLOATS + 12;
+			expect([...pose.nodeMatrices.subarray(offset, offset + 3)]).toEqual([3.5, 1, 1.5]);
+			expect(rig.model.bounds).toEqual({ min: [2, -1, 0], max: [4, 1, 0] });
+			expect(bounds.min[0]).toBeCloseTo(2);
+			expect(bounds.max[0]).toBeCloseTo(5);
+			expect(bounds.max[1]).toBeCloseTo(3);
+			expect(bounds.max[2]).toBeCloseTo(3);
+
+			const atlas = modelAnimations.get(rig.model)!;
+			const baked = atlas.clips.get(clip)!;
+			expect(atlas.clips.size).toBe(1);
+			expect(modelClips.get(hero.clips.stroll)?.baked).toBe(baked);
+			expect(baked).toMatchObject({ offset: 6, stride: 6, frameCount: 4 });
+			expect(atlas.bounds.max[2]).toBeCloseTo(3);
+			expect(atlas.samples.length).toBe(atlas.width * atlas.height * 4);
+			expect(atlas.samples[3]).toBe(3);
+			const end = (baked.offset + (baked.frameCount - 1) * baked.stride) * 4;
+			expect([...atlas.samples.subarray(end, end + 12)]).toEqual([
+				1, 0, 0, 4,
+				0, 1, 0, 2,
+				0, 0, 1, 3
+			]);
+			expect(() => bakeBones(rig.model, ['Walk'], Number.MAX_VALUE)).toThrow('atlas capacity');
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
+	it('loads two clips on one skin and supplies identity inverse binds when omitted', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const { modelClips } = registerRenderAssets(assets, vi.fn(), () => false);
+		const data = new Uint8Array(92);
+		const positions = new Float32Array(data.buffer, 0, 9);
+		const times = new Float32Array(data.buffer, 36, 2);
+		const translations = new Float32Array(data.buffer, 44, 6);
+
+		positions.set([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+		times.set([0, 1]);
+		translations.set([0, 0, 0, 2, 0, 0]);
+		data.set([255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0], 80);
+
+		const document = {
+			asset: { version: '2.0' },
+			nodes: [
+				{ mesh: 0, skin: 0 },
+				{},
+				{ children: [1], rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2] },
+				{}
+			],
+			skins: [{ joints: [1] }],
+			meshes: [{ primitives: [{ attributes: { POSITION: 0, JOINTS_0: 3, WEIGHTS_0: 4 } }] }],
+			buffers: [{ uri: 'model.bin', byteLength: data.byteLength }],
+			bufferViews: [
+				{ buffer: 0, byteLength: 36 },
+				{ buffer: 0, byteOffset: 36, byteLength: 8 },
+				{ buffer: 0, byteOffset: 44, byteLength: 24 },
+				{ buffer: 0, byteOffset: 68, byteLength: 12 },
+				{ buffer: 0, byteOffset: 80, byteLength: 12 }
+			],
+			accessors: [
+				{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+				{ bufferView: 1, componentType: 5126, count: 2, type: 'SCALAR' },
+				{ bufferView: 2, componentType: 5126, count: 2, type: 'VEC3' },
+				{ bufferView: 3, componentType: 5121, count: 3, type: 'VEC4' },
+				{ bufferView: 4, componentType: 5121, count: 3, type: 'VEC4', normalized: true }
+			],
+			animations: ['STEP', 'LINEAR'].map((interpolation) => ({
+				name: interpolation,
+				samplers: [
+					{ input: 1, output: 2, interpolation },
+					{ input: 1, output: 2 }
+				],
+				channels: [
+					{ sampler: 0, target: { node: 1, path: 'translation' } },
+					{ sampler: 1, target: { node: 3, path: 'translation' } }
+				]
+			}))
+		};
+		const fetch = vi
+			.spyOn(globalThis, 'fetch')
+			.mockResolvedValueOnce(Response.json(document))
+			.mockResolvedValueOnce(new Response(data));
+
+		try {
+			const { hero } = await assets.preload({
+				hero: model('model.gltf').clips({ step: 'STEP', move: 'LINEAR' })
+			});
+			const step = modelClips.get(hero.clips.step)!;
+			const move = modelClips.get(hero.clips.move)!;
+			expect(step.rig).toBe(move.rig);
+			expect(step.rig.timelines(step.clip)).toHaveLength(1);
+			expect(step.rig.timelines(step.clip)[0].tracks).toHaveLength(2);
+			const pose = move.rig.createPose();
+			pose.evaluate(step.clip, 0.5);
+			expect(pose.palettes[0][13]).toBe(0);
+			expect(pose.nodeMatrices[3 * MATRIX_FLOATS + 12]).toBeCloseTo(1);
+			pose.evaluate(move.clip, 0.5);
+			expect(pose.palettes[0][13]).toBeCloseTo(1);
+			expect(move.bounds.min[0]).toBeCloseTo(-1);
+			expect(move.bounds.max[1]).toBeCloseTo(3);
+
+			const atlas = modelAnimations.get(step.rig.model)!;
+			const { times, offset, stride, frameCount } = step.baked!;
+			expect(move.baked?.times).toBeUndefined();
+			expect(times?.slice(-2)).toEqual(Float64Array.of(1, 1));
+			const jump = offset + (frameCount - 1) * stride;
+			expect(atlas.samples[(jump - stride) * 4 + 7]).toBe(0);
+			expect(atlas.samples[jump * 4 + 7]).toBeCloseTo(2);
 		} finally {
 			fetch.mockRestore();
 		}

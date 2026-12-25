@@ -12,6 +12,24 @@ import {
 } from '../src';
 
 describe('sprite descriptors', () => {
+	it('keeps the sampling rate and LODs local to the configured model', () => {
+		const source = model('knight.glb');
+		const configured = source
+			.bakeBones({ fps: 24 })
+			.autoLods()
+			.clips({ walk: 'Walk', march: 'Walk', idle: 'Idle' });
+
+		expect(source.data.bake).toBeUndefined();
+		expect(configured.asset.data.autoLods).toBeDefined();
+		expect(configured.asset.data.bake).toEqual({ fps: 24, names: ['Walk', 'Idle'] });
+		expect(configured.clips.march.dependencies?.asset).toBe(configured.asset);
+		expect(source.clips({ walk: 'Walk' }).asset.data.bake?.fps).toBe(30);
+
+		for (const fps of [0, -1, NaN, Infinity]) {
+			expect(() => source.bakeBones({ fps })).toThrow();
+		}
+	});
+
 	it('preserves clip keys, owner identity, LODs and sheet coordinates through preload', async () => {
 		using assets = new AssetManager();
 		const stores = registerGraphicsLoaders(assets);

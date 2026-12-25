@@ -5,6 +5,7 @@ import {
 	type FrustumPages3
 } from '@dark-star/spatial';
 
+import { packAnimation } from '../animation/pack-animation';
 import {
 	createBatch,
 	INSTANCE_POSITION_FLOATS,
@@ -920,6 +921,20 @@ export class SceneBatches {
 
 		if (layout.receiver >= 0) {
 			data[offset + layout.receiver] = Number(!!entry.mesh.receives);
+		}
+
+		if (layout.animation >= 0 && dirty & Change.Animation) {
+			const { animation, ids } = entry.mesh;
+
+			packAnimation(
+				data,
+				offset + layout.animation,
+				animation,
+				row,
+				ids[row],
+				this.source.clips,
+				this.source.now
+			);
 		}
 
 		if (layout.rotation >= 0 && dirty & Change.Rotation) {

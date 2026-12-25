@@ -77,12 +77,13 @@ const knight = spriteSheet('/knight.png', { frameWidth: 32, frameHeight: 48 })
 	});
 
 const archer = model('/archer.glb')
+	.bakeBones({ fps: 24 })
 	.clips({ idle: 'Idle', walk: 'Walking' });
 ```
 
 After `const ids = await assets.preload({ knight })`, set `Sprite2.asset` to `ids.knight.asset` and `Animation.clip` to `ids.knight.clips.walk`. Set `Animation.speed` to `1` for normal playback and `Animation.loop` to `true` to repeat. Sheet clips advance to the right, starting at column zero unless specified.
 
-The [renderer](../render/README.md#animation) plays sprite clips and resolves imported animation names for timing. Model geometry stays in its authored pose.
+For a 3D archer, preload the model group and assign `ids.archer.asset` to `Mesh.asset` and `ids.archer.clips.walk` to `Animation.clip`. The [renderer](../render/README.md#animation) samples the selected glTF animations at load time and plays them on the GPU. Use `.bakeBones({ fps: 24 })` to choose the sampling rate, or omit it for the default of 30 samples per second. Each archer can play a different action while sharing the same model data.
 
 The pivot defaults to the center of the image. Set `pivot: { x: 0.5, y: 1 }` to anchor the bottom edge at the entity's position. Set `pixelsPerUnit` to control how many pixels span one world unit before applying `Scale2`.
 

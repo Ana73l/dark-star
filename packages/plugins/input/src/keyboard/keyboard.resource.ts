@@ -76,9 +76,9 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
     }
 
     /**
-     * Allocates one flag byte per key in the pending and published buffers.
-     *
      * @internal
+     *
+     * Allocates one flag byte per key in the pending and published buffers.
      */
     public init(): void {
         const buffer = allocateInputBuffer(keyboardKeyCount);
@@ -88,10 +88,11 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
     }
 
     /**
+     * @internal
+     *
      * Starts collecting keyboard events after the main world initializes the resource.
      *
      * @param element - Optional focused surface for key events. Defaults to the window.
-     * @internal
      */
     public attach(element?: HTMLElement): void {
         if (typeof window === 'undefined') {
@@ -137,10 +138,11 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
     }
 
     /**
+     * @internal
+     *
      * Hands the snapshot buffer to the ECS resource synchronizer once.
      *
      * @returns The initial buffer, or undefined after it has been drained.
-     * @internal
      */
     public drainChanges(): ArrayBufferLike | undefined {
         const buffer = this.#initialBuffer;
@@ -149,19 +151,20 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
     }
 
     /**
+     * @internal
+     *
      * Creates a typed view over the published keyboard state.
      *
      * @param buffer - Backing buffer holding one flag byte per key ID.
-     * @internal
      */
     public applyChanges(buffer: ArrayBufferLike): void {
         this.#keys = new Uint8Array(buffer);
     }
 
     /**
-     * Detaches the DOM listeners, if this instance attached them.
-     *
      * @internal
+     *
+     * Detaches the DOM listeners, if this instance attached them.
      */
 	public dispose(): void {
 		this.#detachListeners?.();
@@ -171,13 +174,13 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
 	}
 
     /**
+     * @internal
+     *
      * Updates the published snapshot from the main thread.
      *
      * @remarks
      * Held flags carry forward. Published press and release flags schedule another
      * update on the next tick to expire those transitions, even if input is idle.
-     *
-     * @internal
      */
     public publish(): void {
         if (this.#needsPublish) {
@@ -186,9 +189,9 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
     }
 
 	/**
-	 * Replaces the previous tick's records with captured key transitions.
-	 *
 	 * @internal
+	 *
+	 * Replaces the previous tick's records with captured key transitions.
 	 */
 	public publishEvents(events: EventStreamWriter<typeof KeyboardInputEvent.schema>): void {
 		events.clear();

@@ -1,5 +1,6 @@
 import { assert } from '@dark-star/ecs';
 
+import { modelAnimations } from '../../animation/baked-bones';
 import { IndexFormat, type ModelAsset, type ModelPrimitive, type TextureAsset } from '../../model';
 import { ShadowPass } from '../../shadows/directional-shadows';
 import type { RenderOptions } from '../../render-options';
@@ -30,7 +31,7 @@ import {
 	type InstanceAllocation,
 	type InstanceDraw
 } from '../instance-arena';
-import { meshPreparation, type MeshShader } from '../mesh-layout';
+import { MeshAttribute, meshPreparation, type MeshShader } from '../mesh-layout';
 import { SamplerCache, type SamplerDescription, type SharedSampler } from '../samplers';
 import { TextureStorage, type SharedTexture } from '../texture-storage';
 import { ViewProfiles, type ViewFeatures } from '../view-features';
@@ -64,6 +65,7 @@ interface GlPrimitive {
 }
 
 interface GlMaterial {
+	readonly bones?: WebGLTexture;
 	readonly id: number;
 	readonly uniform: WebGLBuffer;
 	readonly textures: readonly { slot: number; image: GlTexture }[];
@@ -77,6 +79,7 @@ interface GlTexture {
 }
 
 interface GlModel {
+	bones?: WebGLTexture;
 	readonly primitives: GlPrimitive[];
 	readonly geometries: Map<ModelPrimitive, GlGeometry>;
 	readonly textures: Map<TextureAsset, (GlTexture | undefined)[]>;
@@ -111,6 +114,7 @@ const DEPTH_VARIANT = 3;
 const SHADOW_PASS_SHIFT = 21;
 const PROFILE_SHIFT = SHADOW_PASS_SHIFT + 2;
 const POSITION_LOCATION = 5;
+const BONE_UNIT = SHADOW_UNIT + 1;
 const MIN_MULTI_DRAWS = 4;
 /** Multi-draw stores each index buffer byte offset in an Int32Array. */
 const MAX_MULTI_DRAW_OFFSET = 0x7fff_ffff;
@@ -331,6 +335,28 @@ class WebGlBackend implements GraphicsBackend {
 			textures: new Map()
 		};
 		this.#models.set(asset, model);
+
+		const animation = modelAnimations.get(asset);
+
+		if (animation) {
+			const { width, height, samples } = animation;
+			assert(
+				width <= this.#maxTextureSize && height <= this.#maxTextureSize,
+				'Animation exceeds WebGL texture dimensions'
+			);
+			yield samples.byteLength;
+
+			const gl = this.gl;
+			const texture = gl.createTexture();
+			assert(texture, 'Could not allocate the animation texture');
+			model.bones = texture;
+			gl.activeTexture(gl.TEXTURE0 + BONE_UNIT);
+			gl.bindTexture(gl.TEXTURE_2D, texture);
+			gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, width, height);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+			gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.FLOAT, samples);
+		}
 
 		for (const prepared of prepareModel(asset).primitives) {
 			const { shaders, vertices, bytes } = meshPreparation(prepared);
@@ -601,6 +627,10 @@ class WebGlBackend implements GraphicsBackend {
 
 		this.#models.delete(asset);
 		const gl = this.gl;
+
+		if (model.bones) {
+			gl.deleteTexture(model.bones);
+		}
 
 		for (const view of this.#views.values()) {
 			view.shadows?.release(asset);
@@ -925,6 +955,10 @@ class WebGlBackend implements GraphicsBackend {
 		}
 		gl.useProgram(handle);
 		this.#boundProgram = undefined;
+		if (shader.animated) {
+			gl.uniform1i(gl.getUniformLocation(handle, 'boneMap'), BONE_UNIT);
+		}
+
 		if (program.pass === ShadowPass.Receive) {
 			gl.uniformBlockBinding(handle, gl.getUniformBlockIndex(handle, 'Shadows'), SHADOW_BINDING);
 			gl.uniform1i(gl.getUniformLocation(handle, 'shadowMaps'), SHADOW_UNIT);
@@ -990,7 +1024,7 @@ class WebGlBackend implements GraphicsBackend {
 	): Generator<number, GlMaterial> {
 		const { uniforms } = primitive;
 		const key =
-			textureMask === 0
+			textureMask === 0 && !model.bones
 				? new Uint32Array(uniforms.buffer, uniforms.byteOffset, uniforms.length).join(',')
 				: undefined;
 		const cached = key === undefined ? undefined : this.#untexturedMaterials.get(key);
@@ -1033,7 +1067,7 @@ class WebGlBackend implements GraphicsBackend {
 		const uniform = createBuffer(gl);
 		gl.bindBuffer(gl.UNIFORM_BUFFER, uniform);
 		gl.bufferData(gl.UNIFORM_BUFFER, uniforms, gl.STATIC_DRAW);
-		const material = { id: this.#nextMaterial++, uniform, textures, key, references: 1 };
+		const material = { id: this.#nextMaterial++, uniform, textures, bones: model.bones, key, references: 1 };
 
 		if (key !== undefined) {
 			this.#untexturedMaterials.set(key, material);
@@ -1166,6 +1200,17 @@ class WebGlBackend implements GraphicsBackend {
 		gl.bindBuffer(gl.ARRAY_BUFFER, vertex.slab.buffer);
 		for (const { shaderLocation, width, offset } of layout.buffer.attributes) {
 			gl.enableVertexAttribArray(shaderLocation);
+			if (shaderLocation === MeshAttribute.Joints) {
+				gl.vertexAttribIPointer(
+					shaderLocation,
+					width,
+					gl.UNSIGNED_SHORT,
+					layout.buffer.arrayStride,
+					vertexOffset + offset
+				);
+				continue;
+			}
+
 			gl.vertexAttribPointer(
 				shaderLocation,
 				width,
@@ -1211,6 +1256,11 @@ class WebGlBackend implements GraphicsBackend {
 
 	#bindMaterial(material: GlMaterial): void {
 		const gl = this.gl;
+		if (material.bones) {
+			gl.activeTexture(gl.TEXTURE0 + BONE_UNIT);
+			gl.bindTexture(gl.TEXTURE_2D, material.bones);
+		}
+
 		if (this.#boundMaterial !== material) {
 			gl.bindBufferBase(gl.UNIFORM_BUFFER, DRAW_BINDING, material.uniform);
 			this.#boundMaterial = material;
@@ -1303,6 +1353,21 @@ class WebGlBackend implements GraphicsBackend {
 		if (attributes) {
 			gl.bindBuffer(gl.ARRAY_BUFFER, slab.attributes!.buffer);
 		}
+
+		if (layout.animation >= 0) {
+			const location = MeshAttribute.Animation;
+			gl.enableVertexAttribArray(location);
+			gl.vertexAttribPointer(
+				location,
+				3,
+				gl.FLOAT,
+				false,
+				attributeStride,
+				first * attributeStride + layout.animation * FLOAT32_BYTES
+			);
+			gl.vertexAttribDivisor(location, 1);
+		}
+
 		for (let i = 0; i < 4; i++) {
 			const location = POSITION_LOCATION + i + 1;
 			const offset = i === 0 ? layout.rotation : i === 1 ? layout.scale : i === 2 ? layout.tint : layout.receiver;

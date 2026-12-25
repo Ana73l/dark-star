@@ -12,8 +12,19 @@ export const MeshAttribute = {
 	Normal: 1,
 	Uv0: 2,
 	Uv1: 3,
-	Color: 4
+	Color: 4,
+	Animation: 10,
+	Joints: 11,
+	Weights: 12
 } as const;
+
+const INFLUENCES = 4;
+const JOINT_WORDS = (INFLUENCES * Uint16Array.BYTES_PER_ELEMENT) / FLOAT32_BYTES;
+const SKIN_WORDS = JOINT_WORDS + INFLUENCES;
+// Bits 18–28 are reserved for per-backend layout, pass and lighting variants.
+const ANIMATED = 1 << 29;
+const SKINNED = 1 << 30;
+const HAS_INFLUENCES = 1 << 31;
 
 export const MaterialTexture = {
 	BaseColor: 0,
@@ -24,6 +35,8 @@ export const MaterialTexture = {
 } as const;
 
 export interface MeshShader {
+	readonly animated?: boolean;
+	readonly skinned?: boolean;
 	readonly key: number;
 	readonly attributes: number;
 	readonly textures: number;
@@ -51,17 +64,21 @@ export const meshShader = (
 	const secondaryUvs = primitive.secondaryUvMask & textures;
 	const color = primitive.geometry.hasVertexColors !== false;
 	const needsFrontFace = !unlit || !doubleSided;
-	const varyingWinding = needsFrontFace && winding === InstanceWinding.Mixed;
+	const varyingWinding =
+		needsFrontFace && (winding === InstanceWinding.Mixed || !!primitive.animated);
 	const flipFrontFace =
 		needsFrontFace &&
 		!varyingWinding &&
 		primitive.winding < 0 !== (winding === InstanceWinding.Mirrored);
+	// A glTF primitive can also appear on a rigid node that ignores its weights.
+	const influences = !!primitive.animated && !!primitive.geometry.joints;
 	const attributes =
 		(1 << MeshAttribute.Position) |
 		(Number(!unlit) << MeshAttribute.Normal) |
 		(Number(textures !== secondaryUvs) << MeshAttribute.Uv0) |
 		(Number(secondaryUvs !== 0) << MeshAttribute.Uv1) |
-		(Number(color) << MeshAttribute.Color);
+		(Number(color) << MeshAttribute.Color) |
+		(Number(influences) << MeshAttribute.Joints);
 
 	const key =
 		textures |
@@ -73,10 +90,15 @@ export const meshShader = (
 		(Number(flipFrontFace) << 14) |
 		(Number(doubleSided) << 15) |
 		(alpha << 16) |
-		(Number(primitive.identityNode) << 20);
+		(Number(primitive.identityNode) << 20) |
+		(primitive.animated ? ANIMATED : 0) |
+		(primitive.skinned ? SKINNED : 0) |
+		(influences ? HAS_INFLUENCES : 0);
 
 	return {
 		key,
+		animated: primitive.animated,
+		skinned: primitive.skinned,
 		attributes,
 		textures,
 		secondaryUvs,
@@ -99,6 +121,7 @@ const sourceFields = [
 ] as const;
 
 export interface VertexLayout {
+	readonly influences: boolean;
 	readonly buffer: {
 		readonly arrayStride: number;
 		readonly attributes: readonly {
@@ -141,8 +164,28 @@ export const vertexLayout = (mask: number): VertexLayout => {
 		}
 	}
 
+	const influences = !!(mask & (1 << MeshAttribute.Joints));
+	let stride = lanes.length;
+
+	if (influences) {
+		attributes.push({
+			shaderLocation: MeshAttribute.Joints,
+			offset: stride * FLOAT32_BYTES,
+			format: 'uint16x4',
+			width: INFLUENCES
+		});
+		attributes.push({
+			shaderLocation: MeshAttribute.Weights,
+			offset: (stride + JOINT_WORDS) * FLOAT32_BYTES,
+			format: 'float32x4',
+			width: INFLUENCES
+		});
+		stride += SKIN_WORDS;
+	}
+
 	const layout = {
-		buffer: { arrayStride: lanes.length * FLOAT32_BYTES, attributes },
+		influences,
+		buffer: { arrayStride: stride * FLOAT32_BYTES, attributes },
 		lanes
 	};
 	vertexLayouts.set(mask, layout);
@@ -159,7 +202,7 @@ export const meshPreparation = (primitive: PreparedPrimitive) => {
 		meshShader(primitive, true, InstanceWinding.Mixed),
 		meshShader(primitive, false, InstanceWinding.Mirrored),
 		meshShader(primitive, true, InstanceWinding.Mirrored),
-		{ ...base, key: base.key | (1 << 18), translationOnly: true }
+		base.animated ? base : { ...base, key: base.key | (1 << 18), translationOnly: true }
 	];
 	const vertices = vertexLayout(base.attributes);
 	const { geometry } = primitive;
@@ -182,7 +225,7 @@ export const packVertices = (
 	const bytes = modelBytes(model, primitive.vertices);
 	const { lanes } = layout;
 
-	if (lanes.length === VERTEX_FLOATS) {
+	if (!layout.influences && lanes.length === VERTEX_FLOATS) {
 		return bytes;
 	}
 
@@ -192,14 +235,32 @@ export const packVertices = (
 		aligned.byteOffset,
 		aligned.byteLength / FLOAT32_BYTES
 	);
-	const packed = new Float32Array(primitive.vertexCount * lanes.length);
+	const stride = layout.buffer.arrayStride / FLOAT32_BYTES;
+	const packed = new Float32Array(primitive.vertexCount * stride);
+	const indices = layout.influences ? new Uint16Array(packed.buffer) : undefined;
+	const { joints, weights, vertexCount } = primitive;
+	const laneCount = lanes.length;
 
-	for (let vertex = 0; vertex < primitive.vertexCount; vertex++) {
+	for (let vertex = 0; vertex < vertexCount; vertex++) {
 		const from = vertex * VERTEX_FLOATS;
-		const to = vertex * lanes.length;
+		const to = vertex * stride;
 
-		for (let lane = 0; lane < lanes.length; lane++) {
+		for (let lane = 0; lane < laneCount; lane++) {
 			packed[to + lane] = source[from + lanes[lane]];
+		}
+
+		// Normalize once after decoding quantized glTF weights. Joint indices
+		// retain their native integer width on both graphics backends.
+		if (indices && joints && weights) {
+			const start = vertex * INFLUENCES;
+			const offset = to + laneCount;
+			const total =
+				weights[start] + weights[start + 1] + weights[start + 2] + weights[start + 3];
+
+			for (let i = 0; i < INFLUENCES; i++) {
+				indices[offset * 2 + i] = joints[start + i];
+				packed[offset + JOINT_WORDS + i] = weights[start + i] / total;
+			}
 		}
 	}
 

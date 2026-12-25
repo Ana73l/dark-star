@@ -1,3 +1,4 @@
+import { modelAnimations } from '../../animation/baked-bones';
 import { AlphaMode } from '../../model';
 import {
 	INSTANCE_POSITION_FLOATS,
@@ -229,7 +230,7 @@ export class Occlusion {
 		}
 		const positions = batch.positions.data;
 		const attributes = batch.attributes.data;
-		const { min, max } = batch.model.bounds;
+		const { min, max } = modelAnimations.get(batch.model)?.bounds ?? batch.model.bounds;
 		const { rotation, scale, stride } = batch.layout;
 		const transformed = rotation >= 0 || scale >= 0;
 		let minX = Infinity,

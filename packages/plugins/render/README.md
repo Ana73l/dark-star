@@ -135,7 +135,7 @@ Add `Rotation2`, `Scale2` or `Tint` to change individual instances. Positive rot
 
 The renderer draws 2D views over the finished 3D scene. Use `CameraViewport` to position each 2D view and `RenderLayers` to filter its sprites. A 2D view preserves the scene underneath wherever its sprites are transparent.
 
-### Animation
+## Animation
 
 Pair `Sprite2` with `Animation` to play a [named clip](../graphics/README.md#animation-clips) from a sprite sheet. Load the group once during startup and share the IDs across instances.
 
@@ -167,9 +167,34 @@ await world.execute([write(Assets), EntityCommands], async (assets, commands) =>
 });
 ```
 
-Pass elapsed seconds to `world.tick(deltaSeconds)`. The renderer uses `Time.elapsedSeconds` so sprites keep their place even when offscreen. Each instance has its own speed and loop flag. A speed of zero holds the frame at `startOffset`, which defaults to zero.
+For a 3D character, pair `Mesh` with `Animation`. Map each action to the exact name of a clip in the glTF or GLB file. A missing name leaves that action inactive.
 
-`Render()` registers `renderer.updateAnimations`. Order gameplay systems that choose clips with `.before(renderer.updateAnimations)`. Changing the active clip sets `startTime` to the current simulation time and clears `startOffset`. Assigning the same clip preserves playback. An unset, unloaded or incompatible selection displays the base sprite until a compatible clip becomes available.
+```js
+import { Assets } from '@dark-star/assets/ecs';
+import { EntityCommands, write } from '@dark-star/ecs';
+import { Animation, Mesh, model } from '@dark-star/graphics';
+import { Position3 } from '@dark-star/transforms3';
+
+const archer = model('/archer.glb')
+	.bakeBones({ fps: 24 })
+	.clips({ idle: 'Idle', walk: 'Walking' });
+
+await world.execute([write(Assets), EntityCommands], async (assets, commands) => {
+	const ids = await assets.preload({ archer });
+
+	commands.spawn([Mesh, Animation, Position3], (part, animation, position) => {
+		part.asset = ids.archer.asset;
+		animation.clip = ids.archer.clips.walk;
+		animation.speed = 1;
+		animation.loop = true;
+		position.z = -5;
+	});
+});
+```
+
+Pass elapsed seconds to `world.tick(deltaSeconds)`. The renderer uses `Time.elapsedSeconds` so sprites and meshes keep their place even when offscreen. Each instance has its own speed and loop flag. A speed of zero holds the frame at `startOffset`, which defaults to zero.
+
+`Render()` registers `updateAnimations` automatically. Import it from `@dark-star/render` and chain `.before(updateAnimations)` on gameplay systems that choose clips. Changing the active clip sets `startTime` to the current simulation time and clears `startOffset`. Assigning the same clip preserves playback. An unset, unloaded or incompatible selection displays the base sprite until a compatible clip becomes available.
 
 Systems on the main thread or workers can request `read(AnimationClips)` from `@dark-star/render`. Use `clips.has(id)` to check availability, `clips.owner(id)` to find the base asset ID and `clips.duration(id)` to read seconds at normal speed. The last two return zero when the clip is unavailable.
 
@@ -264,13 +289,13 @@ When comparing approaches, include index maintenance in frame timing. Direct tes
 
 Attach a controller to an active camera to let `Render` update its `Position3` and `Rotation3` each tick. A camera without a controller keeps the transform set by the application. Controls work with both 3D projections and require no input plugin or DOM listeners.
 
-For a turntable view, place the orbit target at the center of the model and advance the yaw in radians. Pass the control system to `Render` so its changes take effect on the same tick.
+For a turntable view, place the orbit target at the center of the model and advance the yaw in radians. Run the control system before `updateCameras` so its changes take effect on the same tick.
 
 ```js
 import { AssetsPlugin } from '@dark-star/assets/ecs';
 import { createWorld, EntityCommands, query, read, Time, write } from '@dark-star/ecs';
 import { ActiveCamera, Graphics, OrbitCamera3, PerspectiveCamera3 } from '@dark-star/graphics';
-import { Render } from '@dark-star/render';
+import { Render, updateCameras } from '@dark-star/render';
 import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
 
 const turntable = query()
@@ -282,11 +307,12 @@ const turntable = query()
 				orbit.yaw[row] += time.deltaSeconds * 0.5;
 			}
 		}
-	});
+	})
+	.before(updateCameras);
 
 const canvas = document.createElement('canvas');
 document.body.append(canvas);
-const renderer = Render({ canvas, after: [turntable] });
+const renderer = Render({ canvas });
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms3)
@@ -318,7 +344,7 @@ await world.tick(1 / 60);
 
 Both controllers default to Y up and face negative Z at zero angles. Set `upAxis` to `CameraUp.Z` for a Z-up scene where zero angles face negative X. Use one controller per camera. Orbit takes precedence if both are attached.
 
-The renderer registers both ordering points. A system that needs the new pose before drawing, such as a billboard update, can chain `.after(renderer.updateCameras)` and `.before(renderer.prepare)`. When picking against the last displayed frame, read the transforms before `renderer.updateCameras` instead.
+The renderer registers both ordering points. A system that needs the new pose before drawing, such as a billboard update, can chain `.after(updateCameras)` and `.before(renderer.prepare)`. When picking against the last displayed frame, read the transforms before `updateCameras` instead.
 
 ### Picking
 
@@ -442,7 +468,7 @@ A stationary view can reuse its maps while the light and casters stay still. Mar
 
 `Render` tries WebGPU and falls back to WebGL2 if it cannot acquire a WebGPU device or context. Pass `backend: RenderBackend.WebGL2` or `backend: RenderBackend.WebGPU` to select explicitly.
 
-Set `clearColor` to a linear RGB triple with channels between 0 and 1. Pass `after: [updateCamera, updateEffects]` to wait for those registered systems before capturing the scene. When a system queues spawns or removals that should appear in the same frame, commit them before the renderer runs.
+Set `clearColor` to a linear RGB triple with channels between 0 and 1. Chain `.before(renderer.prepare)` on systems that must finish before the renderer captures the scene. When a system queues spawns or removals that should appear in the same frame, commit them before the renderer runs.
 
 Keep the plugin returned by `const renderer = Render({ canvas, profile: true })` and call `renderer.stats(world)` after building the world. The returned object updates each frame. `cpuMilliseconds` measures elapsed time from camera preparation through submission, including worker waits. With profiling enabled, `gpuMilliseconds` reports the latest completed main pass sample when the device supports timer queries. `shadowGpuMilliseconds` reports the depth passes separately and returns zero on frames that skip those passes. `countInstances(assetId)` counts the instances selected for that model across all views after LOD selection.
 
@@ -472,7 +498,7 @@ The renderer chooses between incremental updates and parallel packing automatica
 
 Finish changes to mesh components and any explicit structural commits before extraction begins. Both extraction paths remember each camera's previous projected-size selection near a threshold while the same rows occupy the same slots.
 
-When packing in parallel, the renderer places meshes tagged with `SpatialStatic` at the start of each model batch. If the camera and those meshes stay unchanged, only the moving portion needs repacking and uploading. A change to a tagged mesh, its model or the camera refreshes the affected view.
+When packing in parallel, the renderer places meshes tagged with `SpatialStatic` at the start of each model batch. If the camera and those meshes stay unchanged, only the moving portion needs repacking and uploading. A change to a tagged mesh, its model or the camera refreshes the affected view. Meshes with `Animation` stay in the moving portion because their poses and shadows can change even when their positions are fixed.
 
 Models with identical geometry and compatible vertex layouts share vertex and index storage in both backends. While batches stay stable, WebGPU reuses recorded opaque draws and WebGL2 reuses a sorted draw list.
 
@@ -484,7 +510,9 @@ You can assign `Mesh.asset` as soon as the asset has an ID. Start `assets.load(i
 
 Await `assets.load(id)` or `assets.preload(ids)` before starting the loop when you want to finish loading and decoding first. GPU preparation still runs during ticks. The upload budget applies between mesh and texture uploads, so a single large upload can exceed it. Unloading cancels queued preparation and releases any GPU resources already created.
 
-The importer retains skins, morph targets and animation clips. `model('/archer.glb').clips({ walk: 'Walking' })` resolves the exact name `Walking` for selection and timing through `Animation` and `AnimationClips`. Unknown names remain inactive. The renderer still draws the model's undeformed geometry and authored node transforms.
+For [animated models](#animation), loading samples the selected clips at 30 samples per second by default. Each sample stores three rows of four 32-bit floats per joint or rigid mesh node, or 48 bytes per transform. The model also stores a rest pose, both endpoints of each clip and extra samples at stepped keyframes. The texture supports up to 4,096 × 4,096 texels, subject to the device limit.
+
+WebGPU and WebGL2 interpolate the sampled transforms in the vertex shader for both visible surfaces and shadows. Instances share one texture per prepared model and supply two frame addresses and a blend weight. A higher `bakeBones({ fps })` rate improves fast rotations at the cost of more load time and memory. Playback uses up to four joint influences per vertex. Morph targets and their weights remain available in the imported data, but the renderer does not animate them.
 
 ## Model LODs
 
@@ -513,6 +541,8 @@ By default, the renderer targets 50%, 20% and 5% of the original triangle count 
 For models with at least 512 triangles eligible for simplification, the renderer can collapse edges across attribute seams on opaque surfaces at projected diameters up to 48 pixels. At 16 pixels or less, it gives less weight to differences in normals, UVs and vertex colors. The geometric error limit still applies, and open borders stay fixed so adjacent pieces can meet without gaps. Low-poly models, larger projected levels, distance-based levels and materials that use alpha masking or blending keep stricter seam protection.
 
 These safeguards can leave more triangles than the requested ratio. Skinned primitives and primitives with morph targets keep their original geometry. The renderer skips redundant levels and shares the original materials, textures and node transforms. Use explicit alternatives when a distant model also needs fewer material slots or simpler shading.
+
+Generated levels share the original animation samples. An explicit static alternative displays a fixed pose. The renderer skips alternatives with their own baked animations because their joint and frame addresses belong to a different model.
 
 ### Explicit alternatives
 

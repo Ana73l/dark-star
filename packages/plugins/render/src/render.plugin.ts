@@ -15,9 +15,9 @@ import { FrustumQueryBatch3 } from '@dark-star/spatial';
 import { Position2, Rotation2, Scale2 } from '@dark-star/transforms2';
 import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
-import { AnimationClips } from './animation/animation-clips.resource';
-import { createAnimationSystem } from './animation/update-animations.system';
-import { createCameraSystem } from './camera/update-cameras.system';
+import { AnimationClips, ClipLibrary } from './animation/animation-clips.resource';
+import { updateAnimations } from './animation/update-animations.system';
+import { updateCameras } from './camera/update-cameras.system';
 import type { RenderOptions } from './render-options';
 import { cameras, meshes, Renderer } from './renderer.resource';
 import { environmentAccess, environments } from './scene/environment';
@@ -40,16 +40,6 @@ export interface RenderStats {
 
 /** A renderer installation with ordering points and per-world presentation counters. */
 export interface RenderPlugin extends Plugin {
-	/**
-	 * Resolves requested clips after gameplay and before camera preparation.
-	 * Order systems that set `Animation.clip` before this system and systems
-	 * that inspect the new playback clock after it.
-	 */
-	readonly updateAnimations: System;
-
-	/** Writes camera transforms after the systems supplied in RenderOptions.after. */
-	readonly updateCameras: System;
-
 	/** Snapshots cameras before visibility and extraction. Order pose consumers before this system. */
 	readonly prepare: System;
 
@@ -61,7 +51,7 @@ export interface RenderPlugin extends Plugin {
  * Creates the native renderer for a world.
  *
  * @remarks
- * Registers camera controllers, {@link AnimationClips}, {@link RenderPlugin.updateAnimations},
+ * Registers {@link updateCameras}, {@link AnimationClips}, {@link updateAnimations},
  * the renderer, visibility and instance extraction systems,
  * and the {@link ShadowSettings3} singleton with {@link ShadowQuality.Medium}. Add
  * `AssetsPlugin`, the relevant transform plugin and `Graphics` to the world before
@@ -107,7 +97,7 @@ export interface RenderPlugin extends Plugin {
  * @returns A plugin descriptor that initializes the renderer during world build.
  */
 export const Render = (options: RenderOptions = {}): RenderPlugin => {
-	const { spatial, after = [], ...surface } = options;
+	const { spatial, ...surface } = options;
 	const renderer = resource(
 		[Assets, World, AnimationClips],
 		(assets, world, clips) => new Renderer(assets, surface, world, clips)
@@ -116,8 +106,6 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 	const extraction = resource(() => new InstanceExtraction(), { mainThreadOnly: false });
 	const partitions = extraction.partition((work) => work);
 
-	const updateAnimations = createAnimationSystem().after(...after);
-	const updateCameras = createCameraSystem().after(...after);
 	const visibility =
 		spatial && resource(() => new FrustumQueryBatch3(), { mainThreadOnly: false });
 	const instanceMetadata = {
@@ -166,11 +154,13 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 						directionalLights,
 						localLights,
 						read(ShadowSettings3),
-						write(extraction)
+						write(extraction),
+						read(AnimationClips),
+						read(Time)
 					],
-					(renderer, _assets, cameras, regions, effects, meshes, directions, local, settings, work) => {
+					(renderer, _assets, cameras, regions, effects, meshes, directions, local, settings, work, clips, time) => {
 						renderer.prepare(cameras, regions, effects, directions, local, settings);
-						renderer.extract(work, meshes);
+						renderer.extract(work, meshes, clips, time.elapsedSeconds);
 					}
 				)
 					.forceOnMainThread()
@@ -216,11 +206,13 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 					meshes,
 					write(visibility),
 					read(spatial),
-					write(extraction)
+					write(extraction),
+					read(AnimationClips),
+					read(Time)
 				],
-				(renderer, _assets, meshes, batch, _index, work) => {
+				(renderer, _assets, meshes, batch, _index, work, clips, time) => {
 					batch.finish();
-					renderer.extract(work, meshes, batch);
+					renderer.extract(work, meshes, clips, time.elapsedSeconds, batch);
 				}
 			)
 				.forceOnMainThread()
@@ -253,15 +245,18 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 				description: 'Assigns disjoint output ranges to each model and partition.'
 			});
 
-		const pack = system([write(partitions), meshes], (part, rows) => {
-			part.pack(rows);
-		})
+		const pack = system(
+			[write(partitions), meshes, read(AnimationClips), read(Time)],
+			(part, rows, clips, time) => {
+				part.pack(rows, ClipLibrary.storage(clips), time.elapsedSeconds);
+			}
+		)
 			.parallel()
 			.after(prefix)
 			.meta({
 				name: '@dark-star/render/packInstances',
 				displayName: 'Pack Instances',
-				description: 'Packs visible transforms and tints into model order.'
+				description: 'Packs visible transforms, tints and animation frames into model order.'
 			});
 
 		const draw = system(
@@ -290,8 +285,6 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 	});
 
 	return Object.assign(descriptor, {
-		updateAnimations,
-		updateCameras,
 		prepare,
 		stats: (world: World): RenderStats => world.resources.get(renderer)
 	});

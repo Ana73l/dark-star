@@ -61,7 +61,7 @@ export type GpuDevice = {
 		copyExternalImageToTexture(source: object, destination: object, size: object): void;
 		writeTexture(
 			destination: object,
-			data: Uint8Array<ArrayBuffer>,
+			data: Uint8Array<ArrayBuffer> | Float32Array<ArrayBuffer>,
 			layout: object,
 			size: object
 		): void;

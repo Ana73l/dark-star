@@ -1,6 +1,7 @@
 import { assert } from '@dark-star/ecs';
 import { classifyFrustumBounds, sphereInFrustum } from '@dark-star/spatial';
 
+import type { ClipStorage } from '../animation/animation-clips.resource';
 import { INSTANCE_POSITION_FLOATS } from '../graphics/frame';
 import type { InstanceLayout } from '../graphics/instance-layout';
 import { ALL_PLANES, OUTSIDE_FRUSTUM } from '../matrix';
@@ -211,7 +212,7 @@ export class InstancePartition {
 	}
 
 	/** Pack each accepted instance once, in page order within its model. */
-	public pack(meshes: MeshRows): void {
+	public pack(meshes: MeshRows, clips?: ClipStorage, now = 0): void {
 		const { layers, parts, layouts } = this.work;
 		for (const layer of layers) {
 			const { state, ranges, rows, chosen, counts, offsets, attributeOffsets, targets, streams } = layer;
@@ -269,7 +270,10 @@ export class InstancePartition {
 					const layout = layouts[index];
 					if (layout.stride) {
 						const offset = attributeOffsets[index] + slot * layout.stride;
-						writePageAttributes(streams[target + 1], offset, length, layout, rotation, scale, tint, receives);
+						writePageAttributes(
+							streams[target + 1], offset, length, layout, rotation, scale, tint, receives,
+							page[7], ranges[p + Range.Asset], clips, now
+						);
 					}
 					continue;
 				}
@@ -299,7 +303,10 @@ export class InstancePartition {
 					const layout = layouts[model - 1];
 					const a = attributeOffsets[model - 1] + slot * layout.stride;
 					if (layout.stride) {
-						writeAttributes(attributes, a, layout, rotation, scale, tint, row, receives);
+						writeAttributes(
+							attributes, a, layout, rotation, scale, tint, row, receives,
+							page[7], page[1].asset[row], clips, now
+						);
 					}
 				}
 			}

@@ -12,7 +12,7 @@ import {
 import { Position2, Transforms2 } from '@dark-star/transforms2';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { AnimationClips, Render } from '../src';
+import { AnimationClips, Render, updateAnimations } from '../src';
 import { ClipLibrary } from '../src/animation/animation-clips.resource';
 import { registerRenderAssets } from '../src/loaders/render-assets';
 import { SpriteBatches, SpriteOffset, spriteCameras, sprites } from '../src/scene/sprite-batches';
@@ -115,15 +115,14 @@ describe('animation transitions', () => {
 	it('honors renderer ordering even when gameplay registers last', async () => {
 		fakeSheet();
 		let request = 0;
-		const choose = animate.system((pages) => {
-			for (const [, , state] of pages) {
-				state.clip[0] = request;
-			}
-		});
-		const renderer = Render({ after: [choose] });
-		const independent = Render();
-		expect(independent.updateAnimations.afterSystems.has(choose)).toBe(false);
-		expect(renderer.updateAnimations.beforeSystems.has(independent.prepare)).toBe(false);
+		const choose = animate
+			.system((pages) => {
+				for (const [, , state] of pages) {
+					state.clip[0] = request;
+				}
+			})
+			.before(updateAnimations);
+		const renderer = Render();
 
 		const seen: number[] = [];
 		const inspect = query()
@@ -134,7 +133,12 @@ describe('animation transitions', () => {
 					seen.push(state.activeClip[0]);
 				}
 			})
-			.after(renderer.updateAnimations);
+			.after(updateAnimations);
+
+		expect(renderer.prepare.afterSystems.has(updateAnimations)).toBe(true);
+		expect(updateAnimations.afterSystems.has(choose)).toBe(false);
+		expect(updateAnimations.beforeSystems.has(renderer.prepare)).toBe(false);
+		expect(updateAnimations.beforeSystems.has(inspect)).toBe(false);
 
 		await using world = await createWorld()
 			.addPlugin(AssetsPlugin)

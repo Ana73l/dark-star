@@ -14,6 +14,7 @@ import {
 } from '@dark-star/graphics';
 
 import { ClipLibrary, type AnimationClipLibrary } from '../animation/animation-clips.resource';
+import { bakeBones, modelAnimations } from '../animation/baked-bones';
 import type { ModelAsset, TextureAsset } from '../model';
 import { registerModelLods, type LodConfig, type ModelLods } from '../model-lods';
 import type { ModelLod } from '../render-options';
@@ -123,12 +124,29 @@ export const registerRenderAssets = (
 	});
 
 	const files = assets.addLoader(ModelType, {
-		load: async ({ url, lods, autoLods }, { lodModels }) => {
+		load: async ({ url, lods, autoLods, bake }, { lodModels }) => {
 			const levels = resolveLods(lods, lodModels);
 			const model = await gltf.load(assets.resolveURL(url));
 
 			try {
-				return withLods(model, autoLods ? await generateLods(model, autoLods) : levels);
+				if (bake) {
+					bakeBones(model, bake.names, bake.fps);
+				}
+
+				if (!autoLods) {
+					return withLods(model, levels);
+				}
+
+				const generated = await generateLods(model, autoLods);
+				const animation = modelAnimations.get(model);
+
+				if (animation) {
+					for (const level of generated) {
+						modelAnimations.set(level.model, animation);
+					}
+				}
+
+				return withLods(model, generated);
 			} catch (error) {
 				gltf.dispose(model);
 				throw error;

@@ -209,7 +209,7 @@ The walking cycle takes two thirds of a simulation second. Switching `Animation.
 
 ### Playback and system order
 
-`Render()` registers `renderer.updateAnimations` automatically. Order a system that chooses clips with `.before(renderer.updateAnimations)` or pass it in `Render({ after: [chooseAction] })`. This lets the renderer show the new action in the same tick.
+`Render()` registers `updateAnimations` automatically. Import it from `@dark-star/render` and chain `.before(updateAnimations)` on systems that choose clips so the new action starts in the same tick.
 
 | Access | Data |
 | --- | --- |
@@ -232,17 +232,39 @@ Setting `clip` to zero returns to the top-left frame. A missing, unloaded or inc
 | `clips.owner(id)` | The sprite or model asset ID the clip belongs to, or zero when unavailable. |
 | `clips.duration(id)` | Length in seconds at normal speed, or zero when unavailable. |
 
-Imported models use the same ID layout. Configure any LODs before `.clips()`, then map gameplay names to the exact animation names in the glTF file.
+### Animate a model
+
+A group of archers can share one model while each archer walks or stands idle. Attach `Animation` to the same entity as `Mesh` and choose the action with `Animation.clip`. The names on the right of the clip map must match the glTF or GLB file exactly.
+
+In a world with `AssetsPlugin`, `Transforms3`, `Graphics` and `Render()`, load the model once and reuse the IDs for each archer.
 
 ```ts
-import { model } from '@dark-star/graphics';
+import { Assets } from '@dark-star/assets/ecs';
+import { EntityCommands, write } from '@dark-star/ecs';
+import { Animation, Mesh, model } from '@dark-star/graphics';
+import { Position3 } from '@dark-star/transforms3';
 
 const archer = model('/archer.glb')
-	.autoLods()
+	.bakeBones({ fps: 24 })
 	.clips({ idle: 'Idle', walk: 'Walking' });
+
+await world.execute([write(Assets), EntityCommands], async (assets, commands) => {
+	const ids = await assets.preload({ archer });
+
+	commands.spawn(2, [Mesh, Animation, Position3], (part, animation, position, row) => {
+		part.asset = ids.archer.asset;
+		animation.clip = row === 0 ? ids.archer.clips.walk : ids.archer.clips.idle;
+		animation.speed = 1;
+		animation.loop = true;
+		position.x = row * 2 - 1;
+		position.z = -5;
+	});
+});
 ```
 
-After `assets.preload({ archer })`, assign `ids.archer.asset` to `Mesh.asset` and `ids.archer.clips.walk` to `Animation.clip`. A missing name leaves that clip inactive. The native renderer resolves model clips and tracks their playback time, but draws the authored node transforms without skeletal or morph animation.
+The renderer samples joint and node transforms when the model loads. WebGL2 and WebGPU interpolate between those poses for each visible archer and its shadow. The walk cycle animates the model in the entity's local space. Move the entity through the world by updating `Position3` in a gameplay system.
+
+The sampling rate controls how closely playback follows the original motion. Omit `.bakeBones()` to use 30 samples per second, or increase `fps` if fast rotations look uneven. More samples use more memory, while the length of the clip and the simulation tick rate stay the same. A missing or incompatible clip leaves the archer in its rest pose. Morph target animation is currently unsupported.
 
 ## Procedural meshes
 
@@ -547,11 +569,12 @@ Both controllers use radians. Positive yaw turns around the world up axis by the
 
 `OrbitCamera3` looks toward `(targetX, targetY, targetZ)`. Move this point to pan, increase `pitch` to raise the camera, or reduce `distance` to move closer. Keep the distance nonnegative. For an orthographic camera, change `OrthographicCamera3.height` to zoom because its apparent scale stays constant with distance.
 
-To turn the [mesh example](#drawing-a-mesh) into a rotating preview, register this system and pass it in `Render({ canvas, after: [turntable] })`.
+For a rotating preview of the [mesh](#drawing-a-mesh), register `turntable` with the world. It adjusts the yaw before `updateCameras` calculates the camera pose for the frame.
 
 ```js
 import { query, read, Time, write } from '@dark-star/ecs';
 import { ActiveCamera, OrbitCamera3 } from '@dark-star/graphics';
+import { updateCameras } from '@dark-star/render';
 
 const turntable = query()
 	.with(ActiveCamera, OrbitCamera3)
@@ -562,7 +585,8 @@ const turntable = query()
 				orbit.yaw[row] += time.deltaSeconds * 0.5;
 			}
 		}
-	});
+	})
+	.before(updateCameras);
 ```
 
 #### Follow an entity
@@ -577,7 +601,7 @@ If the entity disappears or loses `Position3`, the orbit keeps its last target p
 
 #### Read the camera pose
 
-The native renderer exposes two systems for ordering. Pass systems that change the controls or move a tracked entity in `Render`'s `after` list. To use the resulting pose in the same frame, chain `.after(renderer.updateCameras)` and `.before(renderer.prepare)` on the consuming system.
+Order systems that change camera controls or move a tracked entity with `.before(updateCameras)`. A system that needs the new pose in the same frame can chain `.after(updateCameras).before(renderer.prepare)`, where `renderer` is the plugin returned by `Render()`.
 
 For picking, `CameraProjection3` from `@dark-star/render` converts between world positions and coordinates within one viewport. Call `set(position, rotation, lens, aspect)` with the camera's transform, projection component and viewport width divided by height. The center is `(0, 0)` and the top-right corner is `(1, 1)`.
 

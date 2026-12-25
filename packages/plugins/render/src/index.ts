@@ -4,7 +4,9 @@
  * Native asset loading and instanced rendering of sprites and models for Dark Star ECS.
  */
 export { AnimationClips, type AnimationClipLibrary } from './animation/animation-clips.resource';
+export { updateAnimations } from './animation/update-animations.system';
 export { CameraProjection3 } from './camera/camera-projection3';
+export { updateCameras } from './camera/update-cameras.system';
 export { GltfLoader } from './loaders/gltf/gltf-loader';
 export { MeshSpatialSource } from './mesh-spatial-source';
 export { AlphaMode, AnimationChannel, BlockFormat, IndexFormat, Interpolation } from './model';

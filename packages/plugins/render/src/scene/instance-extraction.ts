@@ -179,7 +179,7 @@ export class InstanceExtraction implements ResourcePartitions<InstancePartition>
 			const job = this.#job(0);
 			job.count(meshes);
 			this.#prefix();
-			job.pack(meshes);
+			job.pack(meshes, source.clips, source.now);
 		}
 	}
 

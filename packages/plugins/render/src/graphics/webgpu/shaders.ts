@@ -69,7 +69,8 @@ const uniforms = `
 		surface: vec4f,
 		emission: vec4f,
 		uvSets: vec4f,
-		options: vec4f
+		options: vec4f,
+		flags: vec4f
 	}
 
 	@group(0) @binding(0) var<uniform> view: View;
@@ -79,6 +80,34 @@ const uniforms = `
 		let t = 2.0 * cross(q.xyz, p);
 		return p + q.w * t + cross(q.xyz, t);
 	}
+`;
+
+/** Binding after the material uniform and five texture/sampler pairs. */
+export const BONE_BINDING = 11;
+
+/** Match the affine rows and integer addressing used by the WebGL vertex stage. */
+const bones = (skinned: boolean) => `
+	@group(1) @binding(${BONE_BINDING}) var boneMap: texture_2d<f32>;
+
+	fn boneRow(at: u32) -> vec4f {
+		let width = textureDimensions(boneMap).x;
+		return textureLoad(boneMap, vec2u(at % width, at / width), 0);
+	}
+
+	fn bone(at: u32) -> mat3x4f {
+		return mat3x4f(boneRow(at), boneRow(at + 1u), boneRow(at + 2u));
+	}
+
+	${skinned ? `
+	fn pose(base: u32, joints: vec4u, weights: vec4f) -> mat3x4f {
+		var result: mat3x4f;
+		for (var i = 0u; i < 4u; i++) {
+			if (weights[i] > 0.0) {
+				result += bone(base + joints[i] * 3u) * weights[i];
+			}
+		}
+		return result;
+	}` : ''}
 `;
 
 const attributes = [
@@ -178,6 +207,13 @@ export const webGpuShader = (
 	const rotation = !shader.translationOnly && layout.rotation >= 0;
 	const scale = !shader.translationOnly && layout.scale >= 0;
 	const tint = shader.tinted && layout.tint >= 0;
+	const pose = (frame: string) => shader.skinned
+		? `pose(palette + u32(frames.${frame}), joints, weights)`
+		: `bone(palette + u32(frames.${frame}))`;
+	const winding = shader.animated ? 'orientation' : 'draw.emission.w';
+	const normal = shader.animated
+		? 'normal * mat3x3f(cofactor, cross(c, a), cross(a, b)) * orientation'
+		: shader.identityNode ? 'normal' : '(draw.nodeNormal * vec4f(normal, 0)).xyz';
 	const transform = (value: string, operation: string) => {
 		const scaled = scale ? value + operation + 'scale' : value;
 		return rotation ? 'rotate(rotation, ' + scaled + ')' : scaled;
@@ -228,6 +264,7 @@ export const webGpuShader = (
 
 	return `
 	${uniforms}
+	${shader.animated ? bones(!!shader.skinned) : ''}
 	${environmentShader(features)}
 	${shader.unlit ? '' : lightingShader}
 	${receive ? shadows(features) : ''}
@@ -260,6 +297,8 @@ export const webGpuShader = (
 			)
 			.join('\n')}
 		@location(5) translation: vec3f,
+		${shader.animated ? '@location(10) frames: vec3f,' : ''}
+		${shader.skinned ? '@location(11) joints: vec4u, @location(12) weights: vec4f,' : ''}
 		${rotation ? '@location(6) rotation: vec4f,' : ''}
 		${scale ? '@location(7) scale: vec3f,' : ''}
 		${receive ? '@location(9) receives: f32,' : ''}
@@ -267,7 +306,19 @@ export const webGpuShader = (
 	) -> Vertex {
 		${shader.tinted && !tint ? 'let tint = vec4f(1);' : ''}
 		${tint && layout.tintWidth === 3 ? 'let tint = vec4f(rgb, 1);' : ''}
-		let local = ${shader.identityNode ? 'position' : '(draw.node * vec4f(position, 1)).xyz'};
+		${shader.animated ? `
+		let palette = u32(draw.flags.z);
+		var matrix = ${pose('x')};
+		if (frames.z > 0.0) {
+			matrix += (${pose('y')} - matrix) * frames.z;
+		}
+		let local = vec4f(position, 1) * matrix;
+		let a = matrix[0].xyz;
+		let b = matrix[1].xyz;
+		let c = matrix[2].xyz;
+		let cofactor = cross(b, c);
+		let orientation = select(1.0, -1.0, dot(a, cofactor) < 0.0);
+		` : `let local = ${shader.identityNode ? 'position' : '(draw.node * vec4f(position, 1)).xyz'};`}
 		let world = translation + ${transform('local', ' * ')};
 		let clip = view.viewProjection * vec4f(world, 1);
 		var output: Vertex;
@@ -277,7 +328,7 @@ export const webGpuShader = (
 		${
 			!shader.unlit
 				? `
-			let localNormal = ${shader.identityNode ? 'normal' : '(draw.nodeNormal * vec4f(normal, 0)).xyz'};
+			let localNormal = ${normal};
 			output.normal = ${transform('localNormal', ' / ')};
 		`
 				: ''
@@ -285,7 +336,7 @@ export const webGpuShader = (
 		${hasAttribute(MeshAttribute.Uv0) ? 'output.uv0 = uv0;' : ''}
 		${hasAttribute(MeshAttribute.Uv1) ? 'output.uv1 = uv1;' : ''}
 		${vertexColor ? `output.color = ${color && shader.tinted ? 'color * tint' : color ? 'color' : 'tint'};` : ''}
-		${shader.varyingWinding ? (scale ? 'output.winding = draw.emission.w * scale.x * scale.y * scale.z;' : 'output.winding = draw.emission.w;') : ''}
+		${shader.varyingWinding ? `output.winding = ${winding}${scale ? ' * scale.x * scale.y * scale.z' : ''};` : ''}
 		return output;
 	}
 

@@ -1,9 +1,9 @@
 import { assert } from '@dark-star/ecs';
 
 /**
- * Maximum number of independent categories in a spatial category mask.
- *
  * @internal
+ *
+ * Maximum number of independent categories in a spatial category mask.
  */
 const MAX_SPATIAL_CATEGORIES = 32;
 

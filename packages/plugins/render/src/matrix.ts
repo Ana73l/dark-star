@@ -19,25 +19,57 @@ export const OUTSIDE_FRUSTUM = -1;
 /** @internal Column-major matrix. */
 export type Matrix = Float32Array<ArrayBuffer>;
 
+/** @internal Number of floats per 4x4 matrix in a packed transform buffer. */
+export const MATRIX_FLOATS = 16;
+
 /** @internal */
 export const identity = (): Matrix =>
 	new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
 
-/** @internal The destination must be separate from both inputs. */
-export const multiply = (out: Matrix, a: Matrix, b: Matrix): void => {
-	for (let column = 0; column < 16; column += 4) {
-		const x = b[column];
-		const y = b[column + 1];
-		const z = b[column + 2];
-		const w = b[column + 3];
+/**
+ * @internal
+ *
+ * Write the column-major product `a × b` directly into a matrix buffer.
+ * Offsets count floats. Disjoint matrices may share the same backing array,
+ * which lets a child read its parent's transform without creating a view.
+ *
+ * @param out - Destination buffer. The output range must overlap neither input.
+ * @param a - Left operand.
+ * @param b - Right operand.
+ * @param outOffset - First float of the destination matrix.
+ * @param aOffset - First float of the left operand.
+ * @param bOffset - First float of the right operand.
+ */
+export const multiply = (
+	out: Matrix,
+	a: Matrix,
+	b: Float32Array,
+	outOffset = 0,
+	aOffset = 0,
+	bOffset = 0
+): void => {
+	for (let column = 0; column < MATRIX_FLOATS; column += 4) {
+		const input = bOffset + column;
+		const output = outOffset + column;
+		const x = b[input];
+		const y = b[input + 1];
+		const z = b[input + 2];
+		const w = b[input + 3];
 
 		for (let row = 0; row < 4; row++) {
-			out[column + row] = a[row] * x + a[row + 4] * y + a[row + 8] * z + a[row + 12] * w;
+			const index = aOffset + row;
+			out[output + row] =
+				a[index] * x + a[index + 4] * y + a[index + 8] * z + a[index + 12] * w;
 		}
 	}
 };
 
-/** @internal */
+/**
+ * @internal
+ *
+ * Compose translation, unit quaternion rotation and scale in column-major
+ * order. The optional offset selects the first float in a packed matrix buffer.
+ */
 export const compose = (
 	out: Matrix,
 	px: number,
@@ -49,7 +81,8 @@ export const compose = (
 	w: number,
 	sx = 1,
 	sy = 1,
-	sz = 1
+	sz = 1,
+	offset = 0
 ): void => {
 	const xx = 2 * x * x;
 	const xy = 2 * x * y;
@@ -61,25 +94,25 @@ export const compose = (
 	const wy = 2 * w * y;
 	const wz = 2 * w * z;
 
-	out[0] = (1 - yy - zz) * sx;
-	out[1] = (xy + wz) * sx;
-	out[2] = (xz - wy) * sx;
-	out[3] = 0;
+	out[offset] = (1 - yy - zz) * sx;
+	out[offset + 1] = (xy + wz) * sx;
+	out[offset + 2] = (xz - wy) * sx;
+	out[offset + 3] = 0;
 
-	out[4] = (xy - wz) * sy;
-	out[5] = (1 - xx - zz) * sy;
-	out[6] = (yz + wx) * sy;
-	out[7] = 0;
+	out[offset + 4] = (xy - wz) * sy;
+	out[offset + 5] = (1 - xx - zz) * sy;
+	out[offset + 6] = (yz + wx) * sy;
+	out[offset + 7] = 0;
 
-	out[8] = (xz + wy) * sz;
-	out[9] = (yz - wx) * sz;
-	out[10] = (1 - xx - yy) * sz;
-	out[11] = 0;
+	out[offset + 8] = (xz + wy) * sz;
+	out[offset + 9] = (yz - wx) * sz;
+	out[offset + 10] = (1 - xx - yy) * sz;
+	out[offset + 11] = 0;
 
-	out[12] = px;
-	out[13] = py;
-	out[14] = pz;
-	out[15] = 1;
+	out[offset + 12] = px;
+	out[offset + 13] = py;
+	out[offset + 14] = pz;
+	out[offset + 15] = 1;
 };
 
 /** @internal Inverse transpose of the linear transform, with a sign for mirrored geometry. */

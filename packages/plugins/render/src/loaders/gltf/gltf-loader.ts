@@ -1,15 +1,16 @@
 import type { AssetLoader } from '@dark-star/assets';
 import { assert } from '@dark-star/ecs';
 
+import { ModelRig } from '../../animation/model-rig';
 import { compose, identity } from '../../matrix';
 import {
 	AnimationChannel,
 	AlphaMode,
 	DEFAULT_ALPHA_CUTOFF,
-	Interpolation,
 	TextureFilter,
 	TextureWrap,
 	type AnimationClip,
+	type AnimationTrack,
 	type MaterialAsset,
 	type ModelAsset,
 	type TextureAsset,
@@ -22,7 +23,13 @@ import { loadReorderMesh } from '../vertex-cache';
 
 import { Accessors } from './accessors';
 import { readDds } from './dds';
-import type { GltfDocument, GltfTextureInfo } from './document';
+import {
+	GltfAccessorWidth,
+	GltfAnimationPath,
+	GltfInterpolation,
+	type GltfDocument,
+	type GltfTextureInfo
+} from './document';
 import { readPrimitive } from './geometry';
 
 const GLB_MAGIC = 0x4654_6c67;
@@ -286,48 +293,64 @@ const material = (source: NonNullable<GltfDocument['materials']>[number] = {}): 
 	};
 };
 
-const channels: Readonly<Record<string, AnimationChannel>> = {
-	translation: AnimationChannel.Translation,
-	rotation: AnimationChannel.Rotation,
-	scale: AnimationChannel.Scale,
-	weights: AnimationChannel.Weights
-};
+const outputWidths = {
+	[AnimationChannel.Translation]: GltfAccessorWidth.VEC3,
+	[AnimationChannel.Rotation]: GltfAccessorWidth.VEC4,
+	[AnimationChannel.Scale]: GltfAccessorWidth.VEC3,
+	[AnimationChannel.Weights]: GltfAccessorWidth.SCALAR
+} as const satisfies Record<AnimationChannel, GltfAccessorWidth>;
 
+/** Resolve the wire format once and preserve shared accessors for timeline compilation. */
 const animation = (
 	source: NonNullable<GltfDocument['animations']>[number],
 	reader: Accessors
 ): AnimationClip => {
+	const tracks: AnimationTrack[] = [];
+	const { accessors } = reader.document;
 	let duration = 0;
-	const tracks = source.channels.flatMap(({ sampler, target }) => {
+
+	for (const { sampler, target } of source.channels) {
 		if (target.node === undefined) {
-			return [];
+			continue;
 		}
 
-		const channel = channels[target.path];
-		assert(
-			channel !== undefined && Object.hasOwn(channels, target.path),
-			'Unsupported glTF animation channel'
-		);
 		const config = source.samplers[sampler];
 		assert(config, 'Missing glTF animation sampler');
+		assert(Object.hasOwn(GltfAnimationPath, target.path), 'Unsupported glTF animation channel');
+
+		const { interpolation } = config;
+		assert(
+			interpolation === undefined || Object.hasOwn(GltfInterpolation, interpolation),
+			'Unsupported glTF animation interpolation'
+		);
+
+		const channel = GltfAnimationPath[target.path];
+		const input = accessors?.[config.input];
+		const output = accessors?.[config.output];
+
+		assert(
+			input && GltfAccessorWidth[input.type] === GltfAccessorWidth.SCALAR,
+			'Expected scalar glTF animation times'
+		);
+		assert(
+			output && GltfAccessorWidth[output.type] === outputWidths[channel],
+			'Invalid glTF animation output type'
+		);
+
 		const times = reader.floats(config.input);
 		duration = Math.max(duration, times[times.length - 1]);
 
-		return [
-			{
-				node: target.node,
-				channel,
-				interpolation:
-					config.interpolation === 'STEP'
-						? Interpolation.Step
-						: config.interpolation === 'CUBICSPLINE'
-							? Interpolation.CubicSpline
-							: Interpolation.Linear,
-				times,
-				values: reader.floats(config.output)
-			}
-		];
-	});
+		tracks.push({
+			node: target.node,
+			channel,
+			interpolation:
+				interpolation === undefined
+					? GltfInterpolation.LINEAR
+					: GltfInterpolation[interpolation],
+			times,
+			values: reader.floats(config.output)
+		});
+	}
 
 	return { name: source.name ?? '', duration, tracks };
 };
@@ -481,6 +504,7 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 				materialSlots: Uint32Array.from(materials.keys())
 			};
 
+			ModelRig.prepare(model, document.nodes ?? []);
 			await this.prepare?.(model);
 			this.#modelImages.set(model, images);
 			return model;

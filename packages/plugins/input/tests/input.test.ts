@@ -415,6 +415,14 @@ describe('Browser input', () => {
 		await expect(builder.build()).rejects.toThrow('Browser input target not found: #missing');
 	});
 
+	it('fails to build when a selector matches a non-HTML element', async () => {
+		vi.stubGlobal('HTMLElement', class extends EventTarget {});
+		vi.stubGlobal('document', { querySelector: () => new EventTarget() });
+		const builder = createWorld().addPlugin(BrowserInput({ target: 'svg' }));
+
+		await expect(builder.build()).rejects.toThrow('Browser input target must be an HTML element: svg');
+	});
+
 	it('allows the keyboard and mouse to use different element targets', async () => {
 		const keyboardTarget = new EventTarget();
 		const mouseTarget = new EventTarget();

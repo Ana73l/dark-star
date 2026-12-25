@@ -2,7 +2,7 @@ import { AssetManager } from '@dark-star/assets';
 import { createWorld, Entity, EntityCommands, NIL_ID, query, write } from '@dark-star/ecs';
 import { Aabb3, Geometry3 } from '@dark-star/geometry3';
 import {
-	ActiveCamera, Graphics, Mesh, OrthographicCamera3, RenderLayers,
+	ActiveCamera, Animation, Graphics, Mesh, OrthographicCamera3, RenderLayers,
 	ShadowCaster3, ShadowReceiver3, Tint
 } from '@dark-star/graphics';
 import {
@@ -17,13 +17,16 @@ import {
 import { Position3, Rotation3, Scale3, Transforms3 } from '@dark-star/transforms3';
 import { describe, expect, it, vi } from 'vitest';
 
+import { ClipLibrary } from '../src/animation/animation-clips.resource';
+import { bakeBones, modelAnimations } from '../src/animation/baked-bones';
+import { ModelRig } from '../src/animation/model-rig';
 import { instanceVariant, TRANSLATION_VARIANT, ViewUniformOffset } from '../src/graphics/frame';
 import { InstanceArena } from '../src/graphics/instance-arena';
 import {
 	compose, containsFrustum, frustumPlanes, FRUSTUM_PLANE_FLOATS, identity, multiply, perspective
 } from '../src/matrix';
 import { MeshSpatialSource } from '../src/mesh-spatial-source';
-import { AlphaMode, type ModelAsset } from '../src/model';
+import { AlphaMode, AnimationChannel, Interpolation, type ModelAsset } from '../src/model';
 import { registerModelLods } from '../src/model-lods';
 import { cameras, meshes } from '../src/renderer.resource';
 import { CameraView } from '../src/scene/camera-view';
@@ -1389,7 +1392,7 @@ function extractionFrames(
 		plan.prefix();
 		sync();
 		for (let i = 0; i < plan.length; i++) {
-			worker.at(i)!.pack(rows);
+			worker.at(i)!.pack(rows, pages.clips, pages.now);
 		}
 		views.forEach((view, i) => view.finishScene(true, plan.layers, i));
 		return plan.length;
@@ -1397,6 +1400,88 @@ function extractionFrames(
 }
 
 describe('page visibility', () => {
+	it('packs independent animation clocks from worker snapshots and clears stale frame addresses', async () => {
+		const clip = {
+			name: 'Walk',
+			duration: 1,
+			tracks: [{
+				node: 0,
+				channel: AnimationChannel.Translation,
+				interpolation: Interpolation.Linear,
+				times: Float32Array.of(0, 1),
+				values: Float32Array.of(0, 0, 0, 0.1, 0, 0)
+			}]
+		};
+		const step = {
+			...clip,
+			name: 'Step',
+			tracks: [{
+				...clip.tracks[0],
+				interpolation: Interpolation.Step,
+				times: Float32Array.of(0, 0.25, 1),
+				values: Float32Array.of(0, 0, 0, 0.2, 0, 0, 0.1, 0, 0)
+			}]
+		};
+		const shape = { ...model(), clips: [clip, step] };
+		ModelRig.prepare(shape, [{}]);
+		bakeBones(shape, ['Walk', 'Step'], 2);
+
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => shape } });
+		const ids = assets.register({ shape: 'shape.mesh' });
+		await assets.preload(ids);
+
+		const library = new ClipLibrary();
+		const replica = new ClipLibrary();
+		const walk = 2;
+		const jump = 3;
+		const atlas = modelAnimations.get(shape)!;
+		ClipLibrary.set(library, walk, ids.shape, 1, atlas.clips.get(clip));
+		ClipLibrary.set(library, jump, ids.shape, 1, atlas.clips.get(step));
+		replica.applyChanges(structuredClone(library.drainChanges()!));
+
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.build();
+		world.revisions.enable();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(200_000, [Mesh, Position3, Animation], (mesh, _, animation, row) => {
+				mesh.asset = ids.shape;
+				animation.activeClip = row === 2 ? jump : walk;
+				animation.loop = row % 2 === 1;
+				animation.speed = animation.loop ? -1 : 1;
+			});
+		});
+
+		const pages = new MeshPages(store, world.registry);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		frustumPlanes(view.planes, identity());
+		const update = extractionFrames(new InstanceExtraction(), pages, meshes.resolve(world), [view]);
+		pages.clips = ClipLibrary.storage(replica);
+		pages.now = 0.25;
+		expect(update()).toBeGreaterThan(1);
+		const first = () => [...view.batches[0].attributes.data.subarray(0, 6)];
+		expect(first()).toEqual([3, 6, 0.5, 6, 9, 0.5]);
+		const jumpX = () => atlas.samples[view.batches[0].attributes.data[6] * 4 + 3];
+		expect(jumpX()).toBeCloseTo(0.2);
+
+		pages.now = 0.249;
+		update();
+		expect(jumpX()).toBe(0);
+
+		pages.now = 2;
+		update();
+		expect(first()).toEqual([9, 9, 0, 3, 3, 0]);
+		expect(jumpX()).toBeCloseTo(0.1);
+
+		ClipLibrary.set(library, walk, 0, 0);
+		replica.applyChanges(structuredClone(library.drainChanges()!));
+		pages.clips = ClipLibrary.storage(replica);
+		update();
+		expect(first()).toEqual([0, 0, 0, 0, 0, 0]);
+	});
+
 	it('checks the expanded perspective corners when a camera turns near large meshes', () => {
 		const projection = identity();
 		perspective(projection, 1, Math.PI / 2, 0.1, 10);

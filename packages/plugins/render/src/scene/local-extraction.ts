@@ -174,7 +174,7 @@ export class LocalExtraction {
 		}
 
 		if (model && !remaining && !layers) {
-			this.#appendPage(page, model, totals, layouts[model - 1]);
+			this.#appendPage(page, model, totals, layouts[model - 1], source);
 
 			return;
 		}
@@ -230,7 +230,10 @@ export class LocalExtraction {
 			positions[k + 1] = py;
 			positions[k + 2] = pz;
 			if (layout.stride) {
-				writeAttributes(batch.attributes.data, slot * layout.stride, layout, rotation, scale, tint, row, page.receives);
+				writeAttributes(
+					batch.attributes.data, slot * layout.stride, layout, rotation, scale, tint, row,
+					page.receives, page.animation, ids[row], source.clips, source.now
+				);
 			}
 			if (detailed) {
 				totals[base + Stat.Attributes]++;
@@ -243,7 +246,7 @@ export class LocalExtraction {
 	}
 
 	/** Reserve a contiguous run once when the entire page shares a visible model. */
-	#appendPage(page: MeshPage, model: number, totals: Uint32Array, layout: InstanceLayout): void {
+	#appendPage(page: MeshPage, model: number, totals: Uint32Array, layout: InstanceLayout, source: MeshPages): void {
 		const index = model - 1;
 		const batch = this.#batches[index] ??= this.resolve(model);
 		const base = index * Stat.Size;
@@ -275,7 +278,10 @@ export class LocalExtraction {
 		}
 
 		if (layout.stride) {
-			writePageAttributes(batch.attributes.data, start * layout.stride, count, layout, rotation, scale, tint, page.receives);
+			writePageAttributes(
+				batch.attributes.data, start * layout.stride, count, layout, rotation, scale, tint,
+				page.receives, page.animation, page.uniformAsset, source.clips, source.now
+			);
 		}
 		if (scale) {
 			totals[base + Stat.Mirrored] += countMirrored(scale, count);

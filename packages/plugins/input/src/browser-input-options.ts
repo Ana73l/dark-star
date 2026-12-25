@@ -1,3 +1,5 @@
+import { assert } from '@dark-star/ecs';
+
 /** Configures where a browser input plugin collects DOM events. */
 export interface BrowserInputOptions {
 	/**
@@ -13,9 +15,9 @@ export interface BrowserInputOptions {
 }
 
 /**
- * Resolves a configured element at startup. An undefined target uses the window.
- *
  * @internal
+ *
+ * Resolves a configured element at startup. An undefined target uses the window.
  */
 export const resolveBrowserInputTarget = (target: BrowserInputOptions['target']): HTMLElement | undefined => {
 	if (typeof window === 'undefined') {
@@ -26,11 +28,12 @@ export const resolveBrowserInputTarget = (target: BrowserInputOptions['target'])
 	}
 
 	const element = document.querySelector(target);
-	if (!element) {
-		throw new Error(`Browser input target not found: ${target}`);
-	}
-	if (!(element instanceof HTMLElement)) {
-		throw new Error(`Browser input target must be an HTML element: ${target}`);
-	}
+
+	assert(element, `Browser input target not found: ${target}`);
+	assert(
+		element instanceof HTMLElement,
+		`Browser input target must be an HTML element: ${target}`
+	);
+
 	return element;
 };

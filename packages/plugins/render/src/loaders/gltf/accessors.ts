@@ -1,6 +1,6 @@
 import { assert } from '@dark-star/ecs';
 
-import type { GltfDocument } from './document';
+import { GltfAccessorWidth, type GltfDocument } from './document';
 
 const ComponentType = {
 	Int8: 5120,
@@ -30,7 +30,6 @@ const sizes: Readonly<Record<number, number>> = {
 	[ComponentType.Uint32]: Uint32Array.BYTES_PER_ELEMENT,
 	[ComponentType.Float32]: Float32Array.BYTES_PER_ELEMENT
 };
-const widths: Readonly<Record<string, number>> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
 
 const component = (view: DataView, offset: number, type: number, normalized: boolean): number => {
 	switch (type) {
@@ -89,12 +88,13 @@ export class Accessors {
 		return buffer.subarray(start, end);
 	}
 
+	/** Reuse the same decoded array for all channels referencing this input accessor. */
 	public floats(index: number): Float32Array<ArrayBuffer> {
 		let values = this.#values.get(index);
 
 		if (values === undefined) {
 			const accessor = this.#accessor(index);
-			values = new Float32Array(accessor.count * widths[accessor.type]);
+			values = new Float32Array(accessor.count * GltfAccessorWidth[accessor.type]);
 			this.#read(index, values);
 			this.#values.set(index, values);
 		}
@@ -105,7 +105,7 @@ export class Accessors {
 	public indices(index: number): Uint32Array<ArrayBuffer> {
 		const accessor = this.#accessor(index);
 		assert(
-			accessor.type === 'SCALAR' &&
+			GltfAccessorWidth[accessor.type] === GltfAccessorWidth.SCALAR &&
 				INDEX_COMPONENT_TYPES.includes(accessor.componentType) &&
 				!accessor.normalized,
 			'Expected an unsigned glTF index accessor'
@@ -120,7 +120,7 @@ export class Accessors {
 		const a = this.document.accessors?.[index];
 		assert(
 			a &&
-				widths[a.type] &&
+				Object.hasOwn(GltfAccessorWidth, a.type) &&
 				sizes[a.componentType] &&
 				Number.isSafeInteger(a.count) &&
 				a.count > 0,
@@ -138,7 +138,7 @@ export class Accessors {
 
 	#read(index: number, out: Float32Array | Uint32Array): void {
 		const a = this.#accessor(index);
-		const width = widths[a.type];
+		const width = GltfAccessorWidth[a.type];
 		const size = sizes[a.componentType];
 		const normalized = a.normalized ?? false;
 

@@ -81,9 +81,10 @@ export class SystemStateParameter<TSchema extends Schema> implements SharedParam
 	}
 
 	/**
+	 * @internal
+	 *
 	 * Creates a one-row schema view over an assigned region of a world buffer.
 	 *
-	 * @internal
 	 * @param buffer - Authoritative world-local or shared state storage.
 	 * @param offset - Aligned starting byte of this state.
 	 * @param readonly - Whether the returned view permits writes.
@@ -101,9 +102,10 @@ export class SystemStateParameter<TSchema extends Schema> implements SharedParam
 	}
 
 	/**
+	 * @internal
+	 *
 	 * Applies initial fields to the authoritative state storage once.
 	 *
-	 * @internal
 	 * @param buffer - Buffer allocated by the main world.
 	 * @param offset - Starting byte of the state's region.
 	 */

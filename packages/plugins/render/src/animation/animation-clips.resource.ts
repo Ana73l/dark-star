@@ -2,6 +2,8 @@ import type { AssetId } from '@dark-star/assets';
 import { Assets } from '@dark-star/assets/ecs';
 import { resource } from '@dark-star/ecs';
 
+import type { BakedClip } from './baked-bones';
+
 /**
  * Read-only metadata for clips loaded by the current world.
  *
@@ -22,36 +24,41 @@ export interface AnimationClipLibrary {
 }
 
 /** @internal Dense columns shared by the transition system and worker replicas. */
-interface ClipStorage {
+export interface ClipStorage {
 	readonly owners: Uint32Array;
 	readonly durations: Float64Array;
+	readonly offsets: Uint32Array;
+	readonly intervals: Uint32Array;
+	readonly strides: Uint32Array;
+	readonly times: (Float64Array | undefined)[];
 }
 
 const INITIAL_CAPACITY = 16;
 
-const allocate = (capacity: number): ClipStorage => {
+const allocate = (capacity: number, times: ClipStorage['times'] = []): ClipStorage => {
 	const Buffer = typeof SharedArrayBuffer === 'undefined' ? ArrayBuffer : SharedArrayBuffer;
 
 	return {
 		owners: new Uint32Array(new Buffer(capacity * Uint32Array.BYTES_PER_ELEMENT)),
-		durations: new Float64Array(new Buffer(capacity * Float64Array.BYTES_PER_ELEMENT))
+		durations: new Float64Array(new Buffer(capacity * Float64Array.BYTES_PER_ELEMENT)),
+		offsets: new Uint32Array(new Buffer(capacity * Uint32Array.BYTES_PER_ELEMENT)),
+		intervals: new Uint32Array(new Buffer(capacity * Uint32Array.BYTES_PER_ELEMENT)),
+		strides: new Uint32Array(new Buffer(capacity * Uint32Array.BYTES_PER_ELEMENT)),
+		times
 	};
 };
 
 /**
+ * @internal
+ *
  * Publishes immutable snapshots of the clip registry at ECS sync points.
  *
  * @remarks
  * Several loads or unloads before the next drain share a single pending copy.
  * A worker reading the old snapshot never sees an owner from one revision and
  * a duration from another. Pixel data and animation tracks stay in their stores.
- *
- * @internal
  */
 export class ClipLibrary implements AnimationClipLibrary {
-	#storage = allocate(0);
-	#pending = false;
-
 	/** Borrow the current columns once per system invocation. */
 	public static storage(library: AnimationClipLibrary): ClipStorage {
 		return (library as ClipLibrary).#storage;
@@ -62,7 +69,8 @@ export class ClipLibrary implements AnimationClipLibrary {
 		library: AnimationClipLibrary,
 		id: AssetId,
 		owner: AssetId,
-		duration: number
+		duration: number,
+		baked?: BakedClip
 	): void {
 		const target = library as ClipLibrary;
 		const previous = target.#storage;
@@ -73,16 +81,29 @@ export class ClipLibrary implements AnimationClipLibrary {
 				capacity *= 2;
 			}
 
-			const next = allocate(capacity);
+			const next = allocate(capacity, previous.times.slice());
 			next.owners.set(previous.owners);
 			next.durations.set(previous.durations);
+			next.offsets.set(previous.offsets);
+			next.intervals.set(previous.intervals);
+			next.strides.set(previous.strides);
 			target.#storage = next;
 			target.#pending = true;
 		}
 
 		target.#storage.owners[id] = owner;
 		target.#storage.durations[id] = duration;
+		target.#storage.offsets[id] = baked?.offset ?? 0;
+		target.#storage.intervals[id] = baked ? baked.frameCount - 1 : 0;
+		target.#storage.strides[id] = baked?.stride ?? 0;
+		target.#storage.times[id] = baked?.times;
 	}
+
+	/** Owner IDs and clip durations indexed by the world-local asset ID. */
+	#storage = allocate(0);
+
+	/** True while the next snapshot can still accept changes before publication. */
+	#pending = false;
 
 	/** {@inheritDoc AnimationClipLibrary.has} */
 	public has(id: AssetId): boolean {
@@ -108,7 +129,7 @@ export class ClipLibrary implements AnimationClipLibrary {
 		}
 	}
 
-	/** Install a complete pair of columns on a worker. */
+	/** Install all playback columns together so frame addresses and owners stay in sync. */
 	public applyChanges(storage: ClipStorage): void {
 		this.#storage = storage;
 	}

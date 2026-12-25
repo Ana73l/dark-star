@@ -2,6 +2,7 @@ import type { AssetId, AssetManager, AssetStore } from '@dark-star/assets';
 import { assert, Entity, query, read, type EntityId, type ParametersOf, type World } from '@dark-star/ecs';
 import {
 	ActiveCamera,
+	Animation,
 	CameraViewport,
 	Mesh,
 	OrthographicCamera3,
@@ -12,7 +13,7 @@ import {
 import type { FrustumQueryBatch3, FrustumView3 } from '@dark-star/spatial';
 import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
-import type { AnimationClipLibrary } from './animation/animation-clips.resource';
+import { ClipLibrary, type AnimationClipLibrary } from './animation/animation-clips.resource';
 import type { Frame } from './graphics/frame';
 import { ModelUploads } from './graphics/model-uploads';
 import { createWebGl2 } from './graphics/webgl2/backend';
@@ -47,14 +48,15 @@ export const cameras = query()
 /** @internal */
 export const meshes = query()
 	.with(Mesh, Position3)
-	.withAny(Position3, Rotation3, Scale3, Tint, RenderLayers)
+	.withAny(Position3, Rotation3, Scale3, Tint, RenderLayers, Animation)
 	.select(
 		read(Mesh),
 		read(Position3),
 		read(Rotation3),
 		read(Scale3),
 		read(Tint),
-		read(RenderLayers)
+		read(RenderLayers),
+		read(Animation)
 	);
 
 type Rows<T> = ParametersOf<[T]>[0];
@@ -282,6 +284,8 @@ export class Renderer implements Disposable {
 	public extract(
 		extraction: InstanceExtraction,
 		meshRows: Rows<typeof meshes>,
+		clips: AnimationClipLibrary,
+		now: number,
 		visibility?: FrustumQueryBatch3
 	): void {
 		const uploads = this.#uploads;
@@ -293,6 +297,9 @@ export class Renderer implements Disposable {
 		}
 
 		const modelsReady = uploads.advance();
+		this.#pages.clips = ClipLibrary.storage(clips);
+		this.#pages.now = now;
+
 		// All cameras query the same index and category mask. Page coverage
 		// includes misses, so one completed view suffices for the next frame.
 		this.#pages.update(

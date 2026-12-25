@@ -3,6 +3,8 @@ import { NIL_ID, type World } from '@dark-star/ecs';
 import { ShadowCaster3, ShadowReceiver3 } from '@dark-star/graphics';
 import { SpatialStatic, type FrustumPages3 } from '@dark-star/spatial';
 
+import type { ClipStorage } from '../animation/animation-clips.resource';
+import { modelAnimations } from '../animation/baked-bones';
 import { prepareModel, type GraphicsBackend } from '../graphics/frame';
 import {
 	InstanceField,
@@ -26,11 +28,12 @@ export const Change = {
 	Rotation: 8,
 	Scale: 16,
 	Tint: 32,
-	Layers: 64
+	Layers: 64,
+	Animation: 128
 } as const;
 
 /** Changes to the instance attribute stream, which uploads separately from positions. */
-export const ALL_ATTRIBUTES = Change.Rotation | Change.Scale | Change.Tint;
+export const ALL_ATTRIBUTES = Change.Rotation | Change.Scale | Change.Tint | Change.Animation;
 
 /** Worker-safe indices into the current set of drawable models. Zero means unavailable. */
 export interface ModelSelection {
@@ -56,6 +59,7 @@ export interface MeshPage {
 	readonly scale?: VectorColumns;
 	readonly tint?: { r: Column; g: Column; b: Column; a: Column };
 	readonly layers?: Column;
+	readonly animation?: NonNullable<ReturnType<MeshRows['getPage']>>[7];
 	readonly revisions: Float64Array;
 	readonly assets: Set<number>;
 	/** Asset handle shared by every row, or -1 for a mixed page. */
@@ -78,6 +82,10 @@ const column = <T>(page: Page, index: number): T | undefined =>
  * be sparse and several handles can refer to the same drawable model.
  */
 export class MeshPages {
+	/** Snapshot shared by incremental, compact and shadow extraction for this tick. */
+	public clips?: ClipStorage;
+	public now = 0;
+
 	public readonly fixed = { pages: [] as MeshPage[], count: 0, changed: false };
 	public readonly moving = { pages: [] as MeshPage[], count: 0, changed: false };
 	public projected = false;
@@ -158,13 +166,15 @@ export class MeshPages {
 						capacity: table.pageCapacity,
 						casts: caster !== NIL_ID && this.registry.hasComponentInTable(caster, table.id),
 						receives: receiver !== NIL_ID && this.registry.hasComponentInTable(receiver, table.id),
-						fixed: tag !== NIL_ID && this.registry.hasComponentInTable(tag, table.id),
+						// A spatially stationary character can still animate and cast a moving shadow.
+						fixed: layout[7] < 0 && tag !== NIL_ID && this.registry.hasComponentInTable(tag, table.id),
 						ids: column<{ asset: Column }>(page, layout[1])!.asset,
 						position: column<VectorColumns>(page, layout[2])!,
 						rotation: column(page, layout[3]),
 						scale: column(page, layout[4]),
 						tint: column(page, layout[5]),
 						layers: column<{ mask: Column }>(page, layout[6])?.mask,
+						animation: column(page, layout[7]),
 						revisions: new Float64Array(layout.length),
 						assets: new Set(),
 						uniformAsset: -1,
@@ -189,6 +199,10 @@ export class MeshPages {
 						}
 					}
 				}
+				if (entry.animation) {
+					dirty |= Change.Animation;
+				}
+
 				changes |= dirty;
 				entry.dirty = dirty;
 				entry.count = page.count;
@@ -266,7 +280,7 @@ export class MeshPages {
 			if (page.receives) {
 				this.receivers += page.count;
 			}
-			if (page.scale || page.rotation || page.tint) {
+			if (page.scale || page.rotation || page.tint || page.animation) {
 				detailed += page.count;
 			}
 			const layer = page.fixed ? fixed : moving;
@@ -377,6 +391,10 @@ export class MeshPages {
 		for (let i = 0; i < masks.length; i++) {
 			const model = this.models[i];
 			let mask = combine && masks[i] ? union : masks[i];
+			if (modelAnimations.has(model)) {
+				mask |= InstanceField.Animation;
+			}
+
 			if (mask & InstanceField.Tint && prepareModel(model).primitives.some(
 				({ material }) => material.alphaMode !== AlphaMode.Opaque
 			)) {
@@ -417,11 +435,21 @@ export class MeshPages {
 
 		for (const id of this.#references.keys()) {
 			const config = this.lods?.get(id);
+			const source = this.assets.get(id);
+			const animation = source && modelAnimations.get(source);
 			let base = resolve(id);
 			let baseRadius = base ? prepareModel(this.models[base - 1]).radius : 0;
 			let radius = baseRadius;
 			const alternatives: ModelSelection['alternatives'] = [];
 			for (const level of config?.levels ?? []) {
+				// Only generated levels share the source's frame addresses. A separate
+				// animated asset has its own palette layout, even with the same rig.
+				const alternative = typeof level.asset === 'number' ? this.assets.get(level.asset) : level.asset;
+				const atlas = alternative && modelAnimations.get(alternative);
+				if (atlas && atlas !== animation) {
+					continue;
+				}
+
 				const model = resolve(level.asset);
 				if (!model) {
 					continue;

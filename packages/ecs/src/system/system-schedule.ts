@@ -236,22 +236,25 @@ const buildGraph = (systems: readonly System[]): Graph => {
 	}
 	const indegrees = new Uint16Array(count);
 
+	// Resolve both declarations here so shared systems never retain their callers.
+	const addEdge = (from: number | undefined, to: number | undefined): void => {
+		if (from === undefined || to === undefined || edges[from].includes(to)) {
+			return;
+		}
+
+		edges[from].push(to);
+		indegrees[to]++;
+	};
+
 	for (let i = 0; i < count; i++) {
 		const system = systems[i];
-		const before = system.beforeSystems;
 
-		for (const other of before) {
-			const targetIndex = indexBySystem.get(other);
-			if (targetIndex === undefined) {
-				continue;
-			}
+		for (const next of system.beforeSystems) {
+			addEdge(i, indexBySystem.get(next));
+		}
 
-			if (edges[i].includes(targetIndex)) {
-				continue;
-			}
-
-			edges[i].push(targetIndex);
-			indegrees[targetIndex]++;
+		for (const previous of system.afterSystems) {
+			addEdge(indexBySystem.get(previous), i);
 		}
 	}
 

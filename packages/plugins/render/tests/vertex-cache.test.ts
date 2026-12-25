@@ -80,7 +80,7 @@ const triangles = (model: ModelAsset, primitive: ModelPrimitive) => {
 	);
 
 	return Array.from({ length: rows.length / 3 }, (_, i) => {
-		const triangle = [];
+		const triangle: number[] = [];
 		for (let corner = 0; corner < 3; corner++) {
 			const start = rows[i * 3 + corner] * VERTEX_FLOATS;
 			triangle.push(...vertices.subarray(start, start + VERTEX_FLOATS));

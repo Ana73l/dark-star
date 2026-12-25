@@ -45,6 +45,8 @@ const equalBytes = (a: Uint8Array | undefined, b: Uint8Array | undefined): boole
 };
 
 interface MeshSource {
+	/** Identical base vertices can be rigged to different bones. */
+	readonly influences?: ModelPrimitive;
 	readonly vertexBytes: Uint8Array<ArrayBuffer>;
 	readonly indexBytes?: Uint8Array<ArrayBuffer>;
 	readonly vertexCount: number;
@@ -84,6 +86,7 @@ export class GeometryStorage<TBuffer> {
 		const vertexBytes = modelBytes(asset, primitive.vertices);
 		const indexBytes = primitive.indices && modelBytes(asset, primitive.indices.data);
 		const source = {
+			influences: layout.influences ? primitive : undefined,
 			vertexBytes,
 			indexBytes,
 			layout,
@@ -169,6 +172,7 @@ export class GeometryStorage<TBuffer> {
 
 			if (
 				cached.layout === source.layout &&
+				cached.influences === source.influences &&
 				cached.vertexCount === source.vertexCount &&
 				cached.indexFormat === source.indexFormat &&
 				equalBytes(cached.indexBytes, source.indexBytes) &&

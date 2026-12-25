@@ -30,9 +30,10 @@ export class SystemLocalParameter<T> implements SharedParameter<T> {
 	}
 
 	/**
+	 * @internal
+	 *
 	 * Creates the value for one system parameter binding.
 	 *
-	 * @internal
 	 * @returns The thread-local instance.
 	 */
 	public create(): T {

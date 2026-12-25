@@ -1,6 +1,7 @@
 import { assert } from '@dark-star/ecs';
 import type { Color3 } from '@dark-star/graphics';
 
+import { modelAnimations } from '../animation/baked-bones';
 import { identity, normalTransform, type Matrix } from '../matrix';
 import {
 	AlphaMode,
@@ -87,7 +88,8 @@ const DrawUniformOffset = {
 	AlphaCutoff: 50,
 	DoubleSided: 51,
 	Unlit: 52,
-	TextureMask: 53
+	TextureMask: 53,
+	PaletteOffset: 54
 } as const;
 
 /** @internal Root position is streamed independently of rotation, scale, and tint. */
@@ -105,6 +107,9 @@ export const VIEW_FLOATS = ViewUniformOffset.LocalLights + MAX_LOCAL_LIGHTS * LO
 export const DRAW_FLOATS = 56;
 
 export interface PreparedPrimitive {
+	/** A rigid node reads one transform, a skinned primitive blends its weighted joints. */
+	readonly animated?: boolean;
+	readonly skinned?: boolean;
 	readonly geometry: ModelPrimitive;
 	readonly uniforms: Float32Array<ArrayBuffer>;
 	readonly textures: readonly (TextureAsset | undefined)[];
@@ -146,7 +151,7 @@ export interface ModelBatch {
 
 /** Selects a precompiled shader for the current batch contents. */
 export const instanceVariant = (batch: ModelBatch): number => {
-	if (batch.attributeCount === 0 && batch.layout.receiver < 0) {
+	if (batch.attributeCount === 0 && batch.layout.receiver < 0 && batch.layout.animation < 0) {
 		return TRANSLATION_VARIANT;
 	}
 
@@ -286,15 +291,22 @@ export const textureBytes = (source: TextureAsset): number => {
 const preparePrimitive = (
 	model: ModelAsset,
 	geometry: ModelPrimitive,
-	transform: Matrix
+	transform: Matrix,
+	node: number
 ): PreparedPrimitive => {
 	const material = model.materials[model.materialSlots[geometry.materialSlot]];
 	assert(material, 'Missing model material slot');
 
 	const uniforms = new Float32Array(DRAW_FLOATS);
+	const animation = modelAnimations.get(model);
+	const skinned = !!animation && model.nodes[node].skin !== undefined;
+
+	if (animation) {
+		uniforms[DrawUniformOffset.PaletteOffset] = animation.nodeOffsets[node];
+	}
 	const normals = identity();
 	const identityNode = normals.every((value, index) => transform[index] === value);
-	const winding = identityNode ? 1 : normalTransform(normals, transform);
+	const winding = identityNode || skinned ? 1 : normalTransform(normals, transform);
 	uniforms.set(transform, DrawUniformOffset.Node);
 	uniforms.set(normals, DrawUniformOffset.NodeNormal);
 	uniforms.set(material.baseColor, DrawUniformOffset.BaseColor);
@@ -333,6 +345,8 @@ const preparePrimitive = (
 	uniforms[DrawUniformOffset.Unlit] = material.unlit ? 1 : 0;
 
 	return {
+		animated: !!animation,
+		skinned,
 		geometry,
 		uniforms,
 		textures,
@@ -358,8 +372,8 @@ export const prepareModel = (model: ModelAsset): PreparedModel => {
 
 	const primitives: PreparedPrimitive[] = [];
 	let transparentPrimitives: TransparentPrimitive[] | undefined;
-	visitPrimitives(model, (primitive, transform) => {
-		const prepared = preparePrimitive(model, primitive, transform);
+	visitPrimitives(model, (primitive, transform, node) => {
+		const prepared = preparePrimitive(model, primitive, transform, node);
 
 		if (prepared.blend) {
 			const { min, max } = primitive.bounds;
@@ -377,7 +391,7 @@ export const prepareModel = (model: ModelAsset): PreparedModel => {
 		primitives.push(prepared);
 	});
 
-	const { min, max } = model.bounds;
+	const { min, max } = modelAnimations.get(model)?.bounds ?? model.bounds;
 	const radius = Math.hypot(
 		Math.max(Math.abs(min[0]), Math.abs(max[0])),
 		Math.max(Math.abs(min[1]), Math.abs(max[1])),

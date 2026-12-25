@@ -1,5 +1,6 @@
 import { assert } from '@dark-star/ecs';
 
+import { modelAnimations, TEXEL_FLOATS } from '../../animation/baked-bones';
 import {
 	AlphaMode,
 	BlockFormat,
@@ -34,11 +35,11 @@ import {
 	type PreparedPrimitive,
 	type ViewFrame
 } from '../frame';
-import { fullLayout, type InstanceLayout } from '../instance-layout';
+import { animatedLayout, fullLayout, type InstanceLayout } from '../instance-layout';
 import { GeometryArena } from '../geometry-arena';
 import { GeometryStorage, type SharedGeometry } from '../geometry-storage';
 import { InstanceArena, InstanceDraws, type InstanceAllocation } from '../instance-arena';
-import { meshPreparation, type MeshShader, type VertexLayout } from '../mesh-layout';
+import { MeshAttribute, meshPreparation, type MeshShader, type VertexLayout } from '../mesh-layout';
 import { SamplerCache, type SharedSampler } from '../samplers';
 import { TextureStorage, type SharedTexture, type TextureCreation } from '../texture-storage';
 import { ViewProfiles, type ViewFeatures } from '../view-features';
@@ -58,7 +59,7 @@ import {
 	type GpuTextureView
 } from './device';
 import { Occlusion, type OcclusionPacket } from './occlusion';
-import { mipShader, webGpuShader } from './shaders';
+import { BONE_BINDING, mipShader, webGpuShader } from './shaders';
 import { GpuShadowMap } from './shadow-map';
 import { GpuSprites } from './sprites';
 import { GpuTimer } from './timer';
@@ -69,17 +70,18 @@ const GPU_BUFFER_ALIGNMENT = 4;
 const OPAQUE_BATCHES_PER_BUNDLE = 128;
 const INDIRECT_WORDS = 5;
 const DEPTH_FORMAT = 'depth24plus';
-// The lower eight bits identify the layout, winding and tint combination.
-const RECEIVER_VARIANT = 1 << 8;
-const DEPTH_VARIANT = 1 << 9;
-const PROFILE_SHIFT = 10;
+// The lower nine bits identify the layout, winding and tint combination.
+const RECEIVER_VARIANT = 1 << 9;
+const DEPTH_VARIANT = 1 << 10;
+const PROFILE_SHIFT = 11;
 const BASE_VARIANT_MASK = (1 << PROFILE_SHIFT) - 1;
 const SHADER_MASK = 7;
 const SHADOW_PASS_SHIFT = 27;
 const FALLBACK_VARIANT = (InstanceWinding.Mixed << 1) | 1;
 // The low three bits select a shader. Full and translation-only layouts are
 // compiled during upload. Other formats are requested only for models using them.
-const layoutKey = (layout: InstanceLayout) => layout === fullLayout ? 0 : layout.mask << 3;
+const layoutKey = (layout: InstanceLayout) =>
+	layout === fullLayout || layout === animatedLayout ? 0 : layout.mask << 3;
 
 interface MipUpload {
 	readonly image: GpuTextureView;
@@ -134,6 +136,7 @@ interface DrawState {
 }
 
 interface GpuModel {
+	bones?: GpuTexture;
 	unpublishedMaterials?: Map<string, GpuMaterial>;
 	readonly hasOpaque: boolean;
 	readonly primitives: GpuPrimitive[];
@@ -414,11 +417,13 @@ class WebGpuBackend implements GraphicsBackend {
 	 * compiles. A fallback must accept the same stride as the specialized pipeline.
 	 */
 	public instanceLayout(asset: ModelAsset, preferred: InstanceLayout): InstanceLayout {
-		if (!preferred.stride || preferred === fullLayout || preferred.receiver >= 0) {
+		if (!preferred.stride || !layoutKey(preferred) || preferred.receiver >= 0) {
 			return preferred;
 		}
 		const model = this.#models.get(asset)!;
-		return this.#ready(model, FALLBACK_VARIANT, preferred) ? preferred : fullLayout;
+		const fallback = model.bones ? animatedLayout : fullLayout;
+
+		return this.#ready(model, FALLBACK_VARIANT, preferred) ? preferred : fallback;
 	}
 
 	public *prepare(asset: ModelAsset): ModelUpload {
@@ -430,13 +435,43 @@ class WebGpuBackend implements GraphicsBackend {
 			textures: new Map()
 		};
 		this.#models.set(asset, model);
+		const animation = modelAnimations.get(asset);
+
+		if (animation) {
+			const { width, height, samples } = animation;
+			const limit = this.device.limits.maxTextureDimension2D;
+			assert(width <= limit && height <= limit, 'Animation exceeds WebGPU texture dimensions');
+			yield samples.byteLength;
+
+			const size = [width, height];
+			model.bones = this.device.createTexture({
+				label: 'Dark Star animation palettes',
+				size,
+				format: 'rgba32float',
+				usage: TextureUsage.CopyDestination | TextureUsage.Sampled
+			});
+			this.device.queue.writeTexture(
+				{ texture: model.bones },
+				samples,
+				{ bytesPerRow: width * TEXEL_FLOATS * FLOAT32_BYTES },
+				size
+			);
+		}
+
 		const required = new Set<Promise<GpuPipeline>>();
 
 		for (const prepared of primitives) {
 			const { shaders, vertices, bytes } = meshPreparation(prepared);
-			const fallback = this.#pipeline(shaders[FALLBACK_VARIANT], vertices);
-			const translation = this.#pipeline(shaders[TRANSLATION_VARIANT], vertices);
-			for (const pipeline of [fallback, translation]) {
+			const fallback = this.#pipeline(
+				shaders[FALLBACK_VARIANT],
+				vertices,
+				animation ? animatedLayout : fullLayout
+			);
+			const translation = animation
+				? fallback
+				: this.#pipeline(shaders[TRANSLATION_VARIANT], vertices);
+
+			for (const pipeline of animation ? [fallback] : [fallback, translation]) {
 				const pending = this.#compilePipeline(pipeline);
 				if (pending) {
 					required.add(pending);
@@ -638,7 +673,7 @@ class WebGpuBackend implements GraphicsBackend {
 						this.#bindInstances(pass, draw.allocation!, 0, FALLBACK_VARIANT);
 						for (const primitive of draw.model.primitives) {
 							if (!primitive.prepared.blend) {
-								const variant = this.#shadowVariant(primitive, FALLBACK_VARIANT, fullLayout, ShadowPass.Depth);
+								const variant = this.#shadowVariant(primitive, FALLBACK_VARIANT, batch.layout, ShadowPass.Depth);
 								this.#drawPrimitive(pass, state, primitive, variant, batch.count);
 							}
 						}
@@ -957,6 +992,7 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		this.#models.delete(asset);
+		model.bones?.destroy();
 
 		for (const view of this.#views.values()) {
 			view.shadows?.release(asset);
@@ -1395,7 +1431,8 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		const device = this.device;
-		let layout = this.#layouts.get(shader.textures);
+		const bindingKey = shader.textures | (Number(!!shader.animated) << DRAW_TEXTURE_COUNT);
+		let layout = this.#layouts.get(bindingKey);
 
 		if (!layout) {
 			const entries: object[] = [
@@ -1415,12 +1452,20 @@ class WebGpuBackend implements GraphicsBackend {
 				}
 			}
 
+			if (shader.animated) {
+				entries.push({
+					binding: BONE_BINDING,
+					visibility: ShaderStage.Vertex,
+					texture: { sampleType: 'unfilterable-float' }
+				});
+			}
+
 			const draw = device.createBindGroupLayout({ entries });
 			layout = {
 				draw,
 				pipeline: device.createPipelineLayout({ bindGroupLayouts: [this.viewLayout, draw] })
 			};
-			this.#layouts.set(shader.textures, layout);
+			this.#layouts.set(bindingKey, layout);
 		}
 
 		const label = 'Dark Star mesh ' + key;
@@ -1452,6 +1497,14 @@ class WebGpuBackend implements GraphicsBackend {
 			if (pass === ShadowPass.Receive) {
 				inputs.push({ shaderLocation: 9, offset: instances.receiver * FLOAT32_BYTES, format: 'float32' });
 			}
+			if (shader.animated) {
+				inputs.push({
+					shaderLocation: MeshAttribute.Animation,
+					offset: instances.animation * FLOAT32_BYTES,
+					format: 'float32x3'
+				});
+			}
+
 			buffers.push({
 				arrayStride: instances.stride * FLOAT32_BYTES,
 				stepMode: 'instance',
@@ -1654,7 +1707,7 @@ class WebGpuBackend implements GraphicsBackend {
 	): Generator<number | Promise<void>, GpuMaterial> {
 		const { uniforms } = primitive;
 		const key =
-			pipeline.textures === 0
+			pipeline.textures === 0 && !model.bones
 				? new Uint32Array(uniforms.buffer, uniforms.byteOffset, uniforms.length).join(',')
 				: undefined;
 		const cached =
@@ -1723,6 +1776,10 @@ class WebGpuBackend implements GraphicsBackend {
 					{ binding: slot * 2 + 2, resource: sampler.value }
 				);
 			}
+			if (model.bones) {
+				entries.push({ binding: BONE_BINDING, resource: model.bones.createView() });
+			}
+
 			const bindings = this.device.createBindGroup({ layout: pipeline.drawLayout, entries });
 			const material = { uniform, bindings, key, references: 1 };
 

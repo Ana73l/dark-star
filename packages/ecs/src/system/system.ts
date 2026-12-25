@@ -243,23 +243,23 @@ export class System<T extends SystemParameters = SystemParameters> {
         return this.#tickRate;
     }
 
-    /**
-     * Exposes dependencies that must run before this system's successors.
-     *
-     * @returns Systems that are ordered after this system.
-     */
-    get beforeSystems(): ReadonlySet<System> {
-        return this.#before;
-    }
+	/**
+	 * Systems passed to {@link System.before} on this descriptor.
+	 *
+	 * @returns Declared successors. The scheduler also resolves other systems' `after()` calls.
+	 */
+	get beforeSystems(): ReadonlySet<System> {
+		return this.#before;
+	}
 
-    /**
-     * Exposes dependencies that must complete before this system runs.
-     *
-     * @returns Systems ordered before this system.
-     */
-    get afterSystems(): ReadonlySet<System> {
-        return this.#after;
-    }
+	/**
+	 * Systems passed to {@link System.after} on this descriptor.
+	 *
+	 * @returns Declared predecessors. The scheduler also resolves other systems' `before()` calls.
+	 */
+	get afterSystems(): ReadonlySet<System> {
+		return this.#after;
+	}
 
 	/**
 	 * Whether the system is eligible to distribute work after `.parallel()` is requested.
@@ -339,51 +339,53 @@ export class System<T extends SystemParameters = SystemParameters> {
         return this;
     }
 
-    /**
-     * Orders this system before the supplied systems.
-     *
-     * @throws If a supplied system is already ordered in the opposite direction.
-     * @param others - Systems that must follow this one. Self references are ignored.
-     * @returns This system descriptor.
-     */
-    public before(...others: System[]): this {
-        for (const other of others) {
-            if (other === this) {
-                continue;
-            }
+	/**
+	 * Orders this system before the supplied systems.
+	 *
+	 * @throws If a supplied system is already ordered in the opposite direction.
+	 * @param others - Systems that must follow this one. Self references are ignored.
+	 * @returns This system descriptor.
+	 */
+	public before(...others: System[]): this {
+		for (const other of others) {
+			if (other === this) {
+				continue;
+			}
 
-            assert(!this.#after.has(other), 'System cannot be both before and after the same system');
-            assert(!other.#after.has(this), 'System cannot be both before and after the same system');
+			assert(
+				!this.#after.has(other) && !other.#before.has(this),
+				'System cannot be both before and after the same system'
+			);
 
-            this.#before.add(other);
-            other.#after.add(this);
-        }
+			this.#before.add(other);
+		}
 
-        return this;
-    }
+		return this;
+	}
 
-    /**
-     * Orders this system after the supplied systems.
-     *
-     * @throws If a supplied system is already ordered in the opposite direction.
-     * @param others - Systems that must precede this one. Self references are ignored.
-     * @returns This system descriptor.
-     */
-    public after(...others: System[]): this {
-        for (const other of others) {
-            if (other === this) {
-                continue;
-            }
+	/**
+	 * Orders this system after the supplied systems.
+	 *
+	 * @throws If a supplied system is already ordered in the opposite direction.
+	 * @param others - Systems that must precede this one. Self references are ignored.
+	 * @returns This system descriptor.
+	 */
+	public after(...others: System[]): this {
+		for (const other of others) {
+			if (other === this) {
+				continue;
+			}
 
-            assert(!this.#before.has(other), 'System cannot be both before and after the same system');
-            assert(!other.#before.has(this), 'System cannot be both before and after the same system');
+			assert(
+				!this.#before.has(other) && !other.#after.has(this),
+				'System cannot be both before and after the same system'
+			);
 
-            this.#after.add(other);
-            other.#before.add(this);
-        }
+			this.#after.add(other);
+		}
 
-        return this;
-    }
+		return this;
+	}
 }
 
 /**

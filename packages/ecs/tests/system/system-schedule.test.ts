@@ -207,6 +207,21 @@ describe('buildExecutionStages', () => {
 });
 
 describe('buildExecutionOrder', () => {
+	it('resolves both directions of an ordering constraint within each world', () => {
+		const shared = system([], () => undefined);
+		const first = system([], () => undefined).before(shared);
+		const last = system([], () => undefined).after(shared);
+		const systems = [last, shared, first];
+
+		expect(buildExecutionOrder(systems)).toEqual([2, 1, 0]);
+		expect(buildExecutionStages(systems)).toEqual([[2], [1], [0]]);
+		expect(buildExecutionStages([first, last])).toEqual([[0, 1]]);
+
+		shared.after(first).before(last);
+		expect(buildExecutionOrder(systems)).toEqual([2, 1, 0]);
+		expect(buildExecutionStages(systems)).toEqual([[2], [1], [0]]);
+	});
+
 	it('throws on dependency cycles', () => {
 		const Position = component({ x: f32 });
 		const selector = query().with(Position).select(Position);

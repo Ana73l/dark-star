@@ -1,3 +1,30 @@
+import { AnimationChannel, Interpolation } from '../../model';
+
+/** @internal Scalar component count of each supported glTF accessor shape. */
+export const GltfAccessorWidth = {
+	SCALAR: 1,
+	VEC2: 2,
+	VEC3: 3,
+	VEC4: 4,
+	MAT4: 16
+} as const;
+export type GltfAccessorWidth = (typeof GltfAccessorWidth)[keyof typeof GltfAccessorWidth];
+
+/** @internal Decode glTF target paths into the renderer's numeric channel IDs. */
+export const GltfAnimationPath = {
+	translation: AnimationChannel.Translation,
+	rotation: AnimationChannel.Rotation,
+	scale: AnimationChannel.Scale,
+	weights: AnimationChannel.Weights
+} as const;
+
+/** @internal Decode sampler names once when importing the document. */
+export const GltfInterpolation = {
+	STEP: Interpolation.Step,
+	LINEAR: Interpolation.Linear,
+	CUBICSPLINE: Interpolation.CubicSpline
+} as const;
+
 export interface GltfDocument {
 	asset: { version: string };
 	extensionsRequired?: string[];
@@ -26,7 +53,7 @@ export interface GltfDocument {
 		componentType: number;
 		normalized?: boolean;
 		count: number;
-		type: string;
+		type: keyof typeof GltfAccessorWidth;
 		sparse?: {
 			count: number;
 			indices: { bufferView: number; byteOffset?: number; componentType: number };
@@ -70,8 +97,15 @@ export interface GltfDocument {
 	skins?: { joints: number[]; inverseBindMatrices?: number }[];
 	animations?: {
 		name?: string;
-		channels: { sampler: number; target: { node?: number; path: string } }[];
-		samplers: { input: number; output: number; interpolation?: string }[];
+		channels: {
+			sampler: number;
+			target: { node?: number; path: keyof typeof GltfAnimationPath };
+		}[];
+		samplers: {
+			input: number;
+			output: number;
+			interpolation?: keyof typeof GltfInterpolation;
+		}[];
 	}[];
 }
 

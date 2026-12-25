@@ -50,8 +50,7 @@ export const createShowcase = (
 	const renderer = Render({
 		...options,
 		clearColor: [toLinear(0.045), toLinear(0.066), toLinear(0.092)],
-		spatial: EnemyIndex,
-		after: [framing, updatePlacement]
+		spatial: EnemyIndex
 	});
 	const builder = createBattlefield()
 		.addPlugin(BrowserMouse({ target: 'canvas' }))

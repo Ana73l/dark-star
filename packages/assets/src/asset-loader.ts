@@ -77,9 +77,9 @@ export interface AssetDescriptorLoader<
 }
 
 /**
- * Operations the manager uses to dispatch and release assets across loader groups.
- *
  * @internal
+ *
+ * Operations the manager uses to dispatch and release assets across loader groups.
  */
 export interface RegisteredLoader {
 	/**
@@ -102,10 +102,11 @@ export interface RegisteredLoader {
 }
 
 /**
+ * @internal
+ *
  * Binds either kind of decoder to its group's typed store.
  *
  * @typeParam T - Decoded value published to the store.
- * @internal
  */
 export class StoreLoader<T> implements RegisteredLoader {
 	readonly #store: AssetStoreView<T>;

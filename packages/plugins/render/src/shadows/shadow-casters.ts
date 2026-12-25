@@ -6,7 +6,7 @@ import {
 	ViewUniformOffset,
 	type ModelBatch
 } from '../graphics/frame';
-import { fullLayout } from '../graphics/instance-layout';
+import { animatedLayout, fullLayout } from '../graphics/instance-layout';
 import { ALL_PLANES } from '../matrix';
 import type { ModelAsset } from '../model';
 import type { CameraView } from '../scene/camera-view';
@@ -108,21 +108,22 @@ export class ShadowCasters {
 					}
 				}
 
-				this.#append(source.models[model - 1], page, row, x, y, z);
+				this.#append(source, model - 1, page, row, x, y, z);
 			}
 		}
 
 		for (const batch of this.batches) {
 			markInstanceRange(batch.positions, 0, batch.count * 3);
-			markInstanceRange(batch.attributes, 0, batch.count * fullLayout.stride);
+			markInstanceRange(batch.attributes, 0, batch.count * batch.layout.stride);
 		}
 	}
 
-	#append(asset: ModelAsset, page: MeshPage, row: number, x: number, y: number, z: number): void {
+	#append(source: MeshPages, model: number, page: MeshPage, row: number, x: number, y: number, z: number): void {
+		const asset = source.models[model];
 		let batch = this.#models.get(asset);
 		if (!batch) {
 			batch = createBatch(asset);
-			batch.layout = fullLayout;
+			batch.layout = source.layouts[model].animation >= 0 ? animatedLayout : fullLayout;
 			this.#models.set(asset, batch);
 		}
 		if (!batch.count) {
@@ -131,7 +132,7 @@ export class ShadowCasters {
 		}
 		const index = batch.count++;
 		const { positions, attributes } = batch;
-		const stride = fullLayout.stride;
+		const stride = batch.layout.stride;
 		if (attributes.data.length <= index * stride) {
 			const capacity = Math.max(32, index * 2);
 			const next = new Float32Array(capacity * 3);
@@ -147,11 +148,16 @@ export class ShadowCasters {
 		writeAttributes(
 			attributes.data,
 			index * stride,
-			fullLayout,
+			batch.layout,
 			page.rotation,
 			page.scale,
 			page.tint,
-			row
+			row,
+			false,
+			page.animation,
+			page.ids[row],
+			source.clips,
+			source.now
 		);
 	}
 }

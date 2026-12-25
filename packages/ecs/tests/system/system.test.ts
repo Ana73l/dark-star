@@ -48,6 +48,19 @@ describe('System', () => {
 
 		a.before(b);
 		expect(() => a.after(b)).toThrow();
+		expect(() => b.before(a)).toThrow();
+	});
+
+	it('keeps ordering declarations on the system that made them', () => {
+		const shared = system([], () => undefined);
+		const first = system([], () => undefined).before(shared);
+		const last = system([], () => undefined).after(shared);
+
+		expect(first.beforeSystems.has(shared)).toBe(true);
+		expect(last.afterSystems.has(shared)).toBe(true);
+		expect(shared.beforeSystems.size).toBe(0);
+		expect(shared.afterSystems.size).toBe(0);
+		expect(() => shared.after(last)).toThrow();
 	});
 
 	it('forces main thread execution when requested', () => {

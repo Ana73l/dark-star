@@ -24,14 +24,14 @@ export interface AssetStore<T> {
 }
 
 /**
+ * @internal
+ *
  * Reads a loader group's values from the manager's shared arrays.
  *
  * @remarks
  * Each ID has one slot across all loader groups. The owner identifies the
  * group that published the value, so a group can safely read its own type
  * and track its revision independently of other groups.
- *
- * @internal
  */
 export class AssetStoreView<T> implements AssetStore<T> {
 	readonly #owners: (AssetStoreView<unknown> | undefined)[];

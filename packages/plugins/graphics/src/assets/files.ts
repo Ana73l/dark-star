@@ -13,9 +13,19 @@ import {
 } from './lods';
 import type { MeshDescriptor } from './mesh';
 
+/** Sampling options for a model's skeletal and rigid node animations. */
+export interface BoneBakeOptions {
+	/** Samples per second of source animation. Defaults to 30. */
+	readonly fps?: number;
+}
+
+const DEFAULT_BAKE_FPS = 30;
+
 /** A glTF or GLB location and the optional thresholds for its alternative models. */
 export type ModelSource = {
 	readonly url: string;
+	/** Only selected glTF tracks need storage in the model's animation texture. */
+	readonly bake?: { readonly fps: number; readonly names: readonly string[] };
 	readonly lods?: readonly LodThreshold[];
 	/** Simplification targets for the decoded model, resolved by the renderer at load time. */
 	readonly autoLods?: readonly AutoLodLevel[];
@@ -58,6 +68,20 @@ export type TextureDescriptor = ReturnType<typeof TextureType>;
  */
 export interface ModelDescriptor extends AssetDescriptor<ModelSource, ModelInputs> {
 	/**
+	 * Configure GPU playback for the animations selected by `clips()`.
+	 *
+	 * @remarks
+	 * Loading samples the node transforms and joint palettes once. Every instance
+	 * shares those samples while keeping its own playback clock. A higher rate
+	 * reduces interpolation error and increases memory use proportionally.
+	 * The rate is independent of the world's tick rate.
+	 *
+	 * @param options - Sampling rate in frames per second, defaulting to 30.
+	 * @returns A new descriptor preserving existing LOD settings.
+	 */
+	bakeBones(options?: BoneBakeOptions): ModelDescriptor;
+
+	/**
 	 * Returns a new descriptor with explicit alternatives for the complete model.
 	 * Pass increasing distances or decreasing projected diameters in pixels.
 	 */
@@ -79,11 +103,11 @@ export interface ModelDescriptor extends AssetDescriptor<ModelSource, ModelInput
 	 * @remarks
 	 * The native loader looks up each name once, with exact case. An unknown
 	 * name leaves its clip inactive and the other selections remain available.
-	 * The renderer tracks clip selection and timing for models while drawing
-	 * the authored node transforms.
+	 * The renderer bakes each selected clip once at 30 samples per second unless
+	 * `bakeBones()` specifies another rate. A missing clip uses the rest pose.
 	 *
 	 * @param names - Map from application keys to animation names in the file.
-	 * @returns A registration group with the original model and its named clips.
+	 * @returns A registration group with the configured model and its named clips.
 	 *
 	 * @example
 	 * ```ts
@@ -136,9 +160,17 @@ export const texture = (url: string): TextureDescriptor => {
 export const model = (url: string): ModelDescriptor => {
 	assert(typeof url === 'string' && url.trim().length > 0, 'Expected a model URL');
 
-	const describe = (plan?: LodPlan): ModelDescriptor => {
+	const describe = (
+		plan?: LodPlan,
+		fps = DEFAULT_BAKE_FPS,
+		tracks?: readonly string[]
+	): ModelDescriptor => {
 		const source = ModelType(
-			{ url, ...plan?.settings },
+			{
+				url,
+				...plan?.settings,
+				...(tracks && { bake: Object.freeze({ fps, names: tracks }) })
+			},
 			plan?.models && { lodModels: plan.models }
 		);
 
@@ -146,18 +178,31 @@ export const model = (url: string): ModelDescriptor => {
 		const asset: ModelDescriptor = Object.freeze(
 			Object.defineProperties(
 				{
-					lods: (...levels: readonly LodLevel[]) => describe(describeLods(levels)),
+					bakeBones: ({ fps: rate = DEFAULT_BAKE_FPS }: BoneBakeOptions = {}) => {
+						assert(
+							Number.isFinite(rate) && rate > 0,
+							'Expected a positive animation sampling rate'
+						);
+
+						return describe(plan, rate, tracks);
+					},
+					lods: (...levels: readonly LodLevel[]) =>
+						describe(describeLods(levels), fps, tracks),
 					autoLods: (...levels: readonly AutoLodLevel[]) =>
-						describe(describeAutoLods(levels)),
-					clips: <const T extends Record<string, string>>(names: T) =>
-						clipGroup(asset, names, (name) => {
+						describe(describeAutoLods(levels), fps, tracks),
+					clips: <const T extends Record<string, string>>(names: T) => {
+						const selected = Object.freeze([...new Set(Object.values(names))]);
+						const configured = describe(plan, fps, selected);
+
+						return clipGroup(configured, names, (name) => {
 							assert(
 								typeof name === 'string' && name.trim(),
 								'Expected a model animation name'
 							);
 
-							return ModelClipType({ name }, { asset });
-						})
+							return ModelClipType({ name }, { asset: configured });
+						});
+					}
 				},
 				Object.getOwnPropertyDescriptors(source)
 			)

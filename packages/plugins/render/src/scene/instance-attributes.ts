@@ -1,3 +1,5 @@
+import type { ClipStorage } from '../animation/animation-clips.resource';
+import { packAnimation } from '../animation/pack-animation';
 import type { InstanceLayout } from '../graphics/instance-layout';
 import type { MeshRows } from '../renderer.resource';
 
@@ -21,8 +23,16 @@ export const writeAttributes = (
 	scale: MeshBatch[4] | undefined,
 	tint: MeshBatch[5] | undefined,
 	row: number,
-	receives = false
+	receives = false,
+	animation?: MeshBatch[7],
+	asset = 0,
+	clips?: ClipStorage,
+	now = 0
 ): void => {
+	if (layout.animation >= 0) {
+		packAnimation(attributes, start + layout.animation, animation, row, asset, clips, now);
+	}
+
 	if (layout.receiver >= 0) {
 		attributes[start + layout.receiver] = Number(receives);
 	}
@@ -93,9 +103,22 @@ export const writePageAttributes = (
 	rotation: MeshBatch[3] | undefined,
 	scale: MeshBatch[4] | undefined,
 	tint: MeshBatch[5] | undefined,
-	receives = false
+	receives = false,
+	animation?: MeshBatch[7],
+	asset = 0,
+	clips?: ClipStorage,
+	now = 0
 ): void => {
 	const { stride } = layout;
+
+	if (layout.animation >= 0) {
+		let offset = start + layout.animation;
+
+		for (let row = 0; row < count; row++, offset += stride) {
+			packAnimation(attributes, offset, animation, row, asset, clips, now);
+		}
+	}
+
 	if (layout.receiver >= 0) {
 		for (let row = 0; row < count; row++) {
 			attributes[start + layout.receiver + row * stride] = Number(receives);

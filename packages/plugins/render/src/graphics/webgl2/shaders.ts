@@ -62,7 +62,41 @@ export const GL_TEXTURE_NAMES = [
 	'emissiveMap'
 ] as const;
 
+// Three adjacent RGBA texels form a transposed affine matrix. Address each
+// row independently since the matrix can cross a texture row boundary.
 const glVertex = `
+#if ANIMATED
+	layout(location=10) in vec3 frames;
+	uniform highp sampler2D boneMap;
+#if SKINNED
+	layout(location=11) in uvec4 joints;
+	layout(location=12) in vec4 weights;
+#endif
+
+	vec4 boneRow(int at) {
+		int width = textureSize(boneMap, 0).x;
+		return texelFetch(boneMap, ivec2(at % width, at / width), 0);
+	}
+
+	mat3x4 bone(int at) {
+		return mat3x4(boneRow(at), boneRow(at + 1), boneRow(at + 2));
+	}
+
+	mat3x4 pose(int base) {
+#if SKINNED
+		mat3x4 result = mat3x4(0.0);
+		for (int i = 0; i < 4; i++) {
+			if (weights[i] > 0.0) {
+				result += bone(base + int(joints[i]) * 3) * weights[i];
+			}
+		}
+		return result;
+#else
+		return bone(base);
+#endif
+	}
+#endif
+
 	layout(location=0) in vec3 position;
 	out vec3 vWorld;
 #if RECEIVE_SHADOW
@@ -105,7 +139,19 @@ const glVertex = `
 	}
 
 	void main() {
-#if IDENTITY_NODE
+#if ANIMATED
+		int palette = int(flags.z);
+		mat3x4 transform = pose(palette + int(frames.x));
+		if (frames.z > 0.0) {
+			transform += (pose(palette + int(frames.y)) - transform) * frames.z;
+		}
+		vec3 local = vec4(position, 1.0) * transform;
+		vec3 a = transform[0].xyz;
+		vec3 b = transform[1].xyz;
+		vec3 c = transform[2].xyz;
+		vec3 cofactor = cross(b, c);
+		float orientation = dot(a, cofactor) < 0.0 ? -1.0 : 1.0;
+#elif IDENTITY_NODE
 		vec3 local = position;
 #else
 		vec3 local = (node * vec4(position, 1.0)).xyz;
@@ -121,7 +167,9 @@ const glVertex = `
 		vReceives = receives;
 #endif
 #if !UNLIT
-#if IDENTITY_NODE
+#if ANIMATED
+		vec3 localNormal = normal * mat3(cofactor, cross(c, a), cross(a, b)) * orientation;
+#elif IDENTITY_NODE
 		vec3 localNormal = normal;
 #else
 		vec3 localNormal = (nodeNormal * vec4(normal, 0.0)).xyz;
@@ -146,7 +194,11 @@ const glVertex = `
 		vColor = tint;
 #endif
 #if VARYING_WINDING
+#if ANIMATED
+		vWinding = orientation * scale.x * scale.y * scale.z;
+#else
 		vWinding = emission.w * scale.x * scale.y * scale.z;
+#endif
 #endif
 	}
 `;
@@ -338,6 +390,8 @@ export const webGlShaders = (
 	#define DEPTH_ONLY ${Number(pass === ShadowPass.Depth)}
 	#define RECEIVE_SHADOW ${Number(pass === ShadowPass.Receive)}
 	#define TRANSLATION_ONLY ${Number(!!shader.translationOnly)}
+	#define ANIMATED ${Number(!!shader.animated)}
+	#define SKINNED ${Number(!!shader.skinned)}
 	#define IDENTITY_NODE ${Number(shader.identityNode)}
 	#define DIRECT_COLOR ${Number(direct)}
 	#define DOUBLE_SIDED ${Number(shader.doubleSided)}

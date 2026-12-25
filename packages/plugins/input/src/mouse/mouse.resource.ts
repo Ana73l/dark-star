@@ -151,9 +151,9 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
     }
 
     /**
-     * Allocates the published buffer and the main world's pending state.
-     *
      * @internal
+     *
+     * Allocates the published buffer and the main world's pending state.
      */
     public init(): void {
         const buffer = allocateInputBuffer(pointerBytes + mouseButtonCount);
@@ -164,10 +164,11 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
     }
 
     /**
+     * @internal
+     *
      * Starts collecting mouse events after the main world initializes the resource.
      *
      * @param element - Optional surface for mouse input. Defaults to the window.
-     * @internal
      */
     public attach(element?: HTMLElement): void {
         if (typeof window === 'undefined') {
@@ -285,10 +286,11 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
     }
 
     /**
+     * @internal
+     *
      * Hands the combined pointer and button buffer to the ECS resource synchronizer once.
      *
      * @returns The initial buffer, or undefined after it has been drained.
-     * @internal
      */
     public drainChanges(): ArrayBufferLike | undefined {
         const buffer = this.#initialBuffer;
@@ -297,10 +299,11 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
     }
 
     /**
+     * @internal
+     *
      * Creates the pointer and button views over the published mouse state.
      *
      * @param buffer - Backing buffer with pointer values first and button flag bytes after them.
-     * @internal
      */
     public applyChanges(buffer: ArrayBufferLike): void {
         this.#pointer = new Float64Array(buffer, 0, pointerFieldCount);
@@ -308,9 +311,9 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
     }
 
     /**
-     * Detaches the DOM listeners, if this instance attached them.
-     *
      * @internal
+     *
+     * Detaches the DOM listeners, if this instance attached them.
      */
 	public dispose(): void {
 		this.#detachListeners?.();
@@ -320,14 +323,14 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 	}
 
     /**
+     * @internal
+     *
      * Publishes each pending mouse view that has an update or a transient value to clear.
      *
      * @remarks
      * Pointer coordinates and held buttons carry forward. Published movement, wheel
      * deltas, and button edges last for one tick, then the next publication replaces
      * them with new input or clears them.
-     *
-     * @internal
      */
     public publish(): void {
         if (this.#needsButtonPublish) {
@@ -347,9 +350,9 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
     }
 
 	/**
-	 * Replaces the previous tick's records with captured mouse events.
-	 *
 	 * @internal
+	 *
+	 * Replaces the previous tick's records with captured mouse events.
 	 */
 	public publishEvents(events: EventStreamWriter<typeof MouseInputEvent.schema>): void {
 		events.clear();

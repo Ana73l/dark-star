@@ -3,7 +3,9 @@ import { assert } from '@dark-star/ecs';
 import { ModelClipType, SpriteClipType } from '@dark-star/graphics';
 
 import { ClipLibrary, type AnimationClipLibrary } from '../animation/animation-clips.resource';
-import type { AnimationClip, ModelAsset } from '../model';
+import { modelAnimations, type BakedClip } from '../animation/baked-bones';
+import { ModelRig } from '../animation/model-rig';
+import type { AnimationClip, Bounds3, ModelAsset } from '../model';
 import type { SpriteFrame } from '../scene/sprite-batches';
 
 /** @internal Horizontal UV origins for a clip, sharing one vertical origin and frame size. */
@@ -15,21 +17,24 @@ export interface SpriteSequence {
 	readonly v: number;
 }
 
-/** @internal A named glTF selection shares tracks with its decoded model. */
+/** @internal A named glTF clip shares the rig and keeps its own motion bounds. */
 export interface ModelSequence {
 	readonly asset: AssetId;
 	readonly clip: AnimationClip;
+	readonly rig: ModelRig;
+	readonly bounds: Bounds3;
+	readonly baked?: BakedClip;
 }
 
 /**
+ * @internal
+ *
  * Resolves sheet coordinates and imported names once per load.
  *
  * @remarks
  * The asset manager retains each base asset while its clips are loaded. Only
  * successful publications update the lookup arrays. An absent imported track
  * leaves its handle inactive so the model keeps its authored pose.
- *
- * @internal
  */
 export const registerAnimationClips = (
 	assets: AssetManager,
@@ -64,12 +69,26 @@ export const registerAnimationClips = (
 
 	const modelClips = assets.addLoader(ModelClipType, {
 		load: ({ name }, { asset }): ModelSequence | undefined => {
-			const clip = models.get(asset)?.clips.find((candidate) => candidate.name === name);
+			const model = models.get(asset);
+			const clip = model?.clips.find((candidate) => candidate.name === name);
 
-			return clip && { asset, clip };
+			if (!model || !clip) {
+				return undefined;
+			}
+
+			const rig = ModelRig.forModel(model);
+			const baked = modelAnimations.get(model)?.clips.get(clip);
+
+			return { asset, clip, rig, baked, bounds: baked?.bounds ?? rig.bounds(clip) };
 		},
 		onChange: (id, sequence) => {
-			ClipLibrary.set(library, id, sequence?.asset ?? 0, sequence?.clip.duration ?? 0);
+			ClipLibrary.set(
+				library,
+				id,
+				sequence?.asset ?? 0,
+				sequence?.clip.duration ?? 0,
+				sequence?.baked
+			);
 		}
 	});
 

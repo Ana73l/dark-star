@@ -25,9 +25,10 @@ export const AssetStatus = {
 export type AssetStatus = (typeof AssetStatus)[keyof typeof AssetStatus];
 
 /**
+ * @internal
+ *
  * The manager resolves dependency IDs once, preserving the names and list
  * order for the loader. Input entries are retained while a load uses them.
- * @internal
  */
 export interface DescriptorSource {
 	readonly data: object;
@@ -36,9 +37,9 @@ export interface DescriptorSource {
 }
 
 /**
- * Mutable load state for a registered asset ID.
- *
  * @internal
+ *
+ * Mutable load state for a registered asset ID.
  */
 export interface AssetEntry {
 	/** Numeric handle in the owning manager. */

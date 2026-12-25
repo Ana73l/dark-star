@@ -8,7 +8,7 @@ type ModelTree = Pick<ModelAsset, 'roots' | 'nodes' | 'meshes'>;
 /** @internal Walks the selected scene once when compiling or measuring a model. */
 export const visitPrimitives = (
 	model: ModelTree,
-	visit: (primitive: ModelPrimitive, transform: Matrix) => void
+	visit: (primitive: ModelPrimitive, transform: Matrix, node: number) => void
 ): void => {
 	const base = identity();
 	const pending = model.roots.map((index) => ({ index, parent: base })).reverse();
@@ -27,7 +27,7 @@ export const visitPrimitives = (
 			assert(mesh, 'Missing glTF mesh');
 
 			for (const primitive of mesh.primitives) {
-				visit(primitive, transform);
+				visit(primitive, transform, index);
 			}
 		}
 

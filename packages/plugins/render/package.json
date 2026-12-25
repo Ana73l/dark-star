@@ -46,7 +46,7 @@
 		"build": "pnpm run build:cjs && pnpm run build:esm",
 		"build:cjs": "node ../../../scripts/build-package.cjs cjs",
 		"build:esm": "node ../../../scripts/build-package.cjs esm",
-		"test:browser": "node tests/transparency.browser.mjs && node tests/viewports.browser.mjs && node tests/environment.browser.mjs && node tests/shadows.browser.mjs && node tests/sprites.browser.mjs"
+		"test:browser": "node tests/transparency.browser.mjs && node tests/viewports.browser.mjs && node tests/environment.browser.mjs && node tests/shadows.browser.mjs && node tests/sprites.browser.mjs && node tests/baked-bones.browser.mjs"
 	},
 	"peerDependencies": {
 		"@dark-star/assets": "^0.0.1",
