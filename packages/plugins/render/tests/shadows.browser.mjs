@@ -59,9 +59,9 @@ const cutout = {
 
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, query, write } from '@dark-star/ecs';
+import { createWorld, Entity, EntityCommands, query, write } from '@dark-star/ecs';
 import {
-	ActiveCamera, CameraViewport, DirectionalLight3, Graphics, Light3, LightShadow3,
+	ActiveCamera, CameraViewport, DirectionalLight3, Graphics, Hidden, Light3, LightShadow3,
 	Mesh, OrthographicCamera3, PointLight3, ShadowCaster3, ShadowReceiver3, SpotLight3, material, mesh, quad
 } from '@dark-star/graphics';
 import { SpatialStatic } from '@dark-star/spatial';
@@ -133,6 +133,8 @@ const world = await createWorld()
 
 const stats = renderer.stats(world);
 const casters = query().with(ShadowCaster3, Position3).without(SpatialStatic).select(write(Position3));
+const [[, fixedIds]] = query().with(ShadowCaster3, SpatialStatic).select(Entity).resolve(world);
+const fixedId = fixedIds[0];
 window.step = async (name) => {
 	if (name === 'initial') {
 		const deadline = performance.now() + 10000;
@@ -140,6 +142,10 @@ window.step = async (name) => {
 			await new Promise(requestAnimationFrame);
 			await world.tick();
 		}
+	} else if (name === 'hide') {
+		await world.execute([EntityCommands], (commands) => commands.attach(fixedId, Hidden));
+	} else if (name === 'show') {
+		await world.execute([EntityCommands], (commands) => commands.detach(fixedId, Hidden));
 	} else if (name === 'move' || name === 'return') {
 		await world.execute([casters], (rows) => {
 			for (const [count, positions] of rows) {
@@ -296,6 +302,9 @@ try {
 				}
 			}
 			const [center, edge, other, fixed, hole, moved] = pixels;
+			if (step === 'hide' || step === 'show') {
+				assert.equal(fixed < edge - 40, step === 'show', backend + ' fixed shadow ' + pixels);
+			}
 			if (step === 'move' || step === 'return') {
 				assert.ok(Math.abs(hole - edge) < 5, backend + ' filled alpha cutout ' + pixels);
 				assert.ok(fixed < edge - 40, backend + ' lost fixed shadow ' + pixels);
@@ -316,6 +325,8 @@ try {
 		};
 
 		await check('initial', true);
+		await check('hide', true);
+		await check('show', true);
 		await check('Disabled', false);
 		await check('short', false);
 		await check('Low', true);

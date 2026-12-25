@@ -135,7 +135,15 @@ const beacon = mesh()
 
 The defaults target 50%, 20% and 5% of the original triangles at projected diameters of 128, 48 and 16 framebuffer pixels. Custom levels take strictly decreasing ratios between 0 and 1 and either increasing `distance` values or decreasing `maxProjectedDiameter` values. Choose one measurement per asset.
 
-The native renderer simplifies rigid geometry and shares materials and textures across levels. Seams and open edges can limit the reduction. Use explicit levels to swap materials or replace a distant mesh with a silhouette.
+For an animated character, call `.autoLods()` before `.clips()`. The native renderer uses poses from the selected clips to help preserve bends at joints. Switching levels keeps the character at the same point in its animation.
+
+```js
+const archer = model('/models/archer.glb')
+	.autoLods()
+	.clips({ idle: 'Idle', walk: 'Walk' });
+```
+
+Generated levels share materials, textures and animation data. Open edges and seams can limit the reduction. Skinned primitives without a baked animation and primitives with morph targets keep their original geometry. Use explicit levels to swap materials or replace a distant mesh with a silhouette.
 
 ## Explicit levels of detail
 
@@ -163,7 +171,7 @@ const imported = model('/models/enemy.glb')
 
 | Area | Components |
 | --- | --- |
-| Visibility and color | `RenderLayers`, `Tint` |
+| Visibility and color | `Hidden`, `RenderLayers`, `Tint` |
 | 2D rendering | `Sprite2`, `DrawOrder2`, `TileMap2`, `Text2` |
 | 3D rendering | `Mesh`, `MaterialOverride3`, `Billboard3`, `TransformParent3` |
 | Cameras | `ActiveCamera`, `CameraViewport`, `OrthographicCamera2`, `PerspectiveCamera3`, `OrthographicCamera3` |
@@ -173,6 +181,8 @@ const imported = model('/models/enemy.glb')
 | Fog | `Fog3`, `HeightFog3`, `FogVolume3` |
 | Lights and shadows | `Light3`, `DirectionalLight3`, `PointLight3`, `SpotLight3`, `ShadowCaster3`, `ShadowReceiver3`, `LightShadow3` |
 | Animation and particles | `Animation`, `SkinPose3`, `MorphWeights3`, `ParticleEmitter` |
+
+Use `commands.attach(id, Hidden)` to hide a sprite or mesh from all cameras. A hidden mesh stops casting shadows while its animation continues. Use `commands.detach(id, Hidden)` to show it again with its original `RenderLayers` mask.
 
 `CameraViewport` describes a camera's output rectangle for renderers with viewport support. Its coordinates and dimensions are fractions of the output, measured from the top left. Lower `order` values draw first when cameras share an output.
 

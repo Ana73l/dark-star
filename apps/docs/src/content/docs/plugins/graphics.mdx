@@ -138,6 +138,7 @@ The camera’s `height` sets the visible vertical span in world units. The viewp
 | `Scale2` | Scales each axis around the pivot. Use a negative value to mirror an axis and set the other to one to preserve its size. |
 | `Tint` | Multiplies the sampled color in linear space and scales its opacity. |
 | `DrawOrder2` | Draws lower values first, starting from a default order of zero. Assign different values when one sprite must appear in front of another. |
+| [`Hidden`](#visibility-and-color) | Hides the sprite from every camera while its animation continues. |
 | `RenderLayers` | Limits visibility to cameras with at least one layer in common. |
 
 WebGPU and WebGL2 draw consecutive sprites that share a texture in one instanced call per view. A change of texture splits the draw so overlapping sprites retain their order. The renderer draws 2D cameras over the completed 3D scene, preserving the background through transparent pixels. Use `CameraViewport` to position each 2D view.
@@ -432,7 +433,22 @@ By default, the renderer estimates the object's diameter in framebuffer pixels f
 
 These percentages are targets. Open edges, seams and the shape of the model can limit the reduction. For models with at least 512 triangles eligible for simplification, the renderer can simplify across seams on opaque surfaces at 48 pixels or less. At 16 pixels or less, differences in normals, texture coordinates and vertex colors carry less weight. Open borders stay fixed so adjacent pieces still meet.
 
-Low-poly models, larger projected levels, distance-based levels and materials that use alpha masking or blending keep stricter seam protection. Skinned primitives and primitives with morph targets keep their original geometry. The renderer skips any level that saves no triangles.
+Low-poly models, larger projected levels, distance-based levels and materials that use alpha masking or blending keep stricter seam protection. The renderer skips any level that saves no triangles.
+
+An archer's sleeve can look straight in the rest pose and fold sharply at the elbow when drawing a bow. Call `.autoLods()` before `.clips()` so the renderer can account for that bend when it simplifies the mesh.
+
+```js
+import { model } from '@dark-star/graphics';
+
+const archer = model('/models/archer.glb')
+	.autoLods()
+	.bakeBones({ fps: 24 })
+	.clips({ idle: 'Idle', walk: 'Walk', draw: 'DrawBow' });
+```
+
+At load time, the renderer samples up to four representative poses from the selected animations for each skinned primitive. It considers how far vertices move in those poses alongside the shape of the mesh, so vertices around a bending joint can survive even when they lie on a flat surface at rest.
+
+Each surviving vertex keeps its joint indices and weights. When no vertex in a primitive needs more than two joints, the renderer automatically uses a smaller vertex buffer for that primitive. All levels share the same animation texture, so a change in camera distance preserves the current clip and playback time. Skinned primitives without a baked animation and primitives with morph targets keep their original geometry.
 
 For a fixed viewing distance, pass levels in order from nearest to farthest. Each `ratio` refers to the original triangle count. To tune the screen sizes instead, replace each `distance` with a `maxProjectedDiameter` in descending order.
 
@@ -517,8 +533,13 @@ Components with fields use [structure of arrays (SoA)](/dark-star/guides/ecs/com
 
 | Component | Fields | Meaning |
 | --- | --- | --- |
+| `Hidden` | Tag | Hides the entity’s sprite or mesh from every camera and prevents the mesh from casting shadows. |
 | `RenderLayers` | `mask: u32` | A view includes the entity when its mask shares a bit with this mask. |
 | `Tint` | `r`, `g`, `b`, `a: f32` | Linear RGB and opacity multipliers. Use `1` for each channel to preserve the source color. |
+
+When a worker enters a mine, call `commands.attach(workerId, Hidden)` to hide the worker while mining continues. Call `commands.detach(workerId, Hidden)` when the worker leaves. The renderer picks up each change after the world [commits the command](/dark-star/guides/ecs/commands/), normally at the end of the tick.
+
+The worker keeps its animation time, render layers and spatial membership. If the worker should stay visible on a minimap while disappearing from the main view, use `RenderLayers` to select the cameras that can see it.
 
 ### Sprites, tile maps, and text
 

@@ -4,6 +4,7 @@ import {
 	ActiveCamera,
 	Animation,
 	CameraViewport,
+	Hidden,
 	Mesh,
 	OrthographicCamera3,
 	PerspectiveCamera3,
@@ -48,6 +49,7 @@ export const cameras = query()
 /** @internal */
 export const meshes = query()
 	.with(Mesh, Position3)
+	.without(Hidden)
 	.withAny(Position3, Rotation3, Scale3, Tint, RenderLayers, Animation)
 	.select(
 		read(Mesh),

@@ -1,4 +1,21 @@
-import { bool, component, f32, u32 } from '@dark-star/ecs';
+import { bool, component, f32, tag, u32 } from '@dark-star/ecs';
+
+/**
+ * Hides an entity's {@link Sprite2} or {@link Mesh} from every camera.
+ *
+ * @remarks
+ * Attach this tag to hide a renderable and suppress its shadow. Detach it to
+ * restore rendering with the same {@link RenderLayers} mask. The change takes
+ * effect when the world commits the command.
+ *
+ * Animation and gameplay systems continue to run while the entity is hidden.
+ * Use {@link RenderLayers} to restrict visibility to specific cameras.
+ */
+export const Hidden = tag().meta({
+	displayName: 'Hidden',
+	name: '@dark-star/graphics/Hidden',
+	description: 'Hides sprites, meshes and their shadows from all cameras.'
+});
 
 /**
  * Selects which render views can see an entity.

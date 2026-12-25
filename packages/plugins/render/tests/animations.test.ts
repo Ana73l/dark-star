@@ -1,10 +1,11 @@
 import { AssetManager } from '@dark-star/assets';
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, query, read, write } from '@dark-star/ecs';
+import { createWorld, Entity, EntityCommands, query, read, write } from '@dark-star/ecs';
 import {
 	ActiveCamera,
 	Animation,
 	Graphics,
+	Hidden,
 	OrthographicCamera2,
 	Sprite2,
 	spriteSheet
@@ -179,6 +180,43 @@ describe('animation transitions', () => {
 });
 
 describe('animated sprites', () => {
+	it('starts playback while hidden and keeps the original clip time when revealed', async () => {
+		fakeSheet();
+		await using world = await createWorld()
+			.addPlugin(AssetsPlugin)
+			.addPlugin(Graphics)
+			.addPlugin(Transforms2)
+			.addPlugin(Render())
+			.build();
+		const { hero: ids } = await world.resources.get(Assets).preload({ hero });
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([Sprite2, Position2, Animation, Hidden], (sprite, _, animation) => {
+				sprite.asset = ids.asset;
+				animation.clip = ids.clips.walk;
+				animation.speed = 1;
+			});
+		});
+
+		const rows = sprites.resolve(world);
+		const actors = query().with(Sprite2, Animation).select(Entity, read(Animation));
+		await world.tick(0.25);
+		expect([...rows]).toHaveLength(0);
+		const [[, entities, state]] = actors.resolve(world);
+		const id = entities[0];
+		expect(state.activeClip[0]).toBe(ids.clips.walk);
+
+		await world.execute([EntityCommands], (commands) => commands.detach(id, Hidden));
+		await world.tick(0.5);
+		const [[count, sprite]] = rows;
+		const [[, , animation]] = actors.resolve(world);
+		expect(count).toBe(1);
+		expect(sprite.asset[0]).toBe(ids.asset);
+		expect(animation.startTime[0]).toBe(0.25);
+
+		await world.execute([EntityCommands], (commands) => commands.attach(id, Hidden));
+		expect([...rows]).toHaveLength(0);
+	});
+
 	it('samples the simulation clock after culling and handles loops, clamping, offsets and reverse playback', async () => {
 		fakeSheet();
 		using assets = new AssetManager();

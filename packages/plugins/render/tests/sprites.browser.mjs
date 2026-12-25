@@ -6,9 +6,9 @@ import { chromium } from 'playwright';
 
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, write } from '@dark-star/ecs';
+import { createWorld, Entity, EntityCommands, query, write } from '@dark-star/ecs';
 import {
-	ActiveCamera, Animation, CameraViewport, DrawOrder2, Graphics, Mesh, OrthographicCamera2,
+	ActiveCamera, Animation, CameraViewport, DrawOrder2, Graphics, Hidden, Mesh, OrthographicCamera2,
 	OrthographicCamera3, RenderLayers, Sprite2, Tint, mesh, quad, sprite, spriteSheet, unlit
 } from '@dark-star/graphics';
 import { Position2, Rotation2, Scale2, Transforms2 } from '@dark-star/transforms2';
@@ -84,7 +84,23 @@ const world = await createWorld()
 	})
 	.build();
 
+const actor = query().with(Sprite2, Animation).select(Entity);
+const backdrop = query().with(Mesh).select(Entity);
 window.step = async (step) => {
+	if (step === 'hideActor' || step === 'hideBackdrop' || step === 'showBoth') {
+		const [[, actors]] = actor.resolve(world);
+		const [[, panels]] = backdrop.resolve(world);
+		await world.execute([EntityCommands], (commands) => {
+			if (step === 'hideActor') {
+				commands.attach(actors[0], Hidden);
+			} else if (step === 'hideBackdrop') {
+				commands.attach(panels[0], Hidden);
+			} else {
+				commands.detach(panels[0], Hidden);
+				commands.detach(actors[0], Hidden);
+			}
+		});
+	}
 	if (step === 'animate') {
 		await world.execute([write(Assets), EntityCommands], async (assets, commands) => {
 			const { hero } = await assets.preload({
@@ -294,6 +310,11 @@ try {
 		await check('advance', [[96, 16, 255, 255, 255]]);
 		await check('hold', [[96, 16, 255, 255, 255]]);
 		await check('advance', [[96, 16, 0, 0, 255]]);
+		// Hiding the sprite reveals the yellow mesh. Hiding both exposes the clear color.
+		await check('hideActor', [[96, 16, 255, 255, 0]]);
+		await check('advance', [[96, 16, 255, 255, 0]]);
+		await check('hideBackdrop', [[96, 16, 0, 0, 0]]);
+		await check('showBoth', [[96, 16, 255, 255, 255], [120, 8, 255, 255, 0]]);
 		await page.evaluate(() => window.dispose());
 		await page.close();
 		console.log(backend + ' instanced sprites and sheet pixels passed');

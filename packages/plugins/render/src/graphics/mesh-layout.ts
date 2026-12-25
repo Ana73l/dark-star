@@ -18,13 +18,24 @@ export const MeshAttribute = {
 	Weights: 12
 } as const;
 
+/** @internal The smallest GPU layout that holds every active influence in a primitive. */
+export const SkinLayout = {
+	None: 0,
+	Single: 1,
+	Dual: 2,
+	Full: 3
+} as const;
+
+export type SkinLayout = (typeof SkinLayout)[keyof typeof SkinLayout];
+
 const INFLUENCES = 4;
-const JOINT_WORDS = (INFLUENCES * Uint16Array.BYTES_PER_ELEMENT) / FLOAT32_BYTES;
-const SKIN_WORDS = JOINT_WORDS + INFLUENCES;
-// Bits 18–28 are reserved for per-backend layout, pass and lighting variants.
-const ANIMATED = 1 << 29;
-const SKINNED = 1 << 30;
-const HAS_INFLUENCES = 1 << 31;
+const JOINTS_PER_WORD = FLOAT32_BYTES / Uint16Array.BYTES_PER_ELEMENT;
+const SKIN_WIDTHS = [0, 1, 2, INFLUENCES] as const;
+
+// The upper three bits distinguish rigid node animation and the four vertex
+// layouts. Bits 18–28 include backend layout, pass and lighting variants.
+const RIGID_ANIMATION = 1 << 29;
+const SKIN_LAYOUT_SHIFT = 30;
 
 export const MaterialTexture = {
 	BaseColor: 0,
@@ -36,7 +47,7 @@ export const MaterialTexture = {
 
 export interface MeshShader {
 	readonly animated?: boolean;
-	readonly skinned?: boolean;
+	readonly influenceCount: (typeof SKIN_WIDTHS)[SkinLayout];
 	readonly key: number;
 	readonly attributes: number;
 	readonly textures: number;
@@ -51,11 +62,43 @@ export interface MeshShader {
 	readonly translationOnly?: boolean;
 }
 
+/**
+ * Inspect each primitive once during upload. A generated level may need fewer
+ * influences than its source. Weights can appear in any of the four glTF slots,
+ * so a nonzero fourth slot alone does not require the full layout.
+ */
+const skinLayout = ({ animated, geometry }: PreparedPrimitive): SkinLayout => {
+	const { weights, joints } = geometry;
+	if (!animated || !weights || !joints) {
+		return SkinLayout.None;
+	}
+
+	let layout: SkinLayout = SkinLayout.Single;
+	for (let i = 0, end = weights.length; i < end; i += INFLUENCES) {
+		const count =
+			Number(weights[i] > 0) +
+			Number(weights[i + 1] > 0) +
+			Number(weights[i + 2] > 0) +
+			Number(weights[i + 3] > 0);
+
+		if (count > 2) {
+			return SkinLayout.Full;
+		}
+
+		if (count === 2) {
+			layout = SkinLayout.Dual;
+		}
+	}
+
+	return layout;
+};
+
 /** The key captures pipeline state and shader code, leaving material values in uniforms. */
 export const meshShader = (
 	primitive: PreparedPrimitive,
 	tinted: boolean,
-	winding: InstanceWinding
+	winding: InstanceWinding,
+	layout = skinLayout(primitive)
 ): MeshShader => {
 	const { unlit, doubleSided, alphaMode: alpha } = primitive.material;
 	const textures = unlit
@@ -70,15 +113,17 @@ export const meshShader = (
 		needsFrontFace &&
 		!varyingWinding &&
 		primitive.winding < 0 !== (winding === InstanceWinding.Mirrored);
-	// A glTF primitive can also appear on a rigid node that ignores its weights.
-	const influences = !!primitive.animated && !!primitive.geometry.joints;
+
+	// A rigid node can share the same vertex buffer as a skinned node. Its
+	// shader ignores joint data but its pipeline still needs the correct stride.
 	const attributes =
 		(1 << MeshAttribute.Position) |
 		(Number(!unlit) << MeshAttribute.Normal) |
 		(Number(textures !== secondaryUvs) << MeshAttribute.Uv0) |
 		(Number(secondaryUvs !== 0) << MeshAttribute.Uv1) |
 		(Number(color) << MeshAttribute.Color) |
-		(Number(influences) << MeshAttribute.Joints);
+		(Number(layout !== SkinLayout.None) << MeshAttribute.Joints) |
+		(Number(layout === SkinLayout.Dual || layout === SkinLayout.Full) << MeshAttribute.Weights);
 
 	const key =
 		textures |
@@ -91,14 +136,13 @@ export const meshShader = (
 		(Number(doubleSided) << 15) |
 		(alpha << 16) |
 		(Number(primitive.identityNode) << 20) |
-		(primitive.animated ? ANIMATED : 0) |
-		(primitive.skinned ? SKINNED : 0) |
-		(influences ? HAS_INFLUENCES : 0);
+		(primitive.animated && !primitive.skinned ? RIGID_ANIMATION : 0) |
+		(layout << SKIN_LAYOUT_SHIFT);
 
 	return {
 		key,
 		animated: primitive.animated,
-		skinned: primitive.skinned,
+		influenceCount: primitive.skinned ? SKIN_WIDTHS[layout] : 0,
 		attributes,
 		textures,
 		secondaryUvs,
@@ -121,7 +165,7 @@ const sourceFields = [
 ] as const;
 
 export interface VertexLayout {
-	readonly influences: boolean;
+	readonly influences: SkinLayout;
 	readonly buffer: {
 		readonly arrayStride: number;
 		readonly attributes: readonly {
@@ -136,8 +180,12 @@ export interface VertexLayout {
 
 const vertexLayouts = new Map<number, VertexLayout>();
 
-export const vertexLayout = (mask: number): VertexLayout => {
-	const cached = vertexLayouts.get(mask);
+export const vertexLayout = (
+	mask: number,
+	influences: SkinLayout = SkinLayout.None
+): VertexLayout => {
+	const key = mask | (influences << SKIN_LAYOUT_SHIFT);
+	const cached = vertexLayouts.get(key);
 
 	if (cached) {
 		return cached;
@@ -164,23 +212,29 @@ export const vertexLayout = (mask: number): VertexLayout => {
 		}
 	}
 
-	const influences = !!(mask & (1 << MeshAttribute.Joints));
 	let stride = lanes.length;
 
 	if (influences) {
+		// WebGPU exposes 16-bit integers in pairs. A single joint uses the
+		// first half of a word and has an implicit normalized weight of one.
+		const width = Math.max(JOINTS_PER_WORD, SKIN_WIDTHS[influences]);
 		attributes.push({
 			shaderLocation: MeshAttribute.Joints,
 			offset: stride * FLOAT32_BYTES,
-			format: 'uint16x4',
-			width: INFLUENCES
+			format: 'uint16x' + width,
+			width
 		});
-		attributes.push({
-			shaderLocation: MeshAttribute.Weights,
-			offset: (stride + JOINT_WORDS) * FLOAT32_BYTES,
-			format: 'float32x4',
-			width: INFLUENCES
-		});
-		stride += SKIN_WORDS;
+		stride += width / JOINTS_PER_WORD;
+
+		if (influences !== SkinLayout.Single) {
+			attributes.push({
+				shaderLocation: MeshAttribute.Weights,
+				offset: stride * FLOAT32_BYTES,
+				format: 'float32x' + width,
+				width
+			});
+			stride += width;
+		}
 	}
 
 	const layout = {
@@ -188,23 +242,24 @@ export const vertexLayout = (mask: number): VertexLayout => {
 		buffer: { arrayStride: stride * FLOAT32_BYTES, attributes },
 		lanes
 	};
-	vertexLayouts.set(mask, layout);
+	vertexLayouts.set(key, layout);
 	return layout;
 };
 
 /** Supplies both backends with the same variants, packed layout, and geometry upload cost. */
 export const meshPreparation = (primitive: PreparedPrimitive) => {
-	const base = meshShader(primitive, false, InstanceWinding.Normal);
+	const layout = skinLayout(primitive);
+	const base = meshShader(primitive, false, InstanceWinding.Normal, layout);
 	const shaders = [
 		base,
-		meshShader(primitive, true, InstanceWinding.Normal),
-		meshShader(primitive, false, InstanceWinding.Mixed),
-		meshShader(primitive, true, InstanceWinding.Mixed),
-		meshShader(primitive, false, InstanceWinding.Mirrored),
-		meshShader(primitive, true, InstanceWinding.Mirrored),
+		meshShader(primitive, true, InstanceWinding.Normal, layout),
+		meshShader(primitive, false, InstanceWinding.Mixed, layout),
+		meshShader(primitive, true, InstanceWinding.Mixed, layout),
+		meshShader(primitive, false, InstanceWinding.Mirrored, layout),
+		meshShader(primitive, true, InstanceWinding.Mirrored, layout),
 		base.animated ? base : { ...base, key: base.key | (1 << 18), translationOnly: true }
 	];
-	const vertices = vertexLayout(base.attributes);
+	const vertices = vertexLayout(base.attributes, layout);
 	const { geometry } = primitive;
 	const alignment = Uint32Array.BYTES_PER_ELEMENT;
 	const indexBytes = Math.ceil((geometry.indices?.data.byteLength ?? 0) / alignment) * alignment;
@@ -238,6 +293,7 @@ export const packVertices = (
 	const stride = layout.buffer.arrayStride / FLOAT32_BYTES;
 	const packed = new Float32Array(primitive.vertexCount * stride);
 	const indices = layout.influences ? new Uint16Array(packed.buffer) : undefined;
+	const jointWords = layout.influences === SkinLayout.Full ? INFLUENCES / JOINTS_PER_WORD : 1;
 	const { joints, weights, vertexCount } = primitive;
 	const laneCount = lanes.length;
 
@@ -249,17 +305,29 @@ export const packVertices = (
 			packed[to + lane] = source[from + lanes[lane]];
 		}
 
-		// Normalize once after decoding quantized glTF weights. Joint indices
-		// retain their native integer width on both graphics backends.
+		// Preserve the order of the positive weights. The first joint is
+		// always active and any unused trailing lanes remain zero-filled.
 		if (indices && joints && weights) {
 			const start = vertex * INFLUENCES;
 			const offset = to + laneCount;
+			const first = offset * JOINTS_PER_WORD;
 			const total =
 				weights[start] + weights[start + 1] + weights[start + 2] + weights[start + 3];
+			let slot = 0;
 
 			for (let i = 0; i < INFLUENCES; i++) {
-				indices[offset * 2 + i] = joints[start + i];
-				packed[offset + JOINT_WORDS + i] = weights[start + i] / total;
+				const weight = weights[start + i];
+				if (weight === 0) {
+					continue;
+				}
+
+				indices[first + slot] = joints[start + i];
+				if (layout.influences === SkinLayout.Single) {
+					break;
+				}
+
+				packed[offset + jointWords + slot] = weight / total;
+				slot++;
 			}
 		}
 	}

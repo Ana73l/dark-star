@@ -7,13 +7,17 @@ import { chromium } from 'playwright';
 // The first joint moves four units while the second stays still. Equal
 // influences move the red square two units. The blue rigid node follows
 // the moving joint directly, without skinning, from a different palette.
+const square = new Float32Array([-0.25, -0.25, 0, 0.25, -0.25, 0, 0.25, 0.25, 0, -0.25, 0.25, 0]);
 const arrays = [
-	new Float32Array([-0.25, -0.25, 0, 0.25, -0.25, 0, 0.25, 0.25, 0, -0.25, 0.25, 0]),
-	new Uint8Array([0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0]),
-	new Float32Array(Array(4).fill([0.5, 0.5, 0, 0]).flat()),
+	square,
+	new Uint8Array(Array(4).fill([1, 1, 1, 0]).flat()),
+	new Float32Array(Array(4).fill([0, 0.5, 0, 0.5]).flat()),
 	new Float32Array([0, 1]),
 	new Float32Array([0, 0, 0, 4, 0, 0]),
-	new Uint16Array([0, 1, 2, 0, 2, 3])
+	new Uint16Array([0, 1, 2, 0, 2, 3]),
+	// A second square follows the moving joint using only the final slot.
+	square.map((value, i) => (i % 3 === 1 ? value - 1 : value)),
+	new Float32Array(Array(4).fill([0, 0, 0, 1]).flat())
 ];
 const bytes = Buffer.concat(arrays.map((array) => Buffer.from(array.buffer)));
 let offset = 0;
@@ -37,7 +41,9 @@ const fixture = {
 		{ bufferView: 2, componentType: 5126, count: 4, type: 'VEC4' },
 		{ bufferView: 3, componentType: 5126, count: 2, type: 'SCALAR' },
 		{ bufferView: 4, componentType: 5126, count: 2, type: 'VEC3' },
-		{ bufferView: 5, componentType: 5123, count: 6, type: 'SCALAR' }
+		{ bufferView: 5, componentType: 5123, count: 6, type: 'SCALAR' },
+		{ bufferView: 6, componentType: 5126, count: 4, type: 'VEC3' },
+		{ bufferView: 7, componentType: 5126, count: 4, type: 'VEC4' }
 	],
 	nodes: [
 		{ mesh: 0, skin: 0, translation: [0, 3, 0] },
@@ -49,7 +55,8 @@ const fixture = {
 	meshes: [
 		{
 			primitives: [
-				{ attributes: { POSITION: 0, JOINTS_0: 1, WEIGHTS_0: 2 }, material: 0, indices: 5 }
+				{ attributes: { POSITION: 0, JOINTS_0: 1, WEIGHTS_0: 2 }, material: 0, indices: 5 },
+				{ attributes: { POSITION: 6, JOINTS_0: 1, WEIGHTS_0: 7 }, material: 0, indices: 5 }
 			]
 		},
 		{ primitives: [{ attributes: { POSITION: 0 }, material: 1, indices: 5 }] }
@@ -72,7 +79,7 @@ const fixture = {
 
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, query, write } from '@dark-star/ecs';
+import { createWorld, EntityCommands, query, read, write } from '@dark-star/ecs';
 import {
 	ActiveCamera, Animation, DirectionalLight3, Graphics, Light3, LightShadow3,
 	Mesh, OrthographicCamera3, ShadowCaster3, ShadowReceiver3, material, mesh, model, quad
@@ -83,8 +90,8 @@ import { Render, RenderBackend } from './src/index.ts';
 
 const backend = new URL(location.href).searchParams.get('backend');
 const renderer = Render({ canvas: document.querySelector('canvas'), backend: RenderBackend[backend] });
-const actor = model('/actor.gltf')
-	.bakeBones({ fps: 1 })
+const actor = (fps) => model('/actor.gltf')
+	.bakeBones({ fps })
 	.clips({ slide: 'Slide' });
 
 let ids;
@@ -96,7 +103,11 @@ const world = await createWorld()
 	.addPlugin(renderer)
 	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
 		ids = await assets.preload({
-			actor,
+			// Each pose spans nine texels. The first clip's rigid transform
+			// starts at column 7 of the 8-wide atlas and wraps to the next row.
+			// The same shader must also address the held actor's 32-wide atlas.
+			actor: actor(1),
+			held: actor(30),
 			panel: mesh()
 				.add(quad({ width: 8, height: 4 }), material())
 				.build()
@@ -105,8 +116,9 @@ const world = await createWorld()
 			part.asset = ids.panel;
 		});
 		commands.spawn(2, [Mesh, Animation, Position3, ShadowCaster3, SpatialStatic], (part, animation, p, row) => {
-			part.asset = ids.actor.asset;
-			animation.clip = ids.actor.clips.slide;
+			const target = row ? ids.held : ids.actor;
+			part.asset = target.asset;
+			animation.clip = target.clips.slide;
 			animation.speed = row ? 0 : 1;
 			p.x = row ? 2 : -1.5;
 			p.y = -0.5;
@@ -131,19 +143,26 @@ const world = await createWorld()
 	.build();
 
 const stats = renderer.stats(world);
-while (!stats.countInstances(ids.panel) || stats.countInstances(ids.actor.asset) !== 2) {
+while (
+	!stats.countInstances(ids.panel) ||
+	!stats.countInstances(ids.actor.asset) ||
+	!stats.countInstances(ids.held.asset)
+) {
 	await new Promise(requestAnimationFrame);
 	await world.tick(0);
 }
 
 const animations = query()
-	.with(Animation)
-	.select(write(Animation));
+	.with(Mesh, Animation)
+	.select(read(Mesh), write(Animation));
 
 window.select = async (play) => {
 	await world.execute([animations], (rows) => {
-		for (const [count, animation] of rows) {
-			animation.clip.fill(play ? ids.actor.clips.slide : 0, 0, count);
+		for (const [count, meshes, animation] of rows) {
+			for (let row = 0; row < count; row++) {
+				const target = meshes.asset[row] === ids.actor.asset ? ids.actor : ids.held;
+				animation.clip[row] = play ? target.clips.slide : 0;
+			}
 		}
 	});
 };
@@ -226,19 +245,23 @@ try {
 						[x * 2 - 80, 48],
 						[192, 80],
 						[x - 48, 80],
-						[16, 80]
+						[16, 80],
+						[x * 2 - 80, 112],
+						[x * 2 - 128, 112]
 					].map(([x, y]) => [...context.getImageData(x, y, 1, 1).data]);
 				},
 				{ image, x }
 			);
 
 			assert.deepEqual(errors, []);
-			const [skin, rigid, held, shadow, lit] = pixels;
+			const [skin, rigid, held, shadow, lit, single, singleShadow] = pixels;
 			const label = backend + ' at ' + x + ' ' + JSON.stringify(pixels);
 			assert.ok(skin[0] > 120 && skin[1] < 5, label);
 			assert.ok(rigid[2] > 230 && rigid[0] < 5, label);
 			assert.ok(held[0] > 120 && held[1] < 5, label);
 			assert.ok(shadow[0] < lit[0] - 40, label);
+			assert.ok(single[0] > 120 && single[1] < 5, label);
+			assert.ok(singleShadow[0] < lit[0] - 40, label);
 		}
 
 		await page.evaluate(() => window.dispose());

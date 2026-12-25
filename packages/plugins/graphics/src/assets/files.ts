@@ -92,6 +92,11 @@ export interface ModelDescriptor extends AssetDescriptor<ModelSource, ModelInput
 	 * With no arguments the renderer targets 50%, 20% and 5% of the original triangles
 	 * at projected diameters of 128, 48 and 16 pixels. Replaces any previous LOD list.
 	 *
+	 * @remarks
+	 * For a skinned model, select animations with `.clips()` after configuring the
+	 * levels. The native renderer considers how vertices move in those clips when
+	 * reducing the mesh. All generated levels share the original animation data.
+	 *
 	 * @param levels - Decreasing triangle ratios paired with distances or pixel diameters.
 	 */
 	autoLods(...levels: readonly AutoLodLevel[]): ModelDescriptor;

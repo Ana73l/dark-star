@@ -1,6 +1,6 @@
 import { assert } from '@dark-star/ecs';
 
-import { modelAnimations } from '../../animation/baked-bones';
+import { modelAnimations, type BakedBones } from '../../animation/baked-bones';
 import { IndexFormat, type ModelAsset, type ModelPrimitive, type TextureAsset } from '../../model';
 import { ShadowPass } from '../../shadows/directional-shadows';
 import type { RenderOptions } from '../../render-options';
@@ -32,6 +32,7 @@ import {
 	type InstanceDraw
 } from '../instance-arena';
 import { MeshAttribute, meshPreparation, type MeshShader } from '../mesh-layout';
+import { PaletteStorage, type SharedPalette } from '../palette-storage';
 import { SamplerCache, type SamplerDescription, type SharedSampler } from '../samplers';
 import { TextureStorage, type SharedTexture } from '../texture-storage';
 import { ViewProfiles, type ViewFeatures } from '../view-features';
@@ -79,7 +80,7 @@ interface GlTexture {
 }
 
 interface GlModel {
-	bones?: WebGLTexture;
+	bones?: SharedPalette<WebGLTexture>;
 	readonly primitives: GlPrimitive[];
 	readonly geometries: Map<ModelPrimitive, GlGeometry>;
 	readonly textures: Map<TextureAsset, (GlTexture | undefined)[]>;
@@ -204,6 +205,10 @@ class WebGlBackend implements GraphicsBackend {
 	readonly #programs = new Map<number, GlProgram>();
 	readonly #profiles = new ViewProfiles();
 	readonly #untexturedMaterials = new Map<string, GlMaterial>();
+	readonly #palettes = new PaletteStorage(
+		(source) => this.#uploadPalette(source),
+		(texture) => this.gl.deleteTexture(texture)
+	);
 	readonly #textureStorage = new TextureStorage(
 		(source, srgb) => ({ value: this.#uploadTexture(source, srgb) }),
 		(texture) => this.gl.deleteTexture(texture)
@@ -339,23 +344,7 @@ class WebGlBackend implements GraphicsBackend {
 		const animation = modelAnimations.get(asset);
 
 		if (animation) {
-			const { width, height, samples } = animation;
-			assert(
-				width <= this.#maxTextureSize && height <= this.#maxTextureSize,
-				'Animation exceeds WebGL texture dimensions'
-			);
-			yield samples.byteLength;
-
-			const gl = this.gl;
-			const texture = gl.createTexture();
-			assert(texture, 'Could not allocate the animation texture');
-			model.bones = texture;
-			gl.activeTexture(gl.TEXTURE0 + BONE_UNIT);
-			gl.bindTexture(gl.TEXTURE_2D, texture);
-			gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, width, height);
-			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-			gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.FLOAT, samples);
+			model.bones = yield* this.#palettes.acquire(animation);
 		}
 
 		for (const prepared of prepareModel(asset).primitives) {
@@ -629,7 +618,7 @@ class WebGlBackend implements GraphicsBackend {
 		const gl = this.gl;
 
 		if (model.bones) {
-			gl.deleteTexture(model.bones);
+			this.#palettes.release(model.bones);
 		}
 
 		for (const view of this.#views.values()) {
@@ -1067,7 +1056,14 @@ class WebGlBackend implements GraphicsBackend {
 		const uniform = createBuffer(gl);
 		gl.bindBuffer(gl.UNIFORM_BUFFER, uniform);
 		gl.bufferData(gl.UNIFORM_BUFFER, uniforms, gl.STATIC_DRAW);
-		const material = { id: this.#nextMaterial++, uniform, textures, bones: model.bones, key, references: 1 };
+		const material = {
+			id: this.#nextMaterial++,
+			uniform,
+			textures,
+			bones: model.bones?.texture,
+			key,
+			references: 1
+		};
 
 		if (key !== undefined) {
 			this.#untexturedMaterials.set(key, material);
@@ -1114,6 +1110,31 @@ class WebGlBackend implements GraphicsBackend {
 			return sampler;
 		} catch (error) {
 			gl.deleteSampler(sampler);
+			throw error;
+		}
+	}
+
+	#uploadPalette({ width, height, samples }: BakedBones): WebGLTexture {
+		assert(
+			width <= this.#maxTextureSize && height <= this.#maxTextureSize,
+			'Animation exceeds WebGL texture dimensions'
+		);
+
+		const gl = this.gl;
+		const texture = gl.createTexture();
+		assert(texture, 'Could not allocate the animation texture');
+
+		try {
+			gl.activeTexture(gl.TEXTURE0 + BONE_UNIT);
+			gl.bindTexture(gl.TEXTURE_2D, texture);
+			gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, width, height);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+			gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.FLOAT, samples);
+
+			return texture;
+		} catch (error) {
+			gl.deleteTexture(texture);
 			throw error;
 		}
 	}

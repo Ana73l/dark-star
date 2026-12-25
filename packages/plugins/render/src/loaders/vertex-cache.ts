@@ -6,7 +6,9 @@ import type { PackedGeometry } from './geometry';
 
 const CACHE_SIZE = 16;
 const UINT16_VERTEX_CAPACITY = 0x1_0000;
-const UNUSED_VERTEX = 0xffff_ffff;
+
+/** @internal Both meshoptimizer remaps mark unreferenced source rows with this index. */
+export const UNUSED_VERTEX = 0xffff_ffff;
 
 /** @internal The encoder rewrites triangle indices and returns an old-to-new vertex map. */
 export type ReorderMesh = typeof MeshoptEncoder.reorderMesh;
@@ -62,13 +64,14 @@ const cacheMisses = (indices: Uint16Array | Uint32Array, stamps: Uint32Array): n
  * Copy complete interleaved rows into first-use order, omitting unreferenced
  * vertices. The indices already address the new rows. Both rendering backends
  * can use the same compact streams without another conversion during upload.
+ * Keep the old-to-new mapping until any separate joint streams are compacted.
  */
 export const compactGeometry = (
 	source: Float32Array,
 	indices: Uint32Array,
 	remap: Uint32Array,
 	count: number
-): Pick<PackedGeometry, 'vertices' | 'vertexCount' | 'indices'> => {
+): Pick<PackedGeometry, 'vertices' | 'vertexCount' | 'indices'> & { remap: Uint32Array } => {
 	const vertices = new Float32Array(count * VERTEX_FLOATS);
 	for (let row = 0; row < remap.length; row++) {
 		const target = remap[row];
@@ -82,6 +85,7 @@ export const compactGeometry = (
 	}
 
 	return {
+		remap,
 		vertices: new Uint8Array(vertices.buffer),
 		vertexCount: count,
 		indices: count <= UINT16_VERTEX_CAPACITY ? Uint16Array.from(indices) : indices.slice()
@@ -93,8 +97,8 @@ export const compactGeometry = (
  *
  * Group triangles that share vertices, then lay out their attributes in fetch
  * order. A candidate must improve estimated vertex reuse before it replaces the
- * original buffers. Only call this for order-independent geometry with every
- * vertex attribute in the packed stream.
+ * original buffers. Only call this for order-independent geometry and apply
+ * the returned remap to any separate vertex streams.
  *
  * @returns Replacement streams, or undefined when retaining the input order.
  */

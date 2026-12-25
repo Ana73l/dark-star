@@ -86,26 +86,32 @@ const uniforms = `
 export const BONE_BINDING = 11;
 
 /** Match the affine rows and integer addressing used by the WebGL vertex stage. */
-const bones = (skinned: boolean) => `
+const bones = (count: MeshShader['influenceCount']) => `
 	@group(1) @binding(${BONE_BINDING}) var boneMap: texture_2d<f32>;
 
 	fn boneRow(at: u32) -> vec4f {
-		let width = textureDimensions(boneMap).x;
-		return textureLoad(boneMap, vec2u(at % width, at / width), 0);
+		let rowShift = u32(draw.flags.w);
+		let columnMask = (1u << rowShift) - 1u;
+		return textureLoad(boneMap, vec2u(at & columnMask, at >> rowShift), 0);
 	}
 
 	fn bone(at: u32) -> mat3x4f {
 		return mat3x4f(boneRow(at), boneRow(at + 1u), boneRow(at + 2u));
 	}
 
-	${skinned ? `
-	fn pose(base: u32, joints: vec4u, weights: vec4f) -> mat3x4f {
-		var result: mat3x4f;
-		for (var i = 0u; i < 4u; i++) {
-			if (weights[i] > 0.0) {
-				result += bone(base + joints[i] * 3u) * weights[i];
-			}
+	${count > 1 ? `
+	fn pose(base: u32, joints: vec${count}u, weights: vec${count}f) -> mat3x4f {
+		var result = bone(base + joints.x * 3u) * weights.x;
+		if (weights.y > 0.0) {
+			result += bone(base + joints.y * 3u) * weights.y;
 		}
+		${count === 4 ? `
+		if (weights.z > 0.0) {
+			result += bone(base + joints.z * 3u) * weights.z;
+		}
+		if (weights.w > 0.0) {
+			result += bone(base + joints.w * 3u) * weights.w;
+		}` : ''}
 		return result;
 	}` : ''}
 `;
@@ -207,9 +213,15 @@ export const webGpuShader = (
 	const rotation = !shader.translationOnly && layout.rotation >= 0;
 	const scale = !shader.translationOnly && layout.scale >= 0;
 	const tint = shader.tinted && layout.tint >= 0;
-	const pose = (frame: string) => shader.skinned
-		? `pose(palette + u32(frames.${frame}), joints, weights)`
-		: `bone(palette + u32(frames.${frame}))`;
+	const { influenceCount } = shader;
+	const pose = (frame: string) => {
+		const base = `palette + u32(frames.${frame})`;
+		if (influenceCount === 1) {
+			return `bone(${base} + joints.x * 3u)`;
+		}
+
+		return influenceCount ? `pose(${base}, joints, weights)` : `bone(${base})`;
+	};
 	const winding = shader.animated ? 'orientation' : 'draw.emission.w';
 	const normal = shader.animated
 		? 'normal * mat3x3f(cofactor, cross(c, a), cross(a, b)) * orientation'
@@ -264,7 +276,7 @@ export const webGpuShader = (
 
 	return `
 	${uniforms}
-	${shader.animated ? bones(!!shader.skinned) : ''}
+	${shader.animated ? bones(influenceCount) : ''}
 	${environmentShader(features)}
 	${shader.unlit ? '' : lightingShader}
 	${receive ? shadows(features) : ''}
@@ -298,7 +310,8 @@ export const webGpuShader = (
 			.join('\n')}
 		@location(5) translation: vec3f,
 		${shader.animated ? '@location(10) frames: vec3f,' : ''}
-		${shader.skinned ? '@location(11) joints: vec4u, @location(12) weights: vec4f,' : ''}
+		${influenceCount === 1 ? '@location(11) joints: vec2u,' : ''}
+		${influenceCount > 1 ? `@location(11) joints: vec${influenceCount}u, @location(12) weights: vec${influenceCount}f,` : ''}
 		${rotation ? '@location(6) rotation: vec4f,' : ''}
 		${scale ? '@location(7) scale: vec3f,' : ''}
 		${receive ? '@location(9) receives: f32,' : ''}

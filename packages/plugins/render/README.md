@@ -221,6 +221,10 @@ All parts share the entity transform. Local part transforms contribute to the bo
 
 `texture(url)` accepts images supported by the browser bitmap decoder and DDS files on BC-capable devices. The renderer resolves relative image and model locations against the asset manager's base URL. A repeated descriptor reuses its ID, while a plain URL and a descriptor remain separate registrations.
 
+## Visibility
+
+Attach [`Hidden`](../graphics/README.md#components) from `@dark-star/graphics` to exclude a sprite or mesh from all cameras and shadow passes. Detach it to resume drawing with the same render layers. These changes apply after the world commits the commands. Animation playback and spatial queries continue while the entity is hidden.
+
 ## Spatial culling
 
 `Render({ canvas })` tests mesh pages directly. If gameplay already maintains a 3D index, pass its descriptor to `Render` so all cameras can query the same published data. The renderer never builds a second grid.
@@ -512,11 +516,15 @@ Await `assets.load(id)` or `assets.preload(ids)` before starting the loop when y
 
 For [animated models](#animation), loading samples the selected clips at 30 samples per second by default. Each sample stores three rows of four 32-bit floats per joint or rigid mesh node, or 48 bytes per transform. The model also stores a rest pose, both endpoints of each clip and extra samples at stepped keyframes. The texture supports up to 4,096 × 4,096 texels, subject to the device limit.
 
-WebGPU and WebGL2 interpolate the sampled transforms in the vertex shader for both visible surfaces and shadows. Instances share one texture per prepared model and supply two frame addresses and a blend weight. A higher `bakeBones({ fps })` rate improves fast rotations at the cost of more load time and memory. Playback uses up to four joint influences per vertex. Morph targets and their weights remain available in the imported data, but the renderer does not animate them.
+WebGPU and WebGL2 interpolate the sampled transforms in the vertex shader for both visible surfaces and shadows. The base model and its generated levels share one animation texture per backend. Each instance supplies two frame addresses and a blend weight. A higher `bakeBones({ fps })` rate improves fast rotations at the cost of more load time and memory.
+
+At upload, the renderer counts how many joints affect each vertex and picks a layout for each primitive at each level of detail. When every vertex follows one joint, its weight is always one, so only the joint index needs storage. Joint data takes 4 bytes per vertex in that layout, 12 bytes for up to two influences, and 24 bytes for three or four. Both the color and shadow passes use the same layout and preserve every nonzero influence.
+
+Morph targets and their weights remain available in the imported data, but the renderer does not animate them.
 
 ## Model LODs
 
-When loading a rigid, indexed glTF mesh, the renderer tests a triangle order that groups neighboring faces together so the GPU can reuse transformed vertices. It keeps the new order only when the estimated number of vertex transformations drops. Blended surfaces retain their draw order, and skinning and morph targets keep their original vertex indices. The same optimization runs on eligible generated LODs.
+When loading a rigid, indexed glTF mesh, the renderer tests a triangle order that groups neighboring faces together so the GPU can reuse transformed vertices. It keeps the new order only when the estimated number of vertex transformations drops. Blended surfaces retain their draw order. The same optimization runs on eligible generated levels, where the renderer reorders joint indices and weights together with the vertices.
 
 ### Automatic geometry reduction
 
@@ -540,7 +548,18 @@ By default, the renderer targets 50%, 20% and 5% of the original triangle count 
 
 For models with at least 512 triangles eligible for simplification, the renderer can collapse edges across attribute seams on opaque surfaces at projected diameters up to 48 pixels. At 16 pixels or less, it gives less weight to differences in normals, UVs and vertex colors. The geometric error limit still applies, and open borders stay fixed so adjacent pieces can meet without gaps. Low-poly models, larger projected levels, distance-based levels and materials that use alpha masking or blending keep stricter seam protection.
 
-These safeguards can leave more triangles than the requested ratio. Skinned primitives and primitives with morph targets keep their original geometry. The renderer skips redundant levels and shares the original materials, textures and node transforms. Use explicit alternatives when a distant model also needs fewer material slots or simpler shading.
+These safeguards can leave more triangles than the requested ratio. The renderer skips redundant levels and shares the original materials, textures and node transforms. Use explicit alternatives when a distant model also needs fewer material slots or simpler shading.
+
+For a skinned character, select the clips that define how the mesh moves. Include actions with distinct poses, such as drawing a bow or crouching.
+
+```js
+const archer = model('/models/archer.glb')
+	.autoLods()
+	.bakeBones({ fps: 24 })
+	.clips({ idle: 'Idle', walk: 'Walk', draw: 'DrawBow' });
+```
+
+At load time, the renderer selects up to four representative poses per skinned primitive. It combines vertex displacement from the rest pose with geometry and appearance in a single simplification pass per level. Each pose adds three displacement channels regardless of the number of joints. Each remaining vertex keeps its original joint indices and weights. Skinned primitives without a baked animation and primitives with morph targets retain their original geometry.
 
 Generated levels share the original animation samples. An explicit static alternative displays a fixed pose. The renderer skips alternatives with their own baked animations because their joint and frame addresses belong to a different model.
 

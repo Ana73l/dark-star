@@ -7,7 +7,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { AnimationClips, Render } from '../src';
 import { bakeBones, modelAnimations } from '../src/animation/baked-bones';
 import { createBatch, InstanceWinding, TRANSLATION_VARIANT } from '../src/graphics/frame';
-import { meshPreparation, meshShader, vertexLayout } from '../src/graphics/mesh-layout';
+import {
+	MeshAttribute,
+	meshPreparation,
+	meshShader,
+	packVertices,
+	SkinLayout,
+	vertexLayout
+} from '../src/graphics/mesh-layout';
 import { GltfLoader } from '../src/loaders/gltf/gltf-loader';
 import { registerRenderAssets } from '../src/loaders/render-assets';
 import { MATRIX_FLOATS } from '../src/matrix';
@@ -193,6 +200,7 @@ describe('native model loading', () => {
 			expect(atlas.clips.size).toBe(1);
 			expect(modelClips.get(hero.clips.stroll)?.baked).toBe(baked);
 			expect(baked).toMatchObject({ offset: 6, stride: 6, frameCount: 4 });
+			expect(1 << atlas.rowShift).toBe(atlas.width);
 			expect(atlas.bounds.max[2]).toBeCloseTo(3);
 			expect(atlas.samples.length).toBe(atlas.width * atlas.height * 4);
 			expect(atlas.samples[3]).toBe(3);
@@ -282,6 +290,7 @@ describe('native model loading', () => {
 			expect(move.bounds.max[1]).toBeCloseTo(3);
 
 			const atlas = modelAnimations.get(step.rig.model)!;
+			expect(1 << atlas.rowShift).toBe(atlas.width);
 			const { times, offset, stride, frameCount } = step.baked!;
 			expect(move.baked?.times).toBeUndefined();
 			expect(times?.slice(-2)).toEqual(Float64Array.of(1, 1));
@@ -322,6 +331,94 @@ describe('native model loading', () => {
 				expect(left.geometry.indices).toEqual(right.geometry.indices);
 				expect(meshPreparation(left)).toEqual(meshPreparation(right));
 			}
+		} finally {
+			fetch.mockRestore();
+		}
+	});
+
+	it.each([
+		[SkinLayout.Single, [0, 0, 0, 3], [511, 0], []],
+		[SkinLayout.Dual, [0, 1, 0, 3], [7, 511], [0.25, 0.75]],
+		[SkinLayout.Full, [0, 1, 2, 1], [7, 300, 511, 0], [0.25, 0.5, 0.25, 0]],
+		[SkinLayout.Full, [1, 1, 1, 1], [5, 7, 300, 511], [0.25, 0.25, 0.25, 0.25]]
+	] as const)(
+		'packs skin layout %i without dropping sparse joint slots',
+		async (layout, row, ids, normalized) => {
+			const fetch = vi
+				.spyOn(globalThis, 'fetch')
+				.mockResolvedValue(new Response(exampleGlb()));
+
+			try {
+				const model = await new GltfLoader().load(new URL('https://example.com/actor.glb'));
+				const source = createBatch(model).primitives[0];
+				const joints = Uint16Array.of(0, 0, 4, 0, 5, 7, 300, 511, 1000, 0, 0, 0);
+				const weights = Float32Array.of(0, 0, 1, 0, ...row, 1, 0, 0, 0);
+				const geometry = { ...source.geometry, joints, weights };
+				const part = { ...source, geometry, animated: true, skinned: true };
+				const { vertices, shaders } = meshPreparation(part);
+				const packed = packVertices(model, geometry, vertices);
+				const { attributes, arrayStride } = vertices.buffer;
+				const offset = vertices.lanes.length * Float32Array.BYTES_PER_ELEMENT;
+				const readIds = (index: number) =>
+					Array.from(
+						new Uint16Array(packed.buffer, index * arrayStride + offset, ids.length)
+					);
+
+				expect(vertices.influences).toBe(layout);
+				expect(
+					shaders.every((shader) => shader.influenceCount === (normalized.length || 1))
+				).toBe(true);
+				expect(arrayStride - offset).toBe(ids.length * 2 + normalized.length * 4);
+				expect(readIds(0)).toEqual([4, ...ids.slice(1).map(() => 0)]);
+				expect(readIds(1)).toEqual(ids);
+				expect(readIds(2)).toEqual([1000, ...ids.slice(1).map(() => 0)]);
+				const field = attributes.find((a) => a.shaderLocation === MeshAttribute.Weights);
+				if (normalized.length) {
+					const at = arrayStride + field!.offset;
+					expect([...new Float32Array(packed.buffer, at, normalized.length)]).toEqual(
+						normalized
+					);
+				} else {
+					expect(field).toBeUndefined();
+				}
+
+				expect([...weights.slice(4, 8)]).toEqual(row);
+				expect([...joints.slice(4, 8)]).toEqual([5, 7, 300, 511]);
+			} finally {
+				fetch.mockRestore();
+			}
+		}
+	);
+
+	it('separates shader keys while sharing each buffer layout with rigid nodes', async () => {
+		const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(exampleGlb()));
+
+		try {
+			const model = await new GltfLoader().load(new URL('https://example.com/actor.glb'));
+			const source = createBatch(model).primitives[0];
+			const keys = new Set<number>();
+			for (const active of [0, 1, 2, 4]) {
+				const weights = new Float32Array(12);
+				weights.fill(1, 0, active);
+				weights[4] = weights[8] = 1;
+				const geometry = active
+					? { ...source.geometry, weights, joints: new Uint16Array(12) }
+					: source.geometry;
+				const rigid = meshPreparation({ ...source, geometry, animated: true });
+				const part = meshPreparation({
+					...source,
+					geometry,
+					animated: !!active,
+					skinned: !!active
+				});
+
+				expect(rigid.vertices).toBe(part.vertices);
+				expect(rigid.shaders[0].influenceCount).toBe(0);
+				keys.add(rigid.shaders[0].key);
+				keys.add(part.shaders[0].key);
+			}
+
+			expect(keys.size).toBe(8);
 		} finally {
 			fetch.mockRestore();
 		}

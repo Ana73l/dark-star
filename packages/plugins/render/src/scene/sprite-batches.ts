@@ -5,6 +5,7 @@ import {
 	Animation,
 	CameraViewport,
 	DrawOrder2,
+	Hidden,
 	OrthographicCamera2,
 	RenderLayers,
 	Sprite2,
@@ -50,6 +51,7 @@ export const spriteCameras = query()
 
 export const sprites = query()
 	.with(Sprite2, Position2)
+	.without(Hidden)
 	.withAny(Position2, Rotation2, Scale2, Tint, DrawOrder2, RenderLayers, Animation)
 	.select(
 		read(Sprite2),

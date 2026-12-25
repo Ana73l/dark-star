@@ -2,7 +2,7 @@ import { AssetManager } from '@dark-star/assets';
 import { createWorld, Entity, EntityCommands, NIL_ID, query, write } from '@dark-star/ecs';
 import { Aabb3, Geometry3 } from '@dark-star/geometry3';
 import {
-	ActiveCamera, Animation, Graphics, Mesh, OrthographicCamera3, RenderLayers,
+	ActiveCamera, Animation, Graphics, Hidden, Mesh, OrthographicCamera3, RenderLayers,
 	ShadowCaster3, ShadowReceiver3, Tint
 } from '@dark-star/graphics';
 import {
@@ -207,6 +207,51 @@ describe('directional shadow extraction', () => {
 });
 
 describe('persistent scene batches', () => {
+	it('hides a static mesh from all cameras and restores its original layers', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = await assets.preload({ shape: 'shape.mesh' });
+		const spatial = spatialIndex3(PackedGrid3, gridOptions, MeshSpatialSource);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.addPlugin(Spatial3([spatial]))
+			.build();
+		world.revisions.enable();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([Mesh, Position3, RenderLayers, SpatialStatic], (mesh, _, layers) => {
+				mesh.asset = shape;
+				layers.mask = 2;
+			});
+		});
+
+		const [[, ids]] = query().with(Mesh).select(Entity).resolve(world);
+		const id = ids[0];
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages);
+		const rows = meshes.resolve(world);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		const count = (mask: number) => {
+			pages.update(rows, false);
+			scene.update(planes, mask, false);
+			return scene.active[0]?.count ?? 0;
+		};
+
+		await world.tick();
+		expect(count(2)).toBe(1);
+		await world.execute([EntityCommands], (commands) => commands.attach(id, Hidden));
+		await world.tick();
+		expect(count(2)).toBe(0);
+		expect(count(0xffff_ffff)).toBe(0);
+		expect(world.resources.get(spatial).count).toBe(1);
+
+		await world.execute([EntityCommands], (commands) => commands.detach(id, Hidden));
+		await world.tick();
+		expect(count(1)).toBe(0);
+		expect(count(2)).toBe(1);
+	});
+
 	it('reuses spatial candidates across small camera moves while drawing the exact view', async () => {
 		using assets = new AssetManager('https://example.test/');
 		const store = assets.addLoaders({ mesh: { load: async () => model() } });

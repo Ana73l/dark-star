@@ -42,6 +42,8 @@ export interface BakedClip {
  */
 export interface BakedBones {
 	readonly samples: Float32Array<ArrayBuffer>;
+	/** Shifting a linear texel address right by this many bits gives its atlas row. */
+	readonly rowShift: number;
 	readonly width: number;
 	readonly height: number;
 	readonly nodeOffsets: Uint32Array;
@@ -218,7 +220,10 @@ export const bakeBones = (model: ModelAsset, names: readonly string[], fps: numb
 		clips.set(clip, { offset, frameCount, stride, times, bounds });
 	}
 
-	const width = Math.min(MAX_SIDE, 2 ** Math.ceil(Math.log2(Math.sqrt(texels))));
+	// The capacity checks keep the width within MAX_SIDE. Both vertex shaders
+	// use the same exponent to split a linear address into a column and row.
+	const rowShift = Math.ceil(Math.log2(Math.sqrt(texels)));
+	const width = 1 << rowShift;
 	const height = Math.ceil(texels / width);
 	const samples = new Float32Array(width * height * TEXEL_FLOATS);
 	const pose = rig.createPose();
@@ -267,6 +272,7 @@ export const bakeBones = (model: ModelAsset, names: readonly string[], fps: numb
 
 	modelAnimations.set(model, {
 		samples,
+		rowShift,
 		width,
 		height,
 		nodeOffsets,

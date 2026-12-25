@@ -68,14 +68,20 @@ const glVertex = `
 #if ANIMATED
 	layout(location=10) in vec3 frames;
 	uniform highp sampler2D boneMap;
-#if SKINNED
+#if INFLUENCES == 1
+	layout(location=11) in uvec2 joints;
+#elif INFLUENCES == 2
+	layout(location=11) in uvec2 joints;
+	layout(location=12) in vec2 weights;
+#elif INFLUENCES == 4
 	layout(location=11) in uvec4 joints;
 	layout(location=12) in vec4 weights;
 #endif
 
 	vec4 boneRow(int at) {
-		int width = textureSize(boneMap, 0).x;
-		return texelFetch(boneMap, ivec2(at % width, at / width), 0);
+		int rowShift = int(flags.w);
+		int columnMask = (1 << rowShift) - 1;
+		return texelFetch(boneMap, ivec2(at & columnMask, at >> rowShift), 0);
 	}
 
 	mat3x4 bone(int at) {
@@ -83,13 +89,21 @@ const glVertex = `
 	}
 
 	mat3x4 pose(int base) {
-#if SKINNED
-		mat3x4 result = mat3x4(0.0);
-		for (int i = 0; i < 4; i++) {
-			if (weights[i] > 0.0) {
-				result += bone(base + int(joints[i]) * 3) * weights[i];
-			}
+#if INFLUENCES == 1
+		return bone(base + int(joints.x) * 3);
+#elif INFLUENCES > 1
+		mat3x4 result = bone(base + int(joints.x) * 3) * weights.x;
+		if (weights.y > 0.0) {
+			result += bone(base + int(joints.y) * 3) * weights.y;
 		}
+#if INFLUENCES == 4
+		if (weights.z > 0.0) {
+			result += bone(base + int(joints.z) * 3) * weights.z;
+		}
+		if (weights.w > 0.0) {
+			result += bone(base + int(joints.w) * 3) * weights.w;
+		}
+#endif
 		return result;
 #else
 		return bone(base);
@@ -391,7 +405,7 @@ export const webGlShaders = (
 	#define RECEIVE_SHADOW ${Number(pass === ShadowPass.Receive)}
 	#define TRANSLATION_ONLY ${Number(!!shader.translationOnly)}
 	#define ANIMATED ${Number(!!shader.animated)}
-	#define SKINNED ${Number(!!shader.skinned)}
+	#define INFLUENCES ${shader.influenceCount}
 	#define IDENTITY_NODE ${Number(shader.identityNode)}
 	#define DIRECT_COLOR ${Number(direct)}
 	#define DOUBLE_SIDED ${Number(shader.doubleSided)}

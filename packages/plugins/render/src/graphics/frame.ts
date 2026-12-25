@@ -89,7 +89,8 @@ const DrawUniformOffset = {
 	DoubleSided: 51,
 	Unlit: 52,
 	TextureMask: 53,
-	PaletteOffset: 54
+	PaletteOffset: 54,
+	BoneRowShift: 55
 } as const;
 
 /** @internal Root position is streamed independently of rotation, scale, and tint. */
@@ -303,7 +304,9 @@ const preparePrimitive = (
 
 	if (animation) {
 		uniforms[DrawUniformOffset.PaletteOffset] = animation.nodeOffsets[node];
+		uniforms[DrawUniformOffset.BoneRowShift] = animation.rowShift;
 	}
+
 	const normals = identity();
 	const identityNode = normals.every((value, index) => transform[index] === value);
 	const winding = identityNode || skinned ? 1 : normalTransform(normals, transform);

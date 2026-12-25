@@ -1,6 +1,6 @@
 import { assert } from '@dark-star/ecs';
 
-import { modelAnimations, TEXEL_FLOATS } from '../../animation/baked-bones';
+import { modelAnimations, TEXEL_FLOATS, type BakedBones } from '../../animation/baked-bones';
 import {
 	AlphaMode,
 	BlockFormat,
@@ -40,6 +40,7 @@ import { GeometryArena } from '../geometry-arena';
 import { GeometryStorage, type SharedGeometry } from '../geometry-storage';
 import { InstanceArena, InstanceDraws, type InstanceAllocation } from '../instance-arena';
 import { MeshAttribute, meshPreparation, type MeshShader, type VertexLayout } from '../mesh-layout';
+import { PaletteStorage, type SharedPalette } from '../palette-storage';
 import { SamplerCache, type SharedSampler } from '../samplers';
 import { TextureStorage, type SharedTexture, type TextureCreation } from '../texture-storage';
 import { ViewProfiles, type ViewFeatures } from '../view-features';
@@ -136,7 +137,7 @@ interface DrawState {
 }
 
 interface GpuModel {
-	bones?: GpuTexture;
+	bones?: SharedPalette<GpuTexture>;
 	unpublishedMaterials?: Map<string, GpuMaterial>;
 	readonly hasOpaque: boolean;
 	readonly primitives: GpuPrimitive[];
@@ -247,9 +248,14 @@ class WebGpuBackend implements GraphicsBackend {
 	readonly #vertices: GeometryArena<GpuBuffer>;
 	readonly #indices: GeometryArena<GpuBuffer>;
 	readonly #geometryStorage: GeometryStorage<GpuBuffer>;
-	#geometryScope?: ReturnType<typeof validationGate>;
-	readonly #geometryValidation = (create: boolean): Promise<void> | undefined =>
-		(create ? (this.#geometryScope ??= validationGate()) : this.#geometryScope)?.promise;
+	#storageScope?: ReturnType<typeof validationGate>;
+	readonly #storageValidation = (create: boolean): Promise<void> | undefined =>
+		(create ? (this.#storageScope ??= validationGate()) : this.#storageScope)?.promise;
+	readonly #palettes = new PaletteStorage(
+		(source) => this.#uploadPalette(source),
+		(texture) => texture.destroy(),
+		this.#storageValidation
+	);
 	readonly #views = new Map<ViewFrame, GpuView>();
 	readonly #pipelines = new Map<number, MeshPipeline>();
 	readonly #profiles = new ViewProfiles();
@@ -332,13 +338,13 @@ class WebGpuBackend implements GraphicsBackend {
 
 		return () => {
 			const shared = this.#sharedValidation;
-			const geometry = this.#geometryScope;
+			const storage = this.#storageScope;
 			this.#sharedValidation = undefined;
-			this.#geometryScope = undefined;
+			this.#storageScope = undefined;
 			const validation = close();
 
-			if (geometry) {
-				void validation.then(geometry.resolve, geometry.reject);
+			if (storage) {
+				void validation.then(storage.resolve, storage.reject);
 			}
 
 			return shared ? Promise.all([validation, ...shared]).then(() => undefined) : validation;
@@ -438,24 +444,7 @@ class WebGpuBackend implements GraphicsBackend {
 		const animation = modelAnimations.get(asset);
 
 		if (animation) {
-			const { width, height, samples } = animation;
-			const limit = this.device.limits.maxTextureDimension2D;
-			assert(width <= limit && height <= limit, 'Animation exceeds WebGPU texture dimensions');
-			yield samples.byteLength;
-
-			const size = [width, height];
-			model.bones = this.device.createTexture({
-				label: 'Dark Star animation palettes',
-				size,
-				format: 'rgba32float',
-				usage: TextureUsage.CopyDestination | TextureUsage.Sampled
-			});
-			this.device.queue.writeTexture(
-				{ texture: model.bones },
-				samples,
-				{ bytesPerRow: width * TEXEL_FLOATS * FLOAT32_BYTES },
-				size
-			);
+			model.bones = yield* this.#palettes.acquire(animation);
 		}
 
 		const required = new Set<Promise<GpuPipeline>>();
@@ -487,7 +476,7 @@ class WebGpuBackend implements GraphicsBackend {
 					source,
 					vertices,
 					bytes,
-					this.#geometryValidation
+					this.#storageValidation
 				);
 				const narrow = source.indices?.format === IndexFormat.Uint16;
 				geometry = {
@@ -992,7 +981,9 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		this.#models.delete(asset);
-		model.bones?.destroy();
+		if (model.bones) {
+			this.#palettes.release(model.bones);
+		}
 
 		for (const view of this.#views.values()) {
 			view.shadows?.release(asset);
@@ -1557,6 +1548,33 @@ class WebGpuBackend implements GraphicsBackend {
 		return entry;
 	}
 
+	#uploadPalette({ width, height, samples }: BakedBones): GpuTexture {
+		const limit = this.device.limits.maxTextureDimension2D;
+		assert(width <= limit && height <= limit, 'Animation exceeds WebGPU texture dimensions');
+
+		const size = [width, height];
+		const texture = this.device.createTexture({
+			label: 'Dark Star animation palettes',
+			size,
+			format: 'rgba32float',
+			usage: TextureUsage.CopyDestination | TextureUsage.Sampled
+		});
+
+		try {
+			this.device.queue.writeTexture(
+				{ texture },
+				samples,
+				{ bytesPerRow: width * TEXEL_FLOATS * FLOAT32_BYTES },
+				size
+			);
+
+			return texture;
+		} catch (error) {
+			texture.destroy();
+			throw error;
+		}
+	}
+
 	#uploadTexture(source: TextureAsset, srgb: boolean): TextureCreation<GpuTextureView> {
 		const device = this.device;
 		const { image } = source;
@@ -1777,7 +1795,7 @@ class WebGpuBackend implements GraphicsBackend {
 				);
 			}
 			if (model.bones) {
-				entries.push({ binding: BONE_BINDING, resource: model.bones.createView() });
+				entries.push({ binding: BONE_BINDING, resource: model.bones.texture.createView() });
 			}
 
 			const bindings = this.device.createBindGroup({ layout: pipeline.drawLayout, entries });
