@@ -25,6 +25,7 @@ import type { DirectionalShadows } from '../shadows/directional-shadows';
 import type { InstanceLayer } from './instance-partition';
 import { OpaqueDepthOrder } from './opaque-depth-order';
 import { SceneBatches, type LodProjection } from './scene-batches';
+import { ViewSky } from './view-sky';
 
 const ALL_RENDER_LAYERS = 0xffff_ffff;
 const CAMERA_INPUTS = 14;
@@ -33,6 +34,7 @@ const QUERY_MARGIN = 0.02;
 /** Stores the projection, visibility, and draw state for one active camera. */
 export class CameraView implements ViewFrame, FrustumView3 {
 	public shadows?: DirectionalShadows;
+	public readonly sky: ViewSky;
 
 	public readonly planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
 	public readonly view = new Float32Array(VIEW_FLOATS);
@@ -74,6 +76,8 @@ export class CameraView implements ViewFrame, FrustumView3 {
 		public readonly scene: SceneBatches,
 		depthOrder: boolean
 	) {
+		this.sky = new ViewSky(this.#camera, this.#projection);
+
 		if (depthOrder) {
 			this.opaqueOrder = new OpaqueDepthOrder();
 		}

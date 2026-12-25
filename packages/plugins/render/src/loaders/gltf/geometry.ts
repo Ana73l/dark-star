@@ -2,7 +2,7 @@ import { assert } from '@dark-star/ecs';
 
 import type { ModelPrimitive } from '../../model';
 import { bindGeometry, packGeometry } from '../geometry';
-import { optimizeVertexCache, type ReorderMesh } from '../vertex-cache';
+import { optimizeVertexCache } from '../vertex-cache';
 
 import type { Accessors } from './accessors';
 import type { GltfDocument } from './document';
@@ -15,6 +15,19 @@ const GltfPrimitiveMode = {
 	TriangleFan: 6
 } as const;
 
+/**
+ * Expands glTF triangle strips and fans into an explicit list of faces.
+ *
+ * @remarks
+ * Strip triangles alternate winding, so every other face swaps its first
+ * two corners. A fan keeps the first index as the center of every face.
+ * An existing triangle list can be used directly.
+ *
+ * @param indices - Vertex rows in the source primitive's draw order.
+ * @param mode - glTF primitive mode describing how the rows form faces.
+ * @returns A list of index triples preserving the authored face orientation.
+ * @throws When the mode is unsupported or a triangle list has an incomplete face.
+ */
 const triangles = (indices: Uint32Array<ArrayBuffer>, mode: number): Uint32Array<ArrayBuffer> => {
 	if (mode === GltfPrimitiveMode.Triangles) {
 		assert(indices.length % 3 === 0, 'Invalid glTF triangle count');
@@ -39,16 +52,45 @@ const triangles = (indices: Uint32Array<ArrayBuffer>, mode: number): Uint32Array
 	return out;
 };
 
+/**
+ * Reads an optional vertex stream without creating placeholder rows.
+ *
+ * @param reader - Accessor reader shared across the document.
+ * @param index - Attribute accessor index, including zero for the first accessor.
+ * @returns The decoded values, or `undefined` when the primitive omits the stream.
+ */
 const attribute = (reader: Accessors, index?: number): Float32Array<ArrayBuffer> | undefined =>
 	index === undefined ? undefined : reader.floats(index);
 
+/**
+ * @internal
+ *
+ * Decodes one glTF primitive and binds its geometry to the model's buffers.
+ *
+ * @remarks
+ * Lit geometry without normals expands into separate corners for flat shading.
+ * In that case the joint, weight and morph streams follow the expanded order.
+ * For geometry that stays indexed, cache optimization is restricted to rigid
+ * primitives without morph targets because separate deformation streams still
+ * address the original rows. Blended materials retain their draw order.
+ *
+ * @param source - Primitive attributes, draw mode and optional source indices.
+ * @param reader - Accessor reader for the current glTF document.
+ * @param buffers - Model-local array that receives the packed geometry buffers.
+ * @param materialSlot - Resolved material slot, including the default when omitted.
+ * @param unlit - Whether the material can skip generating missing normals.
+ * @param reorder - Whether the material permits changing triangle order.
+ * @returns Bound geometry with deformation data aligned to its vertex rows.
+ * @throws When required data is missing, stream dimensions disagree, indices
+ * are out of range or the draw mode cannot be converted to triangles.
+ */
 export const readPrimitive = (
 	source: Primitive,
 	reader: Accessors,
 	buffers: Uint8Array<ArrayBuffer>[],
 	materialSlot: number,
 	unlit: boolean,
-	reorder?: ReorderMesh
+	reorder: boolean
 ): ModelPrimitive => {
 	const p = source.attributes;
 	assert(p.POSITION !== undefined, 'glTF primitive is missing POSITION');
@@ -108,16 +150,19 @@ export const readPrimitive = (
 		p.WEIGHTS_0 === undefined &&
 		!source.targets?.length
 	) {
-		const streams = optimizeVertexCache(
-			new Float32Array(packed.vertices.buffer),
-			packed.indices,
-			reorder
-		);
+		const streams = optimizeVertexCache(new Float32Array(packed.vertices.buffer), packed.indices);
 		if (streams) {
 			packed = { ...packed, ...streams };
 		}
 	}
 
+	/**
+	 * Aligns a separate deformation stream with the packed vertex order.
+	 *
+	 * @param values - Optional source rows for a skin attribute or morph target.
+	 * @returns The original stream when numbering is unchanged, expanded rows when
+	 * normals required separate face corners, or `undefined` for a missing stream.
+	 */
 	const retain = (
 		values: Float32Array<ArrayBuffer> | undefined
 	): Float32Array<ArrayBuffer> | undefined => {

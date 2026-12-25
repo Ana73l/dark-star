@@ -1,6 +1,7 @@
 import { assert } from '@dark-star/ecs';
 
 import { modelAnimations, TEXEL_FLOATS, type BakedBones } from '../../animation/baked-bones';
+import type { SkyImage } from '../../loaders/sky';
 import {
 	AlphaMode,
 	BlockFormat,
@@ -62,6 +63,7 @@ import {
 import { Occlusion, type OcclusionPacket } from './occlusion';
 import { BONE_BINDING, mipShader, webGpuShader } from './shaders';
 import { GpuShadowMap } from './shadow-map';
+import { GpuSky } from './sky';
 import { GpuSprites } from './sprites';
 import { GpuTimer } from './timer';
 
@@ -294,6 +296,7 @@ class WebGpuBackend implements GraphicsBackend {
 	#viewportClear?: GpuPipeline;
 	#depthOccluder?: ModelBatch;
 	#depth?: GpuTexture;
+	#sky?: GpuSky;
 	#sprites?: GpuSprites;
 	#depthView?: object;
 	#width = 0;
@@ -873,6 +876,16 @@ class WebGpuBackend implements GraphicsBackend {
 			pass.executeBundles(view.bundles);
 		}
 
+		if (frame.sky?.count) {
+			this.#sky ??= new GpuSky(
+				this.device,
+				this.viewFormat,
+				DEPTH_FORMAT,
+				(texture, levels, face) => this.#recordSkyMips(texture, levels, face)
+			);
+			this.#sky.draw(pass, frame.sky);
+		}
+
 		if (frame.transparent.length !== 0) {
 			const state: DrawState = {};
 			pass.setBindGroup(0, view.bindings);
@@ -954,6 +967,10 @@ class WebGpuBackend implements GraphicsBackend {
 		occlusion.cull(commands, view.occlusionPackets, view.uniform);
 	}
 
+	public releaseSky(image: SkyImage): void {
+		this.#sky?.release(image);
+	}
+
 	public releaseSpriteTexture(texture: TextureAsset): void {
 		this.#sprites?.textures.release(texture);
 	}
@@ -965,6 +982,9 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 		for (const chunk of view.chunks) {
 			releaseChunk(chunk);
+		}
+		if (frame.sky) {
+			this.#sky?.releaseView(frame.sky);
 		}
 		view.shadows?.clear();
 		view.draws.clear(this.#instances);
@@ -1034,6 +1054,7 @@ class WebGpuBackend implements GraphicsBackend {
 	}
 
 	public [Symbol.dispose](): void {
+		this.#sky?.[Symbol.dispose]();
 		this.#sprites?.[Symbol.dispose]();
 		this.#timer?.[Symbol.dispose]();
 		this.#shadowTimer?.[Symbol.dispose]();
@@ -1647,6 +1668,16 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 	}
 
+	#mipDescriptor(format: string): object {
+		const module = this.device.createShaderModule({ code: mipShader });
+
+		return {
+			layout: 'auto',
+			vertex: { module, entryPoint: 'vertex' },
+			fragment: { module, entryPoint: 'fragment', targets: [{ format }] }
+		};
+	}
+
 	#prepareMipPipeline(format: string): Promise<void> | undefined {
 		const cached = this.#mipPipelines.get(format);
 
@@ -1654,19 +1685,15 @@ class WebGpuBackend implements GraphicsBackend {
 			return cached.pipeline ? undefined : cached.pending;
 		}
 
-		const device = this.device;
-		const module = device.createShaderModule({ code: mipShader });
-		const pipeline = device.createRenderPipelineAsync({
-			layout: 'auto',
-			vertex: { module, entryPoint: 'vertex' },
-			fragment: { module, entryPoint: 'fragment', targets: [{ format }] }
-		});
+		const pipeline = this.device.createRenderPipelineAsync(this.#mipDescriptor(format));
 		const pending = pipeline.then(
 			(ready) => {
-				this.#mipPipelines.get(format)!.pipeline = ready;
+				this.#mipPipelines.get(format)!.pipeline ??= ready;
 			},
 			(error: unknown) => {
-				this.#mipPipelines.delete(format);
+				if (!this.#mipPipelines.get(format)?.pipeline) {
+					this.#mipPipelines.delete(format);
+				}
 				throw error;
 			}
 		);
@@ -1674,7 +1701,20 @@ class WebGpuBackend implements GraphicsBackend {
 		return pending;
 	}
 
-	#recordMips(texture: GpuTexture, levels: number, pipeline: GpuPipeline): object {
+	/** Sky textures can be visible on the first frame, before any streamed model. */
+	#recordSkyMips(texture: GpuTexture, levels: number, face: number): object {
+		const format = bitmapFormat(true);
+		let entry = this.#mipPipelines.get(format);
+		if (!entry) {
+			entry = { pending: Promise.resolve() };
+			this.#mipPipelines.set(format, entry);
+		}
+		entry.pipeline ??= this.device.createRenderPipeline(this.#mipDescriptor(format));
+
+		return this.#recordMips(texture, levels, entry.pipeline, face);
+	}
+
+	#recordMips(texture: GpuTexture, levels: number, pipeline: GpuPipeline, layer = 0): object {
 		const device = this.device;
 		const sampler = (this.#mipSampler ??= device.createSampler({
 			minFilter: 'linear',
@@ -1682,10 +1722,11 @@ class WebGpuBackend implements GraphicsBackend {
 		}));
 		const encoder = device.createCommandEncoder();
 		const layout = pipeline.getBindGroupLayout(0);
-		let source = texture.createView({ baseMipLevel: 0, mipLevelCount: 1 });
+		const slice = { dimension: '2d', baseArrayLayer: layer, arrayLayerCount: 1, mipLevelCount: 1 };
+		let source = texture.createView(slice);
 
 		for (let level = 1; level < levels; level++) {
-			const view = texture.createView({ baseMipLevel: level, mipLevelCount: 1 });
+			const view = texture.createView({ ...slice, baseMipLevel: level });
 			const group = device.createBindGroup({
 				layout,
 				entries: [

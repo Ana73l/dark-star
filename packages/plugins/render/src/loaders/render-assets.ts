@@ -8,6 +8,7 @@ import {
 	ModelType,
 	registerGeometryLoader,
 	resolveLods,
+	SkyTextureType,
 	SpriteType,
 	TextureType,
 	type LodLevel
@@ -24,34 +25,60 @@ import { registerAnimationClips } from './animation-clips';
 import { generateLods } from './auto-lods';
 import { GltfLoader } from './gltf/gltf-loader';
 import { createMeshCompiler } from './mesh';
+import { resolveSky, type SkyImage } from './sky';
 import { disposeTexture, loadTexture } from './texture';
+
+interface RenderAssetOptions {
+	/** URL-based LOD chains from the renderer configuration. */
+	readonly lods?: readonly ModelLod[];
+	/** World-local metadata shared with animation systems. */
+	readonly clips?: AnimationClipLibrary;
+	/** Releases sprite storage when the last image dependency unloads. */
+	readonly releaseTexture?: (texture: TextureAsset) => void;
+	/** Drops a sky's GPU texture independently of its source images. */
+	readonly releaseSky?: (sky: SkyImage) => void;
+}
 
 /**
  * @internal
  *
- * Installs the native loaders once per world. URL registrations, model descriptors
- * and mesh descriptors share an ID space. Only the model catalog reads these stores
- * when membership or readiness changes. Instance extraction uses dense model indices.
+ * Installs the renderer's asset loaders and model lookup tables for one world.
+ *
+ * @remarks
+ * URLs, model descriptors and procedural meshes share an asset ID space.
+ * The model catalog resolves IDs when membership or readiness changes, so
+ * instance extraction can use dense model indices.
+ *
+ * A descriptor requesting automatic LODs generates them during loading.
+ * Imported models bake selected clips first so the reducer can evaluate
+ * deformation. The generated levels share the base model's animation data
+ * and lifetime. Explicit alternatives are separate assets with their own IDs.
  *
  * @param assets - The world's asset manager.
- * @param release - Drops all camera batches and GPU uploads for an unloaded model.
- * @param supportsBlocks - Queries the backend after the canvas has initialized.
- * @param options - Existing URL-based LOD chains from the renderer configuration.
- * @param releaseTexture - Releases sprite storage when the last image dependency unloads.
- * @param clips - World-local metadata shared with animation systems.
+ * @param release - Drops camera batches and GPU uploads for a released model.
+ * @param supportsBlocks - Queries block texture support after backend initialization.
+ * @param options - Configured LOD chains, clip metadata and texture cleanup callbacks.
+ * @returns World-local stores for models, LODs, sprites, skies and animation clips.
  */
 export const registerRenderAssets = (
 	assets: AssetManager,
 	release: (model: ModelAsset) => void,
 	supportsBlocks: () => boolean,
-	options?: readonly ModelLod[],
-	releaseTexture?: (texture: TextureAsset) => void,
-	clips: AnimationClipLibrary = new ClipLibrary()
+	options: RenderAssetOptions = {}
 ) => {
+	const { clips = new ClipLibrary(), releaseTexture, releaseSky } = options;
 	const alternatives = new WeakMap<ModelAsset, LodConfig>();
 
-	// Explicit alternatives have independent lifetimes in the asset manager.
-	// Only the base owns the decoded images shared by its generated levels.
+	/**
+	 * Releases the GPU resources of generated levels before their base model.
+	 *
+	 * @remarks
+	 * Generated levels share decoded images with the base model. The base
+	 * loader releases those images once. An explicit alternative has its
+	 * own asset ID, so the asset manager handles its disposal separately.
+	 *
+	 * @param model - Loaded model whose descriptor is being unloaded.
+	 */
 	const releaseModel = (model: ModelAsset): void => {
 		const config = alternatives.get(model);
 		if (config) {
@@ -68,8 +95,20 @@ export const registerRenderAssets = (
 
 	const gltf = new GltfLoader(releaseModel, undefined, supportsBlocks);
 	const urls = assets.addLoaders({ glb: gltf, gltf });
-	const configured = options && registerModelLods(assets, options);
+	const configured = options.lods && registerModelLods(assets, options.lods);
 
+	/**
+	 * Associates a loaded model with the alternatives used for camera selection.
+	 *
+	 * @remarks
+	 * Projected diameters stay in framebuffer pixels. World distances are squared
+	 * once at load time so the selection pass can compare squared distances
+	 * without a square root per instance.
+	 *
+	 * @param model - Full-detail model used as the lookup key.
+	 * @param lods - Optional ordered alternatives, either asset IDs or generated models.
+	 * @returns The original model for publication through the asset manager.
+	 */
 	const withLods = (
 		model: ModelAsset,
 		lods?: readonly LodLevel<number | ModelAsset>[]
@@ -92,6 +131,14 @@ export const registerRenderAssets = (
 		dispose: (texture) => {
 			releaseTexture?.(texture);
 			disposeTexture(texture);
+		}
+	});
+
+	const skies = assets.addLoader(SkyTextureType, {
+		load: ({ projection }, { images }) => resolveSky(projection, images, textures),
+		dispose: (sky) => {
+			sky.released = true;
+			releaseSky?.(sky);
 		}
 	});
 
@@ -137,7 +184,7 @@ export const registerRenderAssets = (
 					return withLods(model, levels);
 				}
 
-				const generated = await generateLods(model, autoLods);
+				const generated = generateLods(model, autoLods);
 				const animation = modelAnimations.get(model);
 
 				if (animation) {
@@ -163,7 +210,7 @@ export const registerRenderAssets = (
 			const mesh = loadMesh(source, inputs);
 			const model = compile(mesh);
 			if (mesh.autoLods) {
-				return generateLods(model, mesh.autoLods).then((levels) => withLods(model, levels));
+				return withLods(model, generateLods(model, mesh.autoLods));
 			}
 
 			return withLods(model, mesh.lods);
@@ -187,5 +234,5 @@ export const registerRenderAssets = (
 		}
 	};
 
-	return { models, lods, sprites, ...registerAnimationClips(assets, clips, sprites, models) };
+	return { models, lods, sprites, skies, ...registerAnimationClips(assets, clips, sprites, models) };
 };

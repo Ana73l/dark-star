@@ -8,8 +8,11 @@ import {
 	FogMode,
 	FogVolume3,
 	Graphics,
+	Hidden,
 	Light3,
-	RenderLayers
+	PerspectiveCamera3,
+	RenderLayers,
+	Skybox3
 } from '@dark-star/graphics';
 import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
 import { describe, expect, it } from 'vitest';
@@ -22,10 +25,12 @@ import {
 	VIEW_FLOATS,
 	ViewUniformOffset as Offset
 } from '../src/graphics/frame';
-import { frustumPlanes, identity, FRUSTUM_PLANE_FLOATS } from '../src/matrix';
+import { frustumPlanes, identity, perspective, FRUSTUM_PLANE_FLOATS } from '../src/matrix';
 import { environmentAccess, environments, SceneEnvironment } from '../src/scene/environment';
+import { ViewSky } from '../src/scene/view-sky';
 
 const makeView = () => ({
+	sky: new ViewSky(identity(), identity()),
 	entity: NIL_ID,
 	planes: new Float32Array(FRUSTUM_PLANE_FLOATS),
 	layers: 1,
@@ -42,6 +47,100 @@ const snapshot = (world: World) => {
 };
 
 describe('Camera environment', () => {
+	it('blends only matching sky layers and stops at the first opaque region', async () => {
+		await using world = await createWorld()
+			.addPlugin(Graphics)
+			.addPlugin(Transforms3)
+			.addPlugin(Geometry3)
+			.build();
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([Skybox3], (sky) => {
+				sky.asset = 1;
+				sky.intensity = 0.8;
+			});
+			commands.spawn(
+				[Environment3, EnvironmentVolume3, Position3, Sphere3, RenderLayers, Skybox3],
+				(region, volume, position, sphere, layers, sky) => {
+					region.priority = 2;
+					region.weight = 1;
+					volume.blendDistance = 2;
+					position.x = 2;
+					sphere.radius = layers.mask = sky.intensity = 1;
+					sky.asset = 2;
+				}
+			);
+			// A deactivated camera retains its private background.
+			commands.spawn([PerspectiveCamera3, Environment3, Skybox3], (_, region, sky) => {
+				region.priority = 5;
+				region.weight = sky.asset = 1;
+			});
+			commands.spawn([Environment3, Skybox3, Hidden], (region, sky) => {
+				region.priority = 6;
+				region.weight = sky.asset = 1;
+			});
+			commands.spawn([Environment3, Skybox3], (region, sky) => {
+				region.priority = 7;
+				region.weight = 1;
+				sky.asset = 99;
+			});
+		});
+
+		const images = [1, 2].map(() => ({ cube: false, images: [], released: false }));
+		const scene = new SceneEnvironment({ revision: 1, get: (id) => images[id - 1] });
+		const camera = makeView();
+		const rows = environments.resolve(world);
+		const access = environmentAccess.resolve(world);
+		const update = () => scene.update(camera, rows, access);
+		const { sky } = camera;
+
+		update();
+		expect(sky.count).toBe(2);
+		expect(sky.blended).toBe(true);
+		expect(sky.layers[0].image).toBe(images[1]);
+		expect(sky.layers[0].data[7]).toBe(0.5);
+		expect(sky.layers[1].image).toBe(images[0]);
+
+		camera.view[Offset.Eye] = 2;
+		update();
+		expect(sky.count).toBe(1);
+		expect(sky.blended).toBe(false);
+		expect(sky.layers[0].image).toBe(images[1]);
+		expect(sky.layers[1].image).toBeUndefined();
+
+		camera.layers = 2;
+		update();
+		expect(sky.layers[0].image).toBe(images[0]);
+		expect(sky.layers[0].data[3]).toBeCloseTo(0.8);
+	});
+
+	it('keeps sky rays independent of camera position and updates them on lens changes', () => {
+		const camera = identity();
+		const projection = identity();
+		const sky = new ViewSky(camera, projection);
+		const image = { cube: false, images: [], released: false };
+		const update = () => {
+			sky.reset();
+			sky.add(image, 1, 1);
+		};
+
+		update();
+		const layer = sky.layers[0];
+		expect(layer.data[0]).toBe(0);
+		expect(layer.data[5]).toBe(0);
+		expect(layer.data[10]).toBe(-1);
+		const revision = layer.revision;
+
+		camera[12] = 100;
+		update();
+		expect(layer.revision).toBe(revision);
+		perspective(projection, 2, Math.PI / 2, 0.1, 100);
+		update();
+		expect(layer.revision).toBe(revision + 1);
+		expect(layer.data[0]).toBeCloseTo(2);
+		expect(layer.data[5]).toBeCloseTo(1);
+	});
+
 	it('clears removed fog on a stationary camera and skips unchanged uploads', async () => {
 		await using world = await createWorld().addPlugin(Graphics).build();
 

@@ -2,6 +2,7 @@ import { assert } from '@dark-star/ecs';
 import type { Color3 } from '@dark-star/graphics';
 
 import { modelAnimations } from '../animation/baked-bones';
+import type { SkyImage } from '../loaders/sky';
 import { identity, normalTransform, type Matrix } from '../matrix';
 import {
 	AlphaMode,
@@ -14,6 +15,7 @@ import {
 } from '../model';
 import { visitPrimitives } from '../model-traversal';
 import type { SpriteBatches } from '../scene/sprite-batches';
+import type { ViewSky } from '../scene/view-sky';
 import type { DirectionalShadows } from '../shadows/directional-shadows';
 import { instanceLayouts, type InstanceLayout } from './instance-layout';
 
@@ -190,6 +192,7 @@ export interface Frame {
 }
 
 export interface ViewFrame {
+	readonly sky?: ViewSky;
 	readonly shadows?: DirectionalShadows;
 	readonly view: Float32Array<ArrayBuffer>;
 	readonly viewFloats: number;
@@ -238,6 +241,7 @@ export interface GraphicsBackend extends Disposable {
 	draw(frame: Frame): boolean;
 	releaseView(view: ViewFrame): void;
 	releaseSpriteTexture?(texture: TextureAsset): void;
+	releaseSky?(sky: SkyImage): void;
 	release(model: ModelAsset): void;
 }
 

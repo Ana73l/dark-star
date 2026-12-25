@@ -1,4 +1,3 @@
-import { assert } from '@dark-star/ecs';
 import type { AutoLodLevel, LodLevel } from '@dark-star/graphics';
 
 import { modelAnimations } from '../animation/baked-bones';
@@ -19,29 +18,61 @@ import {
 	skinAttributes,
 	type SkinStreams
 } from './skin-lods';
-import { compactGeometry, loadReorderMesh, optimizeVertexCache } from './vertex-cache';
+import { Simplifier } from './simplification/simplifier';
+import { positionRemap } from './simplification/topology';
+import { compactGeometry, optimizeVertexCache } from './vertex-cache';
 
 const POSITION_SIZE = 3;
 const TRIANGLE_SIZE = 3;
+
+/** Upper bound on the error budget as a fraction of the longest primitive extent. */
 const MAX_RELATIVE_ERROR = 0.125;
+
+/** Nominal pixel budget converted to a relative error using the projected diameter. */
 const PIXEL_ERROR = 2;
-// Poses sample a subset of the motion. Reserve a tighter error budget for
-// bends between samples, including those on an otherwise flat surface.
+
+/** Tighter budget for skinned surfaces because a joint may bend between sampled poses. */
 const SKIN_PIXEL_ERROR = 0.25;
+
+/** Base relative error for distance thresholds, scaled inversely with the target ratio. */
 const DISTANCE_ERROR = 0.01;
+
+/** Largest projected diameter in pixels at which eligible opaque meshes may relax seams. */
 const SMALL_DIAMETER = 48;
+
+/** Projected diameter in pixels at which the appearance weight drops a second time. */
 const DISTANT_DIAMETER = 16;
+
+/** Minimum number of eligible triangles across the model before relaxing attribute seams. */
 const MIN_SEAM_REDUCTION_TRIANGLES = 512;
 
-// Packed position already contributes to the geometric error. Include normals,
-// both UV sets and RGBA in the appearance error without deinterleaving the buffer.
-const ATTRIBUTE_WEIGHTS = [0, 0, 0, 0.5, 0.5, 0.5, 1, 1, 1, 1, 1, 1, 1, 1];
-const SMALL_WEIGHTS = ATTRIBUTE_WEIGHTS.map((weight) => weight * 0.5);
-const DISTANT_WEIGHTS = ATTRIBUTE_WEIGHTS.map((weight) => weight * 0.25);
+/**
+ * Channel scales in packed vertex order for position, normal, UV0, UV1 and RGBA.
+ * The position scales are zero because the face planes already measure geometry.
+ */
+const ATTRIBUTE_WEIGHTS = [0, 0, 0, 0.25, 0.25, 0.25, 1, 1, 1, 1, 1, 1, 1, 1];
 
+/**
+ * Counts the triangle corners in an indexed or expanded primitive.
+ *
+ * @param primitive - Packed source geometry before reduction.
+ * @returns Index count, or vertex count when each row represents one corner.
+ */
 const indexCount = (primitive: ModelPrimitive): number =>
 	primitive.indices?.count ?? primitive.vertexCount;
 
+/**
+ * Checks whether the reducer can preserve a primitive's deformation data.
+ *
+ * @remarks
+ * A skinned primitive needs both influence streams and a baked palette to
+ * evaluate motion. Primitives with morph targets keep their source geometry
+ * because their per-vertex deltas would need the same remapping as the mesh.
+ *
+ * @param primitive - Source geometry and any deformation streams.
+ * @param hasPalette - Whether the mesh has a palette in the baked animation.
+ * @returns Whether the primitive has multiple triangles and supported streams.
+ */
 const canSimplify = (primitive: ModelPrimitive, hasPalette: boolean): boolean => {
 	if (primitive.morphTargets.length || indexCount(primitive) <= TRIANGLE_SIZE) {
 		return false;
@@ -53,10 +84,19 @@ const canSimplify = (primitive: ModelPrimitive, hasPalette: boolean): boolean =>
 };
 
 /**
- * Weld identical corners so triangle soup and expanded flat-shaded geometry
- * have adjacency. At each position keep separate representatives for seams
- * in the normals, UVs, colors or skinning. Lock coincident corners with
- * different influences even when distant levels relax appearance seams.
+ * Combines matching vertex rows while preserving attribute seams.
+ *
+ * @remarks
+ * Expanded triangle lists can repeat a row for every face. Starting from the
+ * shared position key, the search compares normals, both UV sets, color and
+ * any skin influences. Different attributes keep separate rows. Conflicting
+ * influences also lock the point because the rows can move apart during animation.
+ *
+ * @param vertices - Interleaved source rows in the renderer's packed layout.
+ * @param representatives - Copy of the position keys, rewritten in place to
+ * refer to the first row with matching attributes at each position.
+ * @param skin - Optional joint indices and weights in source vertex order.
+ * @returns A mask of rows with conflicting influences, or `null` if none were found.
  */
 const weld = (vertices: Float32Array, representatives: Uint32Array, skin?: SkinStreams) => {
 	const next = new Uint32Array(representatives.length);
@@ -95,7 +135,15 @@ const weld = (vertices: Float32Array, representatives: Uint32Array, skin?: SkinS
 	return locks;
 };
 
-/** Rebuild the triangle order against the welded vertices, including non-indexed input. */
+/**
+ * Maps the original triangle corners to their welded vertex rows.
+ *
+ * @param model - Owner of the primitive's source index buffer.
+ * @param primitive - Indexed or expanded triangle geometry.
+ * @param representatives - Writable mapping from original rows to welded rows.
+ * @returns A mutable triangle list in draw order. Expanded geometry reuses
+ * `representatives` directly because each source row already describes one corner.
+ */
 const triangleIndices = (
 	model: ModelAsset,
 	primitive: ModelPrimitive,
@@ -118,9 +166,16 @@ const triangleIndices = (
 };
 
 /**
- * A new level costs a selection per instance even when it saves very little
- * geometry. Keep stricter seams for low-poly assets. Count across primitives
- * because a model with many materials still shares one LOD decision.
+ * Counts the corners that can participate in automatic LOD generation.
+ *
+ * @remarks
+ * Material boundaries can split a detailed model into many small primitives.
+ * The combined count determines whether the model has enough geometry to
+ * justify relaxing attribute seams at small projected sizes.
+ *
+ * @param model - Source asset containing the complete set of meshes.
+ * @param palettes - Baked palette offsets grouped by mesh index, when available.
+ * @returns Total index count across eligible primitives, including expanded faces.
  */
 const eligibleIndices = (model: ModelAsset, palettes?: Map<number, Set<number>>): number => {
 	let indices = 0;
@@ -136,58 +191,96 @@ const eligibleIndices = (model: ModelAsset, palettes?: Map<number, Set<number>>)
 };
 
 /**
- * Allow collapses across attribute seams only when the projected model is small.
- * The geometric error budget and open borders still constrain every collapse.
- * A distance threshold alone says nothing about the size of the image on screen.
+ * Chooses the seam policy and appearance weight for a reduction target.
+ *
+ * @remarks
+ * Only a screen-space threshold bounds the model's size in the image.
+ * Distance-based levels therefore keep strict seams at every distance.
+ * Relaxing a seam still leaves the geometric and skinning checks in force.
+ *
+ * @param target - Projected diameter in pixels or distance in world units.
+ * @param relaxSeams - Whether model complexity and the material allow relaxation.
+ * @returns Seam permissions and the multiplier applied to appearance differences.
  */
-const simplification = (
-	target: AutoLodLevel,
-	relaxSeams: boolean,
-	motion?: ReturnType<typeof skinAttributes>
-) => {
+const simplification = (target: AutoLodLevel, relaxSeams: boolean) => {
 	const diameter = target.maxProjectedDiameter;
 	const permissive = relaxSeams && diameter !== undefined && diameter <= SMALL_DIAMETER;
-	let weights = ATTRIBUTE_WEIGHTS;
-	if (permissive) {
-		weights = diameter <= DISTANT_DIAMETER ? DISTANT_WEIGHTS : SMALL_WEIGHTS;
-	}
+	const appearanceWeight = !permissive ? 1 : diameter <= DISTANT_DIAMETER ? 0.25 : 0.5;
 
+	return { appearanceWeight, permissive };
+};
+
+/**
+ * Pairs each vertex channel with its contribution to the reduction cost.
+ *
+ * @remarks
+ * Rigid meshes reuse the interleaved buffer with zero position weights because
+ * the face planes already measure geometry. When poses are available, the
+ * sampled buffer begins with appearance channels and ends with XYZ displacements
+ * for each pose. Its weights must follow that same ordering.
+ *
+ * @param vertices - Packed geometry in source row order.
+ * @param motion - Optional appearance and displacement data from `skinAttributes`.
+ * @returns Attribute values, row stride, appearance width and per-channel weights.
+ */
+const attributes = (vertices: Float32Array, motion?: ReturnType<typeof skinAttributes>) => {
 	if (motion) {
-		// Distant levels may relax appearance seams, but still need to bend.
-		weights = weights.slice(POSITION_SIZE, POSITION_SIZE + motion.appearance);
+		const weights = ATTRIBUTE_WEIGHTS.slice(POSITION_SIZE, POSITION_SIZE + motion.appearance);
 		while (weights.length < motion.stride) {
 			weights.push(motion.weight);
 		}
+
+		return {
+			values: motion.attributes,
+			stride: motion.stride,
+			appearance: motion.appearance,
+			weights
+		};
 	}
 
-	return { weights, permissive };
+	return {
+		values: vertices,
+		stride: VERTEX_FLOATS,
+		appearance: VERTEX_FLOATS,
+		weights: ATTRIBUTE_WEIGHTS
+	};
 };
 
 /**
  * @internal
  *
- * Simplify each eligible primitive from the original mesh once per requested ratio.
- * The base model owns all generated levels. They share its materials, textures,
- * node hierarchy and conservative bounds, and reuse unchanged primitives.
- * Baked skins reuse one set of displacement attributes across levels. Primitives
- * with morph targets and skins without a matching palette retain their source data.
+ * Generates progressively simpler geometry for a model during asset loading.
  *
- * @returns Only levels that reduce geometry relative to the preceding level.
+ * @remarks
+ * Each eligible primitive has one reducer. The requested ratios refer to its
+ * original triangle count, while each reduction starts from the preceding
+ * level. A primitive that cannot shrink keeps its last geometry. A target
+ * is omitted when no primitive changes, so level selection skips redundant
+ * thresholds.
+ *
+ * Generated models share the node hierarchy, materials, textures and bounds
+ * of the base asset. New vertex and index buffers belong to the generated
+ * chain. Skinned primitives use sampled poses during reduction and retain
+ * the surviving vertices' original influences. Blended primitives preserve
+ * triangle order when their vertices are compacted.
+ *
+ * @param model - Decoded or procedural model, with any requested bone animation
+ * already baked so its poses are available to the reducer.
+ * @param targets - Validated levels in decreasing order of triangle ratio,
+ * using either projected diameters or distances throughout the chain.
+ * @returns Generated models with their original thresholds, or an empty array
+ * when no target yields a smaller mesh.
  */
-export const generateLods = async (
+export const generateLods = (
 	model: ModelAsset,
 	targets: readonly AutoLodLevel[]
-): Promise<LodLevel<ModelAsset>[]> => {
+): LodLevel<ModelAsset>[] => {
 	const animation = modelAnimations.get(model);
 	const palettes = animation && meshPalettes(model, animation);
 	const eligible = eligibleIndices(model, palettes);
 	if (!targets.length || !eligible) {
 		return [];
 	}
-
-	const { MeshoptSimplifier: simplifier } = await import('meshoptimizer/simplifier');
-	assert(simplifier.supported, 'Automatic LOD generation requires WebAssembly');
-	const [, reorder] = await Promise.all([simplifier.ready, loadReorderMesh()]);
 
 	const buffers = model.buffers.slice();
 	const levels = targets.map(() => ({
@@ -211,7 +304,8 @@ export const generateLods = async (
 				bytes.byteOffset,
 				primitive.vertexCount * VERTEX_FLOATS
 			);
-			const remap = simplifier.generatePositionRemap(vertices, VERTEX_FLOATS);
+			const points = positionRemap(vertices);
+			const remap = points.slice();
 			const { joints, weights: influences } = primitive;
 			const skin = joints && influences && { joints, weights: influences };
 			const locks = weld(vertices, remap, skin);
@@ -220,6 +314,13 @@ export const generateLods = async (
 			const motion =
 				skin && animation && offsets && skinAttributes(vertices, skin, animation, offsets);
 			const pixelError = skin ? SKIN_PIXEL_ERROR : PIXEL_ERROR;
+			const simplifier = new Simplifier(
+				vertices,
+				indices,
+				points,
+				locks,
+				attributes(vertices, motion)
+			);
 			let current = primitive;
 
 			for (const [index, target] of targets.entries()) {
@@ -231,36 +332,16 @@ export const generateLods = async (
 					target.maxProjectedDiameter !== undefined
 						? pixelError / target.maxProjectedDiameter
 						: (DISTANCE_ERROR * (pixelError / PIXEL_ERROR)) / target.ratio;
-				const { weights, permissive } = simplification(
-					target,
-					relaxSeams && alpha === AlphaMode.Opaque,
-					motion
-				);
+				const reduced = simplifier.reduce({
+					target: triangles * TRIANGLE_SIZE,
+					error: Math.min(error, MAX_RELATIVE_ERROR),
+					...simplification(target, relaxSeams && alpha === AlphaMode.Opaque)
+				});
 
-				// Ignore vertices made unreachable by welding. Otherwise their coincident
-				// positions look like extra seams and can prevent every edge collapse.
-				const [reduced] = simplifier.simplifyWithAttributes(
-					indices,
-					vertices,
-					VERTEX_FLOATS,
-					motion?.attributes ?? vertices,
-					motion?.stride ?? VERTEX_FLOATS,
-					weights,
-					locks,
-					triangles * TRIANGLE_SIZE,
-					Math.min(error, MAX_RELATIVE_ERROR),
-					permissive ? ['Sparse', 'LockBorder', 'Permissive'] : ['Sparse', 'LockBorder']
-				);
-
-				if (reduced.length && reduced.length < indexCount(current)) {
-					let streams =
-						reorder && alpha !== AlphaMode.Blend
-							? optimizeVertexCache(vertices, reduced, reorder)
-							: undefined;
-					if (!streams) {
-						const [order, count] = simplifier.compactMesh(reduced);
-						streams = compactGeometry(vertices, reduced, order, count);
-					}
+				if (reduced) {
+					const optimized =
+						alpha !== AlphaMode.Blend && optimizeVertexCache(vertices, reduced);
+					const streams = optimized || compactGeometry(vertices, reduced);
 
 					current = bindGeometry(
 						{

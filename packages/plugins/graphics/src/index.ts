@@ -24,6 +24,7 @@ export * from './assets/loaders';
 export { resolveLods, type AutoLodLevel, type LodLevel, type LodThreshold } from './assets/lods';
 export * from './assets/material';
 export * from './assets/mesh';
+export * from './assets/sky';
 export * from './assets/sprite';
 
 export * from './geometry/geometry';

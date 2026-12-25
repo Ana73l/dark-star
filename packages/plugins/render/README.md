@@ -7,11 +7,11 @@ Draw 2D sprites and 3D meshes from [`@dark-star/ecs`](https://github.com/Ana73l/
 Install the renderer with its peer dependencies. A project that already uses `@dark-star/ecs` can add the remaining packages together.
 
 ```sh
-npm install @dark-star/render @dark-star/assets @dark-star/graphics @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3 meshoptimizer@^1.3.0
+npm install @dark-star/render @dark-star/assets @dark-star/graphics @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3
 ```
 
 ```sh
-pnpm add @dark-star/render @dark-star/assets @dark-star/graphics @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3 meshoptimizer@^1.3.0
+pnpm add @dark-star/render @dark-star/assets @dark-star/graphics @dark-star/spatial @dark-star/geometry2 @dark-star/geometry3 @dark-star/transforms2 @dark-star/transforms3
 ```
 
 Import each component or resource from the package that defines it. The renderer uses `@dark-star/spatial` internally even when the world has no spatial index.
@@ -398,6 +398,31 @@ await world.execute([EntityCommands], (commands) => {
 
 Attach or detach `ActiveCamera` to switch views at runtime. Visibility, model LODs, and transparent sorting are evaluated for each viewport. Models, textures, and materials are shared across views.
 
+## Sky backgrounds
+
+In a world with the renderer and an active 3D camera, load a [sky texture](../graphics/README.md#sky-textures) and spawn a `Skybox3`. Both WebGL2 and WebGPU draw the sky behind opaque geometry and before transparent surfaces.
+
+```js
+import { Assets } from '@dark-star/assets/ecs';
+import { EntityCommands, write } from '@dark-star/ecs';
+import { panorama, Skybox3 } from '@dark-star/graphics';
+
+const forest = panorama('/skies/forest.jpg');
+
+await world.execute([write(Assets), EntityCommands], async (assets, commands) => {
+	const ids = await assets.preload({ forest });
+
+	commands.spawn([Skybox3], (sky) => {
+		sky.asset = ids.forest;
+		sky.intensity = 1;
+	});
+});
+```
+
+Use a 2:1 panorama or six equally sized square cubemap faces. The renderer samples standard bitmap images in sRGB. `intensity` scales the linear color of the sky independently of ambient lighting.
+
+Moving a camera leaves the sky at the horizon. Rotate the sky entity with `Rotation3`, filter it with `RenderLayers`, or attach a sky directly to a camera for a private background. Use `Environment3` and `EnvironmentVolume3` to fade between skies. Hidden or unloaded skies leave lower layers visible, with `clearColor` behind them.
+
 ## Lighting and fog
 
 The renderer resolves lighting and fog independently for each camera on WebGPU and WebGL2. Pair `Light3` with one of these components.
@@ -528,7 +553,7 @@ When loading a rigid, indexed glTF mesh, the renderer tests a triangle order tha
 
 ### Automatic geometry reduction
 
-Use `.autoLods()` to generate simpler geometry once per loaded asset. The renderer imports the WebAssembly simplifier from `meshoptimizer` on demand. Every instance uses the base `Mesh.asset` ID, and unloading that asset releases the generated levels.
+Use `.autoLods()` to generate simpler geometry once per loaded asset. The renderer progressively reduces each mesh during loading, then selects an existing level for each camera during rendering. Every instance uses the base `Mesh.asset` ID, and unloading that asset releases the generated levels.
 
 ```js
 import { mesh, model } from '@dark-star/graphics';
@@ -559,7 +584,7 @@ const archer = model('/models/archer.glb')
 	.clips({ idle: 'Idle', walk: 'Walk', draw: 'DrawBow' });
 ```
 
-At load time, the renderer selects up to four representative poses per skinned primitive. It combines vertex displacement from the rest pose with geometry and appearance in a single simplification pass per level. Each pose adds three displacement channels regardless of the number of joints. Each remaining vertex keeps its original joint indices and weights. Skinned primitives without a baked animation and primitives with morph targets retain their original geometry.
+At load time, the renderer selects up to four representative poses per skinned primitive. It considers how each vertex moves from its rest pose alongside the shape and appearance of the original surface. Each pose adds three displacement channels regardless of the number of joints. Each remaining vertex keeps its original joint indices and weights. Skinned primitives without a baked animation and primitives with morph targets retain their original geometry.
 
 Generated levels share the original animation samples. An explicit static alternative displays a fixed pose. The renderer skips alternatives with their own baked animations because their joint and frame addresses belong to a different model.
 

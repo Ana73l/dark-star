@@ -184,6 +184,7 @@ describe('automatic levels for skinned models', () => {
 	it('keeps bending vertices, appearance and all four influences in the final fetch order', async () => {
 		sheet();
 		using assets = new AssetManager('https://example.test/');
+		vi.stubGlobal('WebAssembly', undefined);
 		const release = vi.fn();
 		const { models, lods } = registerRenderAssets(assets, release, () => false);
 		const { actor } = await assets.preload({
@@ -332,6 +333,6 @@ describe('automatic levels for skinned models', () => {
 		const modified = { ...source, meshes: [{ primitives: [primitive] }] };
 		modelAnimations.set(modified, modelAnimations.get(source)!);
 
-		expect(await generateLods(modified, [{ distance: 25, ratio: 0.2 }])).toEqual([]);
+		expect(generateLods(modified, [{ distance: 25, ratio: 0.2 }])).toEqual([]);
 	});
 });

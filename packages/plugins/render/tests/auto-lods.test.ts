@@ -28,6 +28,7 @@ afterEach(() => {
 describe('automatic levels of detail', () => {
 	it('compacts rigid geometry while preserving its attributes, materials and unchanged parts', async () => {
 		using assets = new AssetManager();
+		vi.stubGlobal('WebAssembly', undefined);
 		const release = vi.fn();
 		const { models, lods } = registerRenderAssets(assets, release, () => false);
 		const descriptor = mesh().sphere().quad({}, unlit()).autoLods().build();
@@ -145,9 +146,9 @@ describe('automatic levels of detail', () => {
 			const { id } = await assets.preload({ id: mesh().add(tiles, unlit()).build() });
 			const source = models.get(id)!;
 			const ratio = 0.05;
-			const near = await generateLods(source, [{ maxProjectedDiameter: 128, ratio }]);
-			const distance = await generateLods(source, [{ distance: 100, ratio }]);
-			const far = await generateLods(source, [{ maxProjectedDiameter: 16, ratio }]);
+			const near = generateLods(source, [{ maxProjectedDiameter: 128, ratio }]);
+			const distance = generateLods(source, [{ distance: 100, ratio }]);
+			const far = generateLods(source, [{ maxProjectedDiameter: 16, ratio }]);
 
 			expect(near).toHaveLength(0);
 			expect(distance).toHaveLength(0);
@@ -163,7 +164,7 @@ describe('automatic levels of detail', () => {
 					materials: [source.materials[0], { ...source.materials[0], alphaMode }],
 					materialSlots: Uint32Array.of(1)
 				};
-				const protectedLevels = await generateLods(transparent, [
+				const protectedLevels = generateLods(transparent, [
 					{ maxProjectedDiameter: 16, ratio }
 				]);
 				expect(protectedLevels).toHaveLength(0);
@@ -199,7 +200,7 @@ describe('automatic levels of detail', () => {
 				morphTargets: [{ position: new Float32Array(geometry.vertexCount * 3) }]
 			}
 		];
-		const levels = await generateLods({ ...source, meshes: [{ primitives }] }, [
+		const levels = generateLods({ ...source, meshes: [{ primitives }] }, [
 			{ distance: 10, ratio: 0.5 }
 		]);
 		expect(levels).toEqual([]);

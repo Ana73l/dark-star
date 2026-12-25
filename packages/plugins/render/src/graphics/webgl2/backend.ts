@@ -1,6 +1,7 @@
 import { assert } from '@dark-star/ecs';
 
 import { modelAnimations, type BakedBones } from '../../animation/baked-bones';
+import type { SkyImage } from '../../loaders/sky';
 import { IndexFormat, type ModelAsset, type ModelPrimitive, type TextureAsset } from '../../model';
 import { ShadowPass } from '../../shadows/directional-shadows';
 import type { RenderOptions } from '../../render-options';
@@ -39,6 +40,7 @@ import { ViewProfiles, type ViewFeatures } from '../view-features';
 import { DrawCommands, type InstancedMultiDraw } from './multi-draw';
 import { GL_TEXTURE_NAMES, glScreenFragment, glScreenVertex, webGlShaders } from './shaders';
 import { GlShadowMap, SHADOW_BINDING, SHADOW_UNIT } from './shadow-map';
+import { GlSky } from './sky';
 import { GlSprites, glSpriteFragment, glSpriteVertex } from './sprites';
 import { GlTimer } from './timer';
 
@@ -193,12 +195,27 @@ const checkLink = (gl: WebGL2RenderingContext, program: WebGLProgram): void => {
 	}
 };
 
+/** Fullscreen passes use their program immediately, without a fallback variant. */
+const linkChecked = (gl: WebGL2RenderingContext, vertex: string, fragment: string): WebGLProgram => {
+	const program = link(gl, vertex, fragment);
+
+	try {
+		checkLink(gl, program);
+
+		return program;
+	} catch (error) {
+		gl.deleteProgram(program);
+		throw error;
+	}
+};
+
 class WebGlBackend implements GraphicsBackend {
 	readonly #clearColor;
 	readonly #directClear;
 	readonly #timer?: GlTimer;
 	#shadowTimer?: GlTimer;
 	#shadowDrawn = false;
+	#sky?: GlSky;
 	#sprites?: GlSprites;
 
 	readonly #models = new Map<ModelAsset, GlModel>();
@@ -296,14 +313,7 @@ class WebGlBackend implements GraphicsBackend {
 		this.#frontFace = gl.CCW;
 		this.#depthAttachments = [gl.DEPTH_ATTACHMENT];
 
-		this.#screen = link(gl, glScreenVertex, glScreenFragment);
-
-		try {
-			checkLink(gl, this.#screen);
-		} catch (error) {
-			gl.deleteProgram(this.#screen);
-			throw error;
-		}
+		this.#screen = linkChecked(gl, glScreenVertex, glScreenFragment);
 
 		this.#view = createBuffer(gl);
 		const framebuffer = gl.createFramebuffer();
@@ -385,7 +395,8 @@ class WebGlBackend implements GraphicsBackend {
 		this.#shadowDrawn = false;
 		for (const view of frame.views) {
 			this.#prepareView(view);
-			opaque &&= view.transparent.length === 0;
+			// Partial skies blend in the linear framebuffer before sRGB presentation.
+			opaque &&= view.transparent.length === 0 && !view.sky?.blended;
 		}
 
 		if (this.#shadowDrawn) {
@@ -432,8 +443,7 @@ class WebGlBackend implements GraphicsBackend {
 		}
 		if (frame.sprites?.count) {
 			if (!this.#sprites) {
-				const program = link(gl, glSpriteVertex, glSpriteFragment);
-				checkLink(gl, program);
+				const program = linkChecked(gl, glSpriteVertex, glSpriteFragment);
 				this.#sprites = new GlSprites(gl, program, this.#textureStorage, this.#maxTextureSize);
 			}
 
@@ -552,6 +562,15 @@ class WebGlBackend implements GraphicsBackend {
 		view.shadows?.bind(frame.shadows!);
 		this.#drawOpaque(view, direct);
 
+		if (frame.sky?.count) {
+			this.#sky ??= new GlSky(gl, linkChecked);
+			this.#setCullBack(false);
+			this.#boundVao = undefined;
+			this.#boundProgram = undefined;
+			this.#boundTextures[0] = undefined;
+			this.#sky.draw(frame.sky, direct);
+		}
+
 		if (frame.transparent.length !== 0) {
 			gl.enable(gl.BLEND);
 			gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -592,6 +611,10 @@ class WebGlBackend implements GraphicsBackend {
 		gl.bindTexture(gl.TEXTURE_2D, this.#color);
 		this.#boundTextures[0] = undefined;
 		gl.drawArrays(gl.TRIANGLES, 0, 3);
+	}
+
+	public releaseSky(image: SkyImage): void {
+		this.#sky?.release(image);
 	}
 
 	public releaseSpriteTexture(texture: TextureAsset): void {
@@ -658,6 +681,7 @@ class WebGlBackend implements GraphicsBackend {
 	}
 
 	public [Symbol.dispose](): void {
+		this.#sky?.[Symbol.dispose]();
 		this.#sprites?.[Symbol.dispose]();
 		this.#timer?.[Symbol.dispose]();
 		this.#shadowTimer?.[Symbol.dispose]();

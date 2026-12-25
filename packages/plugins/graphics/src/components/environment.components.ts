@@ -1,7 +1,7 @@
-import { component, f32, i32 } from '@dark-star/ecs';
+import { component, f32, i32, u32 } from '@dark-star/ecs';
 
 /**
- * Groups the lighting and fog settings that contribute to a camera's environment.
+ * Groups the sky, lighting and fog settings that contribute to a camera's environment.
  *
  * @remarks
  * Attach effects such as {@link AmbientLight3} and {@link Fog3} to the same entity.
@@ -37,4 +37,24 @@ export const EnvironmentVolume3 = component({ blendDistance: f32 }).meta({
 	displayName: '3D Environment Volume',
 	name: '@dark-star/graphics/EnvironmentVolume3',
 	description: 'Sets the distance over which an environment fades outside its boundary.'
+});
+
+/**
+ * Draws a distant background from a {@link panorama} or {@link cubemap} asset.
+ *
+ * @remarks
+ * Assign the loaded asset ID to `asset`. Set `intensity` to `1` for the
+ * original brightness or `0` for black. The multiplier acts on linear RGB
+ * and does not change the illumination of surfaces.
+ *
+ * A standalone sky applies to the whole world. Add `Rotation3` to orient
+ * it, {@link RenderLayers} to restrict its cameras, or {@link Environment3}
+ * to control priority and blending. A sky on a camera overrides its background
+ * without inheriting the camera's rotation. Attaching {@link Hidden} removes
+ * only the sky contribution from the environment.
+ */
+export const Skybox3 = component({ asset: u32, intensity: f32 }).meta({
+	displayName: '3D Skybox',
+	name: '@dark-star/graphics/Skybox3',
+	description: 'Displays a panorama or cubemap behind the scene at a chosen brightness.'
 });

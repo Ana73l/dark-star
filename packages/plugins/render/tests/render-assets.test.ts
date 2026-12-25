@@ -1,5 +1,7 @@
 import { AssetManager } from '@dark-star/assets';
-import { box, geometry, material, mesh, model, sprite, spriteSheet, texture, unlit } from '@dark-star/graphics';
+import {
+	box, cubemap, geometry, material, mesh, model, panorama, sprite, spriteSheet, texture, unlit
+} from '@dark-star/graphics';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { prepareModel } from '../src/graphics/frame';
@@ -14,10 +16,57 @@ afterEach(() => {
 });
 
 describe('native render assets', () => {
+	it('checks sky dimensions before publication and releases the sky independently of its images', async () => {
+		using assets = new AssetManager(base);
+		const release = vi.fn();
+		const { skies } = registerRenderAssets(assets, vi.fn(), supportsBlocks, {
+			releaseSky: release
+		});
+		const close = vi.fn();
+		vi.stubGlobal('fetch', async (url: URL) => new Response(url.pathname));
+		vi.stubGlobal('createImageBitmap', async (blob: Blob) => {
+			const path = await blob.text();
+			const height = path.endsWith('small.png') ? 16 : 32;
+
+			return { width: path.endsWith('wide.png') ? 64 : height, height, close };
+		});
+
+		const face = texture('face.png');
+		const faces = {
+			positiveX: face, negativeX: face, positiveY: face,
+			negativeY: face, positiveZ: face, negativeZ: face
+		};
+		const ids = assets.register({
+			invalid: panorama(face),
+			mismatch: cubemap({ ...faces, positiveY: 'small.png' }),
+			rectangle: cubemap({ ...faces, negativeX: 'wide.png' }),
+			cube: cubemap(faces),
+			front: sprite(face)
+		});
+		await assets.preload([ids.front, ids.cube]);
+		await expect(assets.load(ids.invalid)).rejects.toThrow('2:1');
+		for (const id of [ids.mismatch, ids.rectangle]) {
+			await expect(assets.load(id)).rejects.toThrow('equally sized squares');
+			expect(skies.get(id)).toBeUndefined();
+		}
+
+		const cube = skies.get(ids.cube)!;
+		expect(cube.images[0]).toBe(cube.images[5]);
+		close.mockClear();
+		assets.unload(ids.cube);
+		expect(release).toHaveBeenCalledWith(cube);
+		expect(cube.released).toBe(true);
+		expect(close).not.toHaveBeenCalled();
+		assets.unload(ids.front);
+		expect(close).toHaveBeenCalledOnce();
+	});
+
 	it('checks sheet extents after decoding and keeps the image live for the remaining frames', async () => {
 		using assets = new AssetManager(base);
 		const release = vi.fn();
-		const { sprites } = registerRenderAssets(assets, vi.fn(), supportsBlocks, undefined, release);
+		const { sprites } = registerRenderAssets(assets, vi.fn(), supportsBlocks, {
+			releaseTexture: release
+		});
 		const image = { width: 32, height: 24, close: vi.fn() };
 		const fetch = vi.fn(async () => new Response('image'));
 		vi.stubGlobal('fetch', fetch);

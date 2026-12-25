@@ -81,7 +81,11 @@ export interface RenderPlugin extends Plugin {
  * Each camera queries its own light frustums, including off-screen casters.
  * Order changes to light transforms and shadow quality before `prepare`.
  *
- * Both backends resolve ambient light and atmospheric fog for each active camera
+ * A `Skybox3` displays a panorama or cubemap behind opaque geometry. Attach it
+ * to a camera for a private background, or use `Environment3` to blend skies
+ * as cameras move between regions. The clear color fills uncovered directions.
+ *
+ * Both backends resolve sky, ambient light and atmospheric fog for each active camera
  * during `prepare`. Order weather systems before this point. Register `Geometry3`
  * when using regional environments or bounded fog. Their shapes are independent
  * of the optional mesh visibility index.
@@ -119,6 +123,7 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 			? system(
 					[
 						write(renderer),
+						read(Assets),
 						cameras,
 						environments,
 						environmentAccess,
@@ -128,7 +133,7 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 						read(spatial),
 						write(visibility)
 					],
-					(renderer, cameras, regions, effects, directions, local, settings, index, batch) => {
+					(renderer, _assets, cameras, regions, effects, directions, local, settings, index, batch) => {
 						const queries = renderer.prepare(
 							cameras, regions, effects, directions, local, settings, index.revision
 						);

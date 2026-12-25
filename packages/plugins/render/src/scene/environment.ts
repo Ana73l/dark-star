@@ -1,3 +1,4 @@
+import type { AssetStore } from '@dark-star/assets';
 import { Entity, entityLookup, query, read, type EntityId } from '@dark-star/ecs';
 import { Aabb3, Box3, Sphere3 } from '@dark-star/geometry3';
 import {
@@ -13,9 +14,13 @@ import {
 	FogVolume3,
 	HeightFog3,
 	HemisphereLight3,
+	Hidden,
 	Light3,
 	OrbitCamera3,
-	RenderLayers
+	OrthographicCamera3,
+	PerspectiveCamera3,
+	RenderLayers,
+	Skybox3
 } from '@dark-star/graphics';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 
@@ -26,17 +31,19 @@ import {
 	MAX_FOG_VOLUMES,
 	ViewUniformOffset as Offset
 } from '../graphics/frame';
+import type { SkyImage } from '../loaders/sky';
 import type { CameraView } from './camera-view';
 import { VolumeShape } from './volume-shape';
 
-/** Only environments and local fog participate in collection, regardless of mesh count. */
+/** Only skies, environments and local fog participate, regardless of mesh count. */
 export const environments = query()
-	.withAny(Environment3, FogVolume3)
-	.select(Entity, read(Environment3), read(FogVolume3));
+	.withAny(Environment3, FogVolume3, Skybox3)
+	.select(Entity, read(Environment3), read(FogVolume3), read(Skybox3));
 
 /** Optional effects and boundaries also participate in the scheduler's read dependencies. */
 export const environmentAccess = entityLookup(
 	read(EnvironmentVolume3),
+	read(Skybox3),
 	read(Light3),
 	read(HemisphereLight3),
 	read(AmbientHorizon3),
@@ -56,13 +63,16 @@ export type EnvironmentRows = ReturnType<typeof environments.resolve>;
 export type EnvironmentAccess = ReturnType<typeof environmentAccess.resolve>;
 type EnvironmentView = Pick<
 	CameraView,
-	'entity' | 'layers' | 'planes' | 'view' | 'environmentFloats' | 'viewRevision'
+	'entity' | 'layers' | 'planes' | 'view' | 'environmentFloats' | 'viewRevision' | 'sky'
 >;
 
 interface Region {
 	id: EntityId;
 	priority: number;
 	weight: number;
+	skyOnly: boolean;
+	asset: number;
+	intensity: number;
 }
 
 /** Preserve the original material response in worlds without an ambient light. */
@@ -75,6 +85,7 @@ const FIRST_ENVIRONMENT_FLOAT = Offset.Ray + 3;
  * can invalidate the view uniforms without invalidating visibility or instance data.
  */
 export class SceneEnvironment {
+	readonly #skies?: AssetStore<SkyImage>;
 	readonly #data = new Float32Array(Offset.ExtraDirections);
 	readonly #shape = new VolumeShape();
 	readonly #regions: Region[] = [];
@@ -86,6 +97,10 @@ export class SceneEnvironment {
 	#ambientRemaining = 1;
 	#fogRemaining = 1;
 
+	public constructor(skies?: AssetStore<SkyImage>) {
+		this.#skies = skies;
+	}
+
 	/** Camera overrides consume their effect first. Regions then fill any remaining weight. */
 	public update(view: EnvironmentView, rows: EnvironmentRows, lookup: EnvironmentAccess): void {
 		const data = this.#data;
@@ -96,12 +111,22 @@ export class SceneEnvironment {
 		data[FIRST_ENVIRONMENT_FLOAT] = Number(axis === CameraUp.Z);
 		this.#regionCount = this.#volumeCount = this.#fogCount = 0;
 		this.#ambientRemaining = this.#fogRemaining = 1;
+		const { sky } = view;
+		sky.reset();
+		const override = lookup.get(view.entity, Skybox3);
+		if (override && !lookup.has(view.entity, Hidden)) {
+			const image = this.#skies?.get(override.asset);
+			if (image) {
+				sky.add(image, override.intensity, 1);
+			}
+		}
 		this.#apply(view.entity, 1, lookup);
 
+		let hasSky = false;
 		const x = view.view[Offset.Eye];
 		const y = view.view[Offset.Eye + 1];
 		const z = view.view[Offset.Eye + 2];
-		for (const [count, ids, regions, mist] of rows) {
+		for (const [count, ids, regions, mist, skies] of rows) {
 			for (let row = 0; row < count; row++) {
 				const id = ids[row];
 				const layers = lookup.get(id, RenderLayers);
@@ -109,7 +134,11 @@ export class SceneEnvironment {
 					continue;
 				}
 
-				const region = regions && regions.weight[row] > 0 && !lookup.has(id, ActiveCamera);
+				// Deactivating a camera must never turn its private sky into a global one.
+				const region =
+					(regions ? regions.weight[row] > 0 : !!skies) &&
+					!lookup.has(id, ActiveCamera) &&
+					(!skies || (!lookup.has(id, PerspectiveCamera3) && !lookup.has(id, OrthographicCamera3)));
 				const boundary = region && lookup.get(id, EnvironmentVolume3);
 				const visibleMist = mist && mist.density[row] > 0;
 				let distance = 0;
@@ -132,25 +161,37 @@ export class SceneEnvironment {
 				}
 
 				if (region) {
-					let weight = Math.min(1, regions.weight[row]);
+					let weight = regions ? Math.min(1, regions.weight[row]) : 1;
 					if (boundary && distance > 0) {
 						if (!(distance < boundary.blendDistance)) {
 							continue;
 						}
 						weight *= 1 - distance / boundary.blendDistance;
 					}
-					this.#addRegion(id, regions.priority[row], weight);
+					const entry = this.#addRegion(id, regions?.priority[row] ?? 0, weight, !regions);
+					entry.asset = skies?.asset[row] ?? 0;
+					entry.intensity = skies?.intensity[row] ?? 0;
+					hasSky ||= entry.asset !== 0;
 				}
 			}
 		}
 
 		for (
 			let i = 0;
-			i < this.#regionCount && (this.#ambientRemaining || this.#fogRemaining);
+			i < this.#regionCount && (this.#ambientRemaining || this.#fogRemaining || (hasSky && !sky.complete));
 			i++
 		) {
 			const region = this.#regions[i];
-			this.#apply(region.id, region.weight, lookup);
+			if (region.asset && !sky.complete && !lookup.has(region.id, Hidden)) {
+				const image = this.#skies?.get(region.asset);
+				if (image) {
+					const rotation = lookup.get(region.id, Rotation3);
+					sky.add(image, region.intensity, region.weight, rotation ?? undefined);
+				}
+			}
+			if (!region.skyOnly) {
+				this.#apply(region.id, region.weight, lookup);
+			}
 		}
 
 		this.#publish(view);
@@ -189,9 +230,9 @@ export class SceneEnvironment {
 	}
 
 	/** Reuse the high-water mark of overlapping regions, resolving ties by entity ID. */
-	#addRegion(id: EntityId, priority: number, weight: number): void {
+	#addRegion(id: EntityId, priority: number, weight: number, skyOnly: boolean): Region {
 		let i = this.#regionCount++;
-		const region = this.#regions[i] ?? { id, priority, weight };
+		const region = this.#regions[i] ?? { id, priority, weight, skyOnly, asset: 0, intensity: 0 };
 		while (i > 0) {
 			const previous = this.#regions[i - 1];
 			if (
@@ -205,7 +246,10 @@ export class SceneEnvironment {
 		region.id = id;
 		region.priority = priority;
 		region.weight = weight;
+		region.skyOnly = skyOnly;
 		this.#regions[i] = region;
+
+		return region;
 	}
 
 	/** Blend colors in linear space. A missing effect leaves its full weight available. */

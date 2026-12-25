@@ -217,7 +217,7 @@ const glVertex = `
 	}
 `;
 
-const glSrgb = `
+export const glSrgb = `
 	vec3 encodeSrgb(vec3 color) {
 		vec3 c = clamp(color, 0.0, 1.0);
 		return mix(12.92 * c, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055,

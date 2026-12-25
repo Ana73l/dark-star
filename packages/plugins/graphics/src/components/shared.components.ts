@@ -1,7 +1,7 @@
 import { bool, component, f32, tag, u32 } from '@dark-star/ecs';
 
 /**
- * Hides an entity's {@link Sprite2} or {@link Mesh} from every camera.
+ * Hides an entity's {@link Sprite2}, {@link Mesh} or {@link Skybox3} from every camera.
  *
  * @remarks
  * Attach this tag to hide a renderable and suppress its shadow. Detach it to
@@ -14,7 +14,7 @@ import { bool, component, f32, tag, u32 } from '@dark-star/ecs';
 export const Hidden = tag().meta({
 	displayName: 'Hidden',
 	name: '@dark-star/graphics/Hidden',
-	description: 'Hides sprites, meshes and their shadows from all cameras.'
+	description: 'Hides skies, sprites, meshes and their shadows from all cameras.'
 });
 
 /**

@@ -19,7 +19,6 @@ import {
 } from '../../model';
 import { modelBounds } from '../../model-traversal';
 import { decodeBitmap, fetchFile } from '../texture';
-import { loadReorderMesh } from '../vertex-cache';
 
 import { Accessors } from './accessors';
 import { readDds } from './dds';
@@ -300,7 +299,20 @@ const outputWidths = {
 	[AnimationChannel.Weights]: GltfAccessorWidth.SCALAR
 } as const satisfies Record<AnimationChannel, GltfAccessorWidth>;
 
-/** Resolve the wire format once and preserve shared accessors for timeline compilation. */
+/**
+ * Decodes the animation tracks available for playback and pose sampling.
+ *
+ * @remarks
+ * Channels that reference the same time accessor retain the same array so
+ * timeline compilation can group them for a single key search. Channels
+ * without a target node are skipped.
+ *
+ * @param source - glTF animation containing channel targets and sampler references.
+ * @param reader - Accessor reader shared by the model's meshes and animations.
+ * @returns A clip whose duration in seconds is the latest retained key time.
+ * @throws When a sampler is missing, a channel or interpolation mode is
+ * unsupported, or an accessor has the wrong width for its channel.
+ */
 const animation = (
 	source: NonNullable<GltfDocument['animations']>[number],
 	reader: Accessors
@@ -365,10 +377,25 @@ const animation = (
  * independently of an asset manager.
  */
 export class GltfLoader implements AssetLoader<ModelAsset> {
+	/**
+	 * @private
+	 *
+	 * Shares in-flight requests and decoded external images across models loaded
+	 * by this instance. Each base model holds its references until disposal.
+	 */
 	readonly #images = new ImageCache();
+
+	/**
+	 * @private
+	 *
+	 * Image references acquired by each decoded model. Its generated levels
+	 * reuse the same textures without acquiring additional references.
+	 */
 	readonly #modelImages = new WeakMap<ModelAsset, readonly DecodedImage[]>();
 
 	/**
+	 * Creates a loader with an image cache shared across its model requests.
+	 *
 	 * @param release - Releases the renderer's GPU state for a decoded model.
 	 * @param prepare - Warms renderer resources before the decoded model becomes available.
 	 * @param blockTextures - Reports whether the destination supports BC textures.
@@ -380,10 +407,23 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 	) {}
 
 	/**
-	 * Fetches a model and its referenced files, then decodes the scene.
+	 * Fetches a glTF or GLB model and prepares its full-detail geometry.
 	 *
-	 * @param url - Absolute URL of the glTF or GLB model.
-	 * @returns The decoded geometry, scene nodes, materials, and animation data.
+	 * @remarks
+	 * While packing the mesh, the loader can reorder indexed, rigid triangles
+	 * to improve vertex reuse. Blended surfaces and primitives with separate
+	 * deformation streams preserve the original face order.
+	 *
+	 * Automatic LOD generation runs in the renderer's model descriptor loader
+	 * after this call resolves. This lets the renderer bake selected animation
+	 * clips before evaluating how a simpler mesh deforms.
+	 *
+	 * @param url - Absolute URL used to resolve the model's external buffers and images.
+	 * @returns The decoded model with its geometry, scene nodes, materials, skins
+	 * and animation clips. Call {@link GltfLoader.dispose} when releasing a model
+	 * loaded independently of the asset manager.
+	 * @throws When a required file cannot be loaded, the document uses an unsupported
+	 * required extension or the decoded model fails validation or preparation.
 	 */
 	public async load(url: URL): Promise<ModelAsset> {
 		const response = await fetchFile(url);
@@ -419,10 +459,6 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 		const defaultSlot = materials.length;
 		materials.push(material());
 
-		const indexed = document.meshes?.some((mesh) =>
-			mesh.primitives.some((source) => source.indices !== undefined)
-		);
-		const reorder = indexed ? await loadReorderMesh() : undefined;
 		const meshes = (document.meshes ?? []).map((mesh) => ({
 			primitives: mesh.primitives.map((source) => {
 				const slot = source.material ?? defaultSlot;
@@ -434,7 +470,7 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 					buffers,
 					slot,
 					surface.unlit,
-					surface.alphaMode === AlphaMode.Blend ? undefined : reorder
+					surface.alphaMode !== AlphaMode.Blend
 				);
 			}),
 			morphWeights: mesh.weights ? Float32Array.from(mesh.weights) : undefined
@@ -517,6 +553,16 @@ export class GltfLoader implements AssetLoader<ModelAsset> {
 		}
 	}
 
+	/**
+	 * Releases the model's renderer state and its references to decoded images.
+	 *
+	 * @remarks
+	 * The release callback runs before the image references are returned to the
+	 * cache. Models that share an external image keep their own references until
+	 * they are disposed, even if another model's release callback throws.
+	 *
+	 * @param model - Full-detail asset returned by this loader's `load` method.
+	 */
 	public dispose(model: ModelAsset): void {
 		const images = this.#modelImages.get(model);
 		this.#modelImages.delete(model);

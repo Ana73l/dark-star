@@ -55,8 +55,7 @@
 		"@dark-star/graphics": "^0.0.1",
 		"@dark-star/spatial": "^0.0.1",
 		"@dark-star/transforms2": "^0.0.1",
-		"@dark-star/transforms3": "^0.0.1",
-		"meshoptimizer": "^1.3.0"
+		"@dark-star/transforms3": "^0.0.1"
 	},
 	"declarationImports": {
 		"@dark-star/entities": "@dark-star/ecs",
@@ -69,8 +68,7 @@
 		"@dark-star/graphics": "workspace:*",
 		"@dark-star/spatial": "workspace:*",
 		"@dark-star/transforms2": "workspace:*",
-		"@dark-star/transforms3": "workspace:*",
-		"meshoptimizer": "^1.3.0"
+		"@dark-star/transforms3": "workspace:*"
 	},
 	"publishConfig": {
 		"access": "public"

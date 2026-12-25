@@ -91,7 +91,7 @@ export class Renderer implements Disposable {
 	#cameraScan = 0;
 
 	readonly #lights = new SceneLights();
-	readonly #environment = new SceneEnvironment();
+	readonly #environment: SceneEnvironment;
 	readonly #queries: FrustumView3[] = [];
 	readonly #modelReady = (model: ModelAsset) => this.#uploads?.ready(model) === true;
 
@@ -109,15 +109,19 @@ export class Renderer implements Disposable {
 		this.#canvas = options.canvas;
 		this.#opaqueDepthOrder = options.opaqueDepthOrder ?? false;
 
-		const { models, lods, sprites, spriteClips } = registerRenderAssets(
+		const { models, lods, sprites, spriteClips, skies } = registerRenderAssets(
 			assets,
 			(model) => this.#release(model),
 			() => this.#uploads?.backend.supportsBlockTextures === true,
-			options.lods,
-			(texture) => this.#uploads?.backend.releaseSpriteTexture?.(texture),
-			clips
+			{
+				lods: options.lods,
+				clips,
+				releaseTexture: (texture) => this.#uploads?.backend.releaseSpriteTexture?.(texture),
+				releaseSky: (sky) => this.#uploads?.backend.releaseSky?.(sky)
+			}
 		);
 
+		this.#environment = new SceneEnvironment(skies);
 		this.#frame = {
 			width: 0,
 			height: 0,

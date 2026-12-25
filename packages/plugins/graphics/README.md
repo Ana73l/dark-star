@@ -87,6 +87,26 @@ For a 3D archer, preload the model group and assign `ids.archer.asset` to `Mesh.
 
 The pivot defaults to the center of the image. Set `pivot: { x: 0.5, y: 1 }` to anchor the bottom edge at the entity's position. Set `pixelsPerUnit` to control how many pixels span one world unit before applying `Scale2`.
 
+## Sky textures
+
+Use `panorama()` for a single 2:1 equirectangular image or `cubemap()` for six square faces of equal size. Both factories accept URLs or existing `texture()` descriptors.
+
+```js
+import { cubemap, panorama } from '@dark-star/graphics';
+
+const forest = panorama('/skies/forest.jpg');
+const mountains = cubemap({
+	positiveX: '/skies/px.png',
+	negativeX: '/skies/nx.png',
+	positiveY: '/skies/py.png',
+	negativeY: '/skies/ny.png',
+	positiveZ: '/skies/pz.png',
+	negativeZ: '/skies/nz.png'
+});
+```
+
+Pass the descriptor to `assets.preload()` and assign its ID to `Skybox3.asset`. Set `Skybox3.intensity` to `1` for the original brightness. Add `Rotation3` to orient the horizon or `Environment3` to blend skies. See [Sky backgrounds](../render/README.md#sky-backgrounds) for the renderer setup.
+
 ## Procedural meshes
 
 Start with `mesh()`, add one or more shapes, then call `build()` to capture the descriptor. Reusing the same descriptor lets the parts share geometry or a material.
@@ -176,7 +196,7 @@ const imported = model('/models/enemy.glb')
 | 3D rendering | `Mesh`, `MaterialOverride3`, `Billboard3`, `TransformParent3` |
 | Cameras | `ActiveCamera`, `CameraViewport`, `OrthographicCamera2`, `PerspectiveCamera3`, `OrthographicCamera3` |
 | 3D camera controls | `OrbitCamera3`, `FollowCamera3`, `FlyCamera3` |
-| Environments | `Environment3`, `EnvironmentVolume3` |
+| Environments | `Environment3`, `EnvironmentVolume3`, `Skybox3` |
 | Ambient lighting | `AmbientLight3`, `HemisphereLight3`, `AmbientHorizon3` |
 | Fog | `Fog3`, `HeightFog3`, `FogVolume3` |
 | Lights and shadows | `Light3`, `DirectionalLight3`, `PointLight3`, `SpotLight3`, `ShadowCaster3`, `ShadowReceiver3`, `LightShadow3` |
@@ -196,7 +216,7 @@ Add `LightShadow3` to a directional light and choose shadow participation per me
 
 ## Environments
 
-Group ambient light and fog on an `Environment3` entity. Set `weight` to `1` for full influence. A gameplay system can fade an environment by changing its weight or give a weather event higher priority than the usual conditions.
+Group a sky, ambient light and fog on an `Environment3` entity. Set `weight` to `1` for full influence. A gameplay system can fade an environment by changing its weight or give a weather event higher priority than the usual conditions.
 
 Pair the `AmbientLight3` tag with `Light3` for uniform light. Add `HemisphereLight3` for a separate ground color and `AmbientHorizon3` for a third color on vertical surfaces. Use `FogMode` to select the distance curve for `Fog3` and add `HeightFog3` to vary exponential fog with elevation.
 

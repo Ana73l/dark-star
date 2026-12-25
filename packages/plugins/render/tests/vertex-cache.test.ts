@@ -106,15 +106,15 @@ describe('vertex cache optimization', () => {
 
 	it('skips an already local index order and ignores candidates without a cache gain', () => {
 		const vertices = new Float32Array(quads * 4 * VERTEX_FLOATS);
-		const reorder = vi.fn((): [Uint32Array, number] => [new Uint32Array(0), quads * 4]);
 		const sequential = Uint32Array.from({ length: quads * 4 }, (_, i) => i);
 
-		expect(optimizeVertexCache(vertices, sequential, reorder)).toBeUndefined();
-		expect(reorder).not.toHaveBeenCalled();
+		expect(optimizeVertexCache(vertices, sequential)).toBeUndefined();
 
-		const indices = Uint32Array.from(order);
-		expect(optimizeVertexCache(vertices, indices, reorder)).toBeUndefined();
-		expect(reorder).toHaveBeenCalledTimes(1);
-		expect(indices).toEqual(Uint32Array.from(order));
+		// Every triangle needs two unique vertices. The center must be evicted
+		// once regardless of triangle order, so a reorder cannot improve it.
+		const fan = Array.from({ length: quads }, (_, i) => [0, i * 2 + 1, i * 2 + 2]).flat();
+		const indices = Uint32Array.from(fan);
+		expect(optimizeVertexCache(vertices, indices)).toBeUndefined();
+		expect([...indices]).toEqual(fan);
 	});
 });

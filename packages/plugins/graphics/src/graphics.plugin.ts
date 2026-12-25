@@ -11,7 +11,7 @@ import {
 	OrthographicCamera3,
 	PerspectiveCamera3
 } from './components/camera.components';
-import { Environment3, EnvironmentVolume3 } from './components/environment.components';
+import { Environment3, EnvironmentVolume3, Skybox3 } from './components/environment.components';
 import { Fog3, FogVolume3, HeightFog3 } from './components/fog.components';
 import {
 	AmbientHorizon3,
@@ -87,6 +87,7 @@ export const Graphics = plugin((builder) => {
 		.registerComponent(CameraViewport)
 		.registerComponent(Environment3)
 		.registerComponent(EnvironmentVolume3)
+		.registerComponent(Skybox3)
 		.registerComponent(AmbientLight3)
 		.registerComponent(HemisphereLight3)
 		.registerComponent(AmbientHorizon3)

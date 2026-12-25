@@ -6,6 +6,7 @@ import { registerGeometryLoader } from '../geometry/geometry-loader';
 import { ModelClipType, SpriteClipType, type ModelClipAsset, type SpriteClipAsset } from './clips';
 import { loadMaterial, MaterialType, type MaterialAsset } from './material';
 import { loadMesh, MeshType, type MeshAsset } from './mesh';
+import { loadSkyTexture, SkyTextureType, type SkyTextureAsset } from './sky';
 import { loadSprite, SpriteType, type SpriteAsset } from './sprite';
 
 /**
@@ -32,6 +33,9 @@ export interface GraphicsStores {
 	 */
 	readonly meshes: AssetStore<MeshAsset>;
 
+	/** Panoramas and cubemaps with their source image IDs in sampling order. */
+	readonly skies: AssetStore<SkyTextureAsset>;
+
 	/** Image IDs and placement data indexed by sprite ID. */
 	readonly sprites: AssetStore<SpriteAsset>;
 
@@ -43,7 +47,7 @@ export interface GraphicsStores {
 }
 
 /**
- * Installs the geometry, material, mesh, sprite and clip loaders on an asset manager.
+ * Installs the geometry, material, mesh, sky, sprite and clip loaders on an asset manager.
  *
  * @remarks
  * Call once during setup. Loading a mesh resolves the geometry and material
@@ -81,6 +85,7 @@ export const registerGraphicsLoaders = (assets: AssetManager): GraphicsStores =>
 		geometries: registerGeometryLoader(assets),
 		materials: assets.addLoader(MaterialType, { load: loadMaterial }),
 		meshes: assets.addLoader(MeshType, { load: loadMesh }),
+		skies: assets.addLoader(SkyTextureType, { load: loadSkyTexture }),
 		sprites: assets.addLoader(SpriteType, { load: loadSprite }),
 		spriteClips: assets.addLoader(SpriteClipType, {
 			load: (data, { asset }) => Object.freeze({ ...data, asset })

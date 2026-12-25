@@ -464,7 +464,7 @@ const tower = model('/models/tower.glb')
 
 Use one kind of threshold per asset and choose strictly decreasing ratios between 0 and 1. Calling `.lods()` with explicit models replaces the automatic settings, and calling `.autoLods()` replaces an explicit list.
 
-The renderer loads the WebAssembly simplifier from its `meshoptimizer` peer dependency during asset loading. For indexed glTF geometry and generated levels, it also groups triangles that share vertices when that improves estimated GPU vertex reuse. Blended surfaces keep their draw order. Generating levels adds work to `preload()` and stores extra geometry until the asset unloads. All instances share those levels, including the original materials and textures.
+The renderer builds progressively simpler versions of each mesh during asset loading. For indexed glTF geometry and generated levels, it also groups triangles that share vertices when that improves estimated GPU vertex reuse. Blended surfaces keep their draw order. Generating levels adds work to `preload()` and stores extra geometry until the asset unloads. All instances share those levels, including the original materials and textures.
 
 For a distant silhouette with fewer materials or a different shader, supply an explicit model.
 
@@ -533,7 +533,7 @@ Components with fields use [structure of arrays (SoA)](/dark-star/guides/ecs/com
 
 | Component | Fields | Meaning |
 | --- | --- | --- |
-| `Hidden` | Tag | Hides the entity’s sprite or mesh from every camera and prevents the mesh from casting shadows. |
+| `Hidden` | Tag | Hides the entity’s sky, sprite or mesh from every camera and prevents the mesh from casting shadows. |
 | `RenderLayers` | `mask: u32` | A view includes the entity when its mask shares a bit with this mask. |
 | `Tint` | `r`, `g`, `b`, `a: f32` | Linear RGB and opacity multipliers. Use `1` for each channel to preserve the source color. |
 
@@ -644,9 +644,62 @@ On WebGPU and WebGL2, `@dark-star/render` evaluates the environment separately f
 
 An environment applies everywhere by default. To limit it to a region, add `EnvironmentVolume3` and a boundary to the same entity. The camera gets the full environment weight inside the boundary. With a blend distance of `5`, the influence falls to zero five world units beyond the boundary.
 
-The renderer resolves light and fog independently. A higher-priority region with a weight of `0.75` supplies 75% of each effect it defines, leaving 25% for lower priorities. Equal priorities favor the smaller entity ID. Attach an effect directly to a camera to override that effect for its view.
+The renderer resolves sky, light and fog independently. A higher-priority region with a weight of `0.75` supplies 75% of each effect it defines, leaving 25% for lower priorities. Equal priorities favor the smaller entity ID. Attach an effect directly to a camera to override that effect for its view.
 
 Choose a boundary from [`@dark-star/geometry3`](/dark-star/plugins/geometry3/). An [`Aabb3`](/dark-star/plugins/geometry3/#aabb3) stores both corners in world coordinates. For a sphere or box, pair `Sphere3` or `Box3` with [`Position3`](/dark-star/plugins/transforms3/#position3) for its center. Add `Rotation3` to turn a box. Register the geometry and transform plugins separately when using their components.
+
+### Sky backgrounds
+
+A `Skybox3` places a distant background behind a 3D scene. Walking toward a mountain in the background leaves it on the horizon, while turning the camera brings a different part of the landscape into view. The renderer draws the sky without a mesh, a position or a spatial index.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `asset` | `u32` | ID of a loaded `panorama()` or `cubemap()` in the same world. |
+| `intensity` | `f32` | Multiplier applied to linear RGB. Set it to `1` for the original brightness or `0` for black. |
+
+Use `panorama()` for a single equirectangular image that covers the entire sky. Its width must be twice its height. With an unrotated sky, the center of the image faces −Z, the top points toward +Y and the two edges meet at +Z.
+
+In a world with `AssetsPlugin`, `Graphics`, `Transforms3`, `Render` and an active 3D camera, load the panorama through the [asset manager](/dark-star/plugins/assets/#assets). A standalone sky has priority `0` and full weight.
+
+```js
+import { Assets } from '@dark-star/assets/ecs';
+import { EntityCommands, write } from '@dark-star/ecs';
+import { panorama, Skybox3 } from '@dark-star/graphics';
+
+const valley = panorama('/skies/valley.jpg');
+
+await world.execute([write(Assets), EntityCommands], async (assets, commands) => {
+	const ids = await assets.preload({ valley });
+
+	commands.spawn([Skybox3], (sky) => {
+		sky.asset = ids.valley;
+		sky.intensity = 1;
+	});
+});
+```
+
+For six square images of equal size, use `cubemap()`. The face names identify the direction at the center of each image. The side faces have +Y at the top. On the +Y face the top edge points toward −Z, and on the −Y face it points toward +Z.
+
+```js
+import { cubemap } from '@dark-star/graphics';
+
+const valley = cubemap({
+	positiveX: '/skies/valley/px.png',
+	negativeX: '/skies/valley/nx.png',
+	positiveY: '/skies/valley/py.png',
+	negativeY: '/skies/valley/ny.png',
+	positiveZ: '/skies/valley/pz.png',
+	negativeZ: '/skies/valley/nz.png'
+});
+```
+
+Both factories accept image URLs or existing `texture()` descriptors. Use standard sRGB bitmaps such as JPEG, PNG or WebP. The native renderer checks the dimensions when loading and ignores image alpha. Sky brightness affects the background only. Set up [ambient lighting](#ambient-lighting) separately to light the scene.
+
+Add `Rotation3` to the sky entity to orient it. For a regional sky, add `Environment3`, `EnvironmentVolume3` and a boundary. A higher-priority sky fades over the surrounding sky as the camera enters the region. Use `RenderLayers` to restrict the effect to selected cameras.
+
+A `Skybox3` on a camera overrides the shared sky for that view. The camera's rotation changes the viewing direction, so the sky stays aligned with the world. Orthographic cameras cast parallel rays and sample a single direction across the viewport.
+
+Attach `Hidden` to remove a sky while keeping the other effects on its entity. If a sky is hidden or its asset is unavailable, the next matching sky shows through. The renderer uses its clear color wherever no sky contributes.
 
 ### Ambient lighting
 
