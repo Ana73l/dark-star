@@ -1,5 +1,8 @@
 import { ViewUniformOffset } from '../graphics/frame';
+import type { Bounds3 } from '../model';
 import type { CameraView } from '../scene/camera-view';
+import type { MeshPage } from '../scene/mesh-pages';
+import { boxSupport } from '../scene/mesh-visibility';
 
 const AXES = 8;
 const STRIDE = 5;
@@ -8,9 +11,6 @@ const directions = Array.from({ length: AXES }, (_, index) => {
 	return { cos: Math.cos(angle), sin: Math.sin(angle) };
 });
 
-// The outermost tap of a 5 × 5 filter can reach three texels on both axes
-// after bilinear filtering. Round the diagonal up and allow one texel of motion.
-const FILTER_MARGIN = 5;
 const REUSE_MARGIN = 1;
 
 /**
@@ -36,6 +36,7 @@ export class ReceiverFootprint {
 		far: number,
 		radius: number,
 		texel: number,
+		filterPadding: number,
 		normalBias: number,
 		reset: boolean
 	): boolean {
@@ -44,7 +45,9 @@ export class ReceiverFootprint {
 		const basis = lodProjection.view;
 		const bounds = this.#bounds;
 		const slack = texel * REUSE_MARGIN;
-		const margin = Math.abs(normalBias) + texel * FILTER_MARGIN + slack;
+		// A corner tap can lie on the diagonal of the comparison kernel.
+		const diagonal = Math.ceil(filterPadding * Math.SQRT2);
+		const margin = Math.abs(normalBias) + texel * diagonal + slack;
 		let changed = reset;
 
 		for (let i = 0; i < AXES; i++) {
@@ -79,12 +82,37 @@ export class ReceiverFootprint {
 		return changed;
 	}
 
-	/** Reject only spheres separated from the receiver footprint on at least one axis. */
-	public intersects(x: number, y: number, z: number, radius: number): boolean {
+	/**
+	 * Reject casters whose projected bounds miss the padded receiver interval.
+	 * Refine each overlapping sphere only at the edges it crosses. A box can
+	 * reach different distances along the positive and negative light axes.
+	 */
+	public intersects(
+		x: number,
+		y: number,
+		z: number,
+		radius: number,
+		box?: Bounds3,
+		rotation?: MeshPage['rotation'],
+		scale?: MeshPage['scale'],
+		row = 0
+	): boolean {
 		const bounds = this.#bounds;
-		for (let i = 0; i < bounds.length; i += STRIDE) {
-			const center = x * bounds[i] + y * bounds[i + 1] + z * bounds[i + 2];
-			if (center + radius < bounds[i + 3] || center - radius > bounds[i + 4]) {
+		for (let i = 0; i < AXES * STRIDE; i += STRIDE) {
+			const nx = bounds[i];
+			const ny = bounds[i + 1];
+			const nz = bounds[i + 2];
+			const center = x * nx + y * ny + z * nz;
+			const low = center - bounds[i + 3];
+			const high = bounds[i + 4] - center;
+			if (low < -radius || high < -radius) {
+				return false;
+			}
+
+			if (box && (
+				(low < radius && low + boxSupport(box, rotation, scale, row, nx, ny, nz) < 0) ||
+				(high < radius && high + boxSupport(box, rotation, scale, row, -nx, -ny, -nz) < 0)
+			)) {
 				return false;
 			}
 		}

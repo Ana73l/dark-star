@@ -47,7 +47,7 @@ export class PageBounds {
 
 	/**
 	 * A small sample that straddles the frustum rules out whole-page acceptance
-	 * and rejection. Skip the remaining scan in that case and test every sphere.
+	 * and rejection. Skip the remaining scan in that case and test individual meshes.
 	 * A sample is never used to reject a row or choose its LOD.
 	 */
 	public measure(

@@ -1,17 +1,13 @@
-import { sphereInFrustum, type FrustumPages3 } from '@dark-star/spatial';
+import type { FrustumPages3 } from '@dark-star/spatial';
 
-import {
-	createBatch,
-	markInstanceRange,
-	ViewUniformOffset,
-	type ModelBatch
-} from '../graphics/frame';
+import { createBatch, markInstanceRange, type ModelBatch } from '../graphics/frame';
 import { animatedLayout, fullLayout } from '../graphics/instance-layout';
 import { ALL_PLANES } from '../matrix';
 import type { ModelAsset } from '../model';
 import type { CameraView } from '../scene/camera-view';
 import { writeAttributes } from '../scene/instance-attributes';
 import type { MeshPage, MeshPages } from '../scene/mesh-pages';
+import { meshInFrustum } from '../scene/mesh-visibility';
 import { projectedModel } from '../scene/page-visibility';
 
 import type { ShadowCascade } from './directional-shadows';
@@ -26,9 +22,10 @@ export class ShadowCasters {
 	}
 
 	/**
-	 * Use the same conservative fallback as camera extraction for unindexed
-	 * pages and stale coverage. Projected LODs depend on the diameter in map
-	 * texels, while explicit distance levels retain their authored thresholds.
+	 * Select detail from the light's sampling density. A projected threshold
+	 * compares directly with the caster's diameter in texels. Distance levels
+	 * use one equivalent viewing distance for the entire orthographic light map,
+	 * so walking past a tree cannot change the shadow it casts onto the path.
 	 */
 	public collect(
 		source: MeshPages,
@@ -42,8 +39,9 @@ export class ShadowCasters {
 			batch.count = 0;
 		}
 		this.batches.length = 0;
-		const eye = ViewUniformOffset.Eye;
 		const pixels = (2 * size) / cascade.diameter;
+		const distanceSquared = cascade.lodDistance * cascade.lodDistance;
+
 		for (const page of pages) {
 			if (!page.casts) {
 				continue;
@@ -61,7 +59,7 @@ export class ShadowCasters {
 			const subset = hits && match !== undefined && !hits.wholePages[match];
 			const first = subset ? hits.offsets[match] : 0;
 			const end = subset ? hits.offsets[match + 1] : page.count;
-			const { position, scale, layers, ids } = page;
+			const { position, rotation, scale, layers, ids } = page;
 			for (let i = first; i < end; i++) {
 				const row = subset ? hits.rows[i] : i;
 				const selection = source.selections[ids[row]];
@@ -81,8 +79,8 @@ export class ShadowCasters {
 					: 1;
 				const radius = selection.radius * factor;
 				if (
-					!sphereInFrustum(cascade.planes, ALL_PLANES, x, y, z, radius) ||
-					!cascade.receivers.intersects(x, y, z, radius)
+					!meshInFrustum(cascade.planes, ALL_PLANES, x, y, z, radius, selection.bounds, rotation, scale, row) ||
+					!cascade.receivers.intersects(x, y, z, radius, selection.bounds, rotation, scale, row)
 				) {
 					continue;
 				}
@@ -96,12 +94,8 @@ export class ShadowCasters {
 						pixels
 					);
 				} else if (selection.alternatives.length) {
-					const dx = x - camera.view[eye];
-					const dy = y - camera.view[eye + 1];
-					const dz = z - camera.view[eye + 2];
-					const distance = dx * dx + dy * dy + dz * dz;
 					for (const level of selection.alternatives) {
-						if (distance < level.threshold) {
+						if (distanceSquared < level.threshold) {
 							break;
 						}
 						model = level.model;

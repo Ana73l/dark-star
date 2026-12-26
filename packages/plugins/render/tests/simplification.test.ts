@@ -15,13 +15,14 @@ const pack = (...positions: number[][]): Float32Array => {
 	return rows;
 };
 
-const topology = (vertices: Float32Array, triangles: number[]) => {
+const topology = (vertices: Float32Array, triangles: number[], open = false) => {
 	const indices = Uint32Array.from(triangles);
 	return new Topology(
 		positionRemap(vertices),
 		indices,
 		normalizedPositions(vertices, indices),
-		null
+		null,
+		open
 	);
 };
 
@@ -57,10 +58,42 @@ describe('mesh reduction', () => {
 			[0, 1, 2, 0, 1, 3],
 			[0, 1, 2, 1, 0, 3, 0, 1, 4]
 		]) {
-			const mesh = topology(rows, faces);
-			expect(mesh.locked[0]).toBe(1);
-			expect(mesh.locked[1]).toBe(1);
+			for (const open of [false, true]) {
+				const mesh = topology(rows, faces, open);
+				expect(mesh.locked[0]).toBe(1);
+				expect(mesh.locked[1]).toBe(1);
+			}
 		}
+	});
+
+	it('only shortens an open fan along the outline, in either winding', () => {
+		const rows = pack([0, 0], [0.5, 0], [1, 0], [1, 1], [0, 1]);
+		const faces = [0, 1, 4, 1, 3, 4, 1, 2, 3];
+		expect(topology(rows, faces).locked[1]).toBe(1);
+
+		for (const indices of [faces, faces.slice().reverse()]) {
+			const mesh = topology(rows, indices, true);
+			expect(mesh.permits(1, 0, 0)).toBe(true);
+			expect(mesh.permits(1, 2, 0)).toBe(true);
+			expect(mesh.permits(1, 4, Infinity)).toBe(false);
+			expect(mesh.permits(0, 1, Infinity)).toBe(false);
+		}
+	});
+
+	it('protects narrow strips against a large local loss of area', () => {
+		const rows = pack([0, 0], [0.5, -0.01], [1, 0], [1, 0.01], [0, 0.01]);
+		const mesh = topology(rows, [0, 1, 4, 1, 3, 4, 1, 2, 3], true);
+		expect(mesh.permits(1, 0, 1)).toBe(false);
+		expect(mesh.permits(1, 2, 1)).toBe(false);
+	});
+
+	it('locks split boundary rows and disconnected fans at a shared point', () => {
+		const rows = pack([0, 0], [1, 0], [0, 1], [-1, 0], [0, -1], [0, 0, 0, 1]);
+		const split = topology(rows, [0, 1, 2, 5, 2, 3], true);
+		expect(split.locked[0]).toBe(1);
+		const touching = topology(rows, [0, 1, 2, 0, 3, 4], true);
+		expect(touching.locked[0]).toBe(1);
+		expect(touching.locked[1]).toBe(0);
 	});
 
 	it('keeps the previous level intact while reducing the next level', () => {

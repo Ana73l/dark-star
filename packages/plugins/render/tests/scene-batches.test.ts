@@ -2,7 +2,7 @@ import { AssetManager } from '@dark-star/assets';
 import { createWorld, Entity, EntityCommands, NIL_ID, query, write } from '@dark-star/ecs';
 import { Aabb3, Geometry3 } from '@dark-star/geometry3';
 import {
-	ActiveCamera, Animation, Graphics, Hidden, Mesh, OrthographicCamera3, RenderLayers,
+	ActiveCamera, Animation, Graphics, Hidden, Mesh, OrthographicCamera3, PerspectiveCamera3, RenderLayers,
 	ShadowCaster3, ShadowReceiver3, Tint
 } from '@dark-star/graphics';
 import {
@@ -87,6 +87,68 @@ const model = (alphaMode: AlphaMode = AlphaMode.Opaque): ModelAsset => {
 };
 
 describe('directional shadow extraction', () => {
+	it('keeps shadow detail per cascade across a camera LOD boundary and updates after resizing', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const ids = assets.register({ shape: 'shape.mesh', low: 'low.mesh' });
+		const lods = registerModelLods(assets, [
+			{ model: 'shape.mesh', levels: [{ model: 'low.mesh', distance: 4.5 }] }
+		]);
+		await assets.preload(ids);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.registerComponent(SpatialStatic)
+			.build();
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([ActiveCamera, Position3, Rotation3, PerspectiveCamera3], (p, q, lens) => {
+				p.z = 3;
+				q.w = 1;
+				lens.fovY = Math.PI / 2;
+				lens.near = 0.1;
+				lens.far = 20;
+			});
+			commands.spawn([Mesh, Position3, SpatialStatic, ShadowCaster3, ShadowReceiver3], (mesh) => {
+				mesh.asset = ids.shape;
+			});
+		});
+		await world.tick();
+
+		const pages = new MeshPages(store, world.registry, lods);
+		pages.update(meshes.resolve(world), false, undefined, undefined, true);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		const shadows = new DirectionalShadows();
+		const sun = { size: 1024, depthBias: 0, normalBias: 0 };
+		const light = Float32Array.of(0, 0, 1);
+		const update = (size: number) => {
+			view.width = view.height = size;
+			const [camera] = cameras.resolve(world);
+			view.updateCamera(camera, 0);
+			shadows.prepare(view, light, sun, ShadowQuality.Medium, []);
+			shadows.collect(pages, view);
+
+			return shadows.cascades.map((cascade) => cascade.fixed.batches[0].model);
+		};
+
+		const shape = store.get(ids.shape);
+		const low = store.get(ids.low);
+		const initial = update(512);
+		expect(initial[0]).toBe(shape);
+		expect(initial[1]).toBe(low);
+		const cameraPosition = query().with(ActiveCamera, Position3).select(write(Position3));
+		await world.execute([cameraPosition], (rows) => {
+			for (const [, p] of rows) {
+				p.z[0] = 4.8;
+			}
+		});
+		await world.tick();
+		const moved = update(512);
+		expect(moved[0]).toBe(shape);
+		expect(moved[1]).toBe(low);
+		expect(update(1024)[0]).toBe(low);
+	});
+
 	it('culls from the light, respects layers, and reuses depth until a caster moves', async () => {
 		using assets = new AssetManager('https://example.test/');
 		const store = assets.addLoaders({ mesh: { load: async () => model() } });
@@ -315,7 +377,9 @@ describe('persistent scene batches', () => {
 		expect(update()).toBe(1);
 		expect(update()).toBe(1);
 		const reset = vi.spyOn(visibility.result(0), 'reset');
-		expect(await look(0.02, 2)).toBe(2);
+		// At x = 0.02 only the enclosing sphere reaches the camera.
+		expect(await look(0.02, 2)).toBe(1);
+		expect(await look(0.035, 2)).toBe(2);
 		expect(await look(0, 2, 0.001)).toBe(1);
 		expect(reset).not.toHaveBeenCalled();
 		expect(pages.fixed.changed).toBe(false);
@@ -706,6 +770,52 @@ describe('persistent scene batches', () => {
 		expect(scene.active).toHaveLength(0);
 	});
 
+	it('rechecks an off-center model when only its rotation changes', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const shape = { ...model(), bounds: { min: [-0.125, 0, -0.125], max: [0.125, 4, 0.125] } as const };
+		const store = assets.addLoaders({ mesh: { load: async () => shape } });
+		const { tree } = assets.register({ tree: 'tree.mesh' });
+		await assets.load(tree);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.build();
+		world.revisions.enable();
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([Mesh, Position3, Rotation3], (mesh, position, rotation) => {
+				mesh.asset = tree;
+				position.x = 2;
+				rotation.w = 1;
+			});
+		});
+
+		const pages = new MeshPages(store, world.registry);
+		const scene = new SceneBatches(pages);
+		const rows = meshes.resolve(world);
+		const planes = new Float32Array(FRUSTUM_PLANE_FLOATS);
+		frustumPlanes(planes, identity());
+		pages.update(rows, false);
+		scene.update(planes, 1, true);
+		expect(scene.active).toHaveLength(0);
+
+		const rotations = query().with(Rotation3).select(write(Rotation3));
+		const rotate = async (z: number) => {
+			await world.execute([rotations], (batches) => {
+				for (const [, rotation] of batches) {
+					rotation.z[0] = z;
+					rotation.w[0] = Math.SQRT1_2;
+				}
+			});
+			pages.update(rows, false);
+			scene.update(planes, 1, false);
+		};
+
+		await rotate(Math.SQRT1_2);
+		expect(scene.active[0]?.count).toBe(1);
+		await rotate(-Math.SQRT1_2);
+		expect(scene.active).toHaveLength(0);
+	});
+
 	it('shares one mesh index across views, preserving scaled edges, layers and page moves', async () => {
 		using assets = new AssetManager('https://example.test/');
 		const store = assets.addLoaders({ mesh: { load: async () => model() } });
@@ -745,7 +855,8 @@ describe('persistent scene batches', () => {
 			commands.spawn(4, [Mesh, Position3, Scale3, RenderLayers], (mesh, p, scale, layers, row) => {
 				mesh.asset = shape;
 				p.x = row < 2 ? 1.125 : 6;
-				scale.x = row === 0 ? -2 : 1;
+				// Both spheres intersect the left view. Only the mirrored box reaches it.
+				scale.x = row === 0 ? -3 : row === 1 ? 2 : 1;
 				scale.y = scale.z = 1;
 				layers.mask = row === 3 ? 2 : 1;
 			});
@@ -817,7 +928,7 @@ describe('persistent scene batches', () => {
 			});
 			commands.spawn([Mesh, Position3, Scale3], (mesh, p, scale) => {
 				mesh.asset = shape;
-				p.x = 1.25;
+				p.x = 1.1875;
 				scale.x = scale.y = scale.z = 1;
 			});
 		});
@@ -1033,7 +1144,11 @@ describe('persistent scene batches', () => {
 
 	it('switches LODs for a moving camera and falls back when a preferred model is unavailable', async () => {
 		using assets = new AssetManager('https://example.test/');
-		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const levels = new Map<string, ModelAsset>([
+			['/low.mesh', { ...model(), bounds: { min: [-0.5, 0, 0], max: [0, 0.25, 0] } }],
+			['/lowest.mesh', { ...model(), bounds: { min: [0, 0, 0], max: [0.5, 0.25, 0] } }]
+		]);
+		const store = assets.addLoaders({ mesh: { load: async (url: URL) => levels.get(url.pathname) ?? model() } });
 		const lods = registerModelLods(assets, [
 			{
 				model: 'base.mesh',
@@ -1083,15 +1198,20 @@ describe('persistent scene batches', () => {
 		pages.update(rows, false);
 		scene.update(planes, 1, false, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.low));
+		const combined = { min: [-0.5, -0.05, 0], max: [0.05, 0.25, 0] };
+		expect(pages.selections[ids.base].bounds).toEqual(combined);
 		await assets.load(ids.lowest);
 		uploading = store.get(ids.lowest);
 		pages.update(rows, false);
 		scene.update(planes, 1, false, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.low));
+		expect(pages.selections[ids.base].bounds).toEqual(combined);
 		uploading = undefined;
 		pages.update(rows, true);
 		scene.update(planes, 1, false, eye);
 		expect(scene.active[0]?.model).toBe(store.get(ids.lowest));
+		expect(pages.selections[ids.base].bounds.max).toEqual([0.5, 0.25, 0]);
+		expect(store.get(ids.base)?.bounds).toEqual(model().bounds);
 		expect(scene.active).toHaveLength(1);
 		const batch = scene.active[0];
 
@@ -1249,7 +1369,7 @@ describe('single-threaded spatial extraction', () => {
 			commands.spawn(count, [Mesh, Position3, Scale3, RenderLayers, Tint], (mesh, p, scale, layers, tint, i) => {
 				mesh.asset = shape;
 				p.x = i < 2 ? 1.125 : i === 2 ? 0 : 6;
-				scale.x = i === 0 ? -2 : 1;
+				scale.x = i === 0 ? -3 : i === 1 ? 2 : 1;
 				scale.y = scale.z = 1;
 				layers.mask = i === 2 ? 2 : 1;
 				tint.b = 0.25;
@@ -1506,6 +1626,7 @@ describe('page visibility', () => {
 		pages.clips = ClipLibrary.storage(replica);
 		pages.now = 0.25;
 		expect(update()).toBeGreaterThan(1);
+		expect(pages.selections[ids.shape].bounds).toEqual(atlas.bounds);
 		const first = () => [...view.batches[0].attributes.data.subarray(0, 6)];
 		expect(first()).toEqual([3, 6, 0.5, 6, 9, 0.5]);
 		const jumpX = () => atlas.samples[view.batches[0].attributes.data[6] * 4 + 3];
@@ -1553,6 +1674,7 @@ describe('page visibility', () => {
 	it('uses the coarser LOD at exact thresholds and falls back for a straddling box', () => {
 		const selection = {
 			base: 1,
+			bounds: model().bounds,
 			baseRadius: 0,
 			projected: false,
 			radius: 0,
@@ -2172,8 +2294,9 @@ describe('compact instance extraction', () => {
 		await world.execute([EntityCommands], (commands) => {
 			commands.spawn(50_000, [Mesh, Position3, Scale3, Aabb3], (mesh, p, scale, box, row) => {
 				mesh.asset = ids.shape;
-				p.x = box.minX = box.maxX = row === 0 ? 1.125 : 6;
-				scale.x = scale.y = scale.z = 1;
+				p.x = box.minX = box.maxX = row < 2 ? 1.125 : 6;
+				scale.x = row === 1 ? 2 : 1;
+				scale.y = scale.z = 1;
 			});
 			// This mesh is outside the spatial source and must still be tested.
 			commands.spawn([Mesh, Position3], (mesh) => {
@@ -2193,7 +2316,7 @@ describe('compact instance extraction', () => {
 		const scales = query().with(Scale3).select(write(Scale3));
 		await world.execute([scales], (batches) => {
 			for (const [, scale] of batches) {
-				scale.x[0] = 2;
+				scale.x[0] = 3;
 				break;
 			}
 		});

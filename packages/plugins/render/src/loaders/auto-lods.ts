@@ -264,6 +264,10 @@ const attributes = (vertices: Float32Array, motion?: ReturnType<typeof skinAttri
  * the surviving vertices' original influences. Blended primitives preserve
  * triangle order when their vertices are compacted.
  *
+ * Rigid alpha masks can simplify along open outlines. Independent cutouts
+ * share an area budget locally so removing small patches leaves the surviving
+ * geometry inside the primitive's original bounds.
+ *
  * @param model - Decoded or procedural model, with any requested bone animation
  * already baked so its poses are available to the reducer.
  * @param targets - Validated levels in decreasing order of triangle ratio,
@@ -319,7 +323,8 @@ export const generateLods = (
 				indices,
 				points,
 				locks,
-				attributes(vertices, motion)
+				attributes(vertices, motion),
+				!skin && alpha === AlphaMode.Mask ? primitive.bounds : undefined
 			);
 			let current = primitive;
 
@@ -342,6 +347,7 @@ export const generateLods = (
 					const optimized =
 						alpha !== AlphaMode.Blend && optimizeVertexCache(vertices, reduced);
 					const streams = optimized || compactGeometry(vertices, reduced);
+					simplifier.coverage?.apply(streams.vertices, streams.remap);
 
 					current = bindGeometry(
 						{

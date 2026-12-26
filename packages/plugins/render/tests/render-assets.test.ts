@@ -5,8 +5,9 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { prepareModel } from '../src/graphics/frame';
+import { takeMaskedMips } from '../src/graphics/masked-mips';
 import { registerRenderAssets } from '../src/loaders/render-assets';
-import { AlphaMode, IndexFormat, modelBytes, VERTEX_FLOATS } from '../src/model';
+import { AlphaMode, IndexFormat, modelBytes, TextureFilter, VERTEX_FLOATS } from '../src/model';
 
 const base = 'https://example.test/level/';
 const supportsBlocks = () => false;
@@ -197,6 +198,44 @@ describe('native render assets', () => {
 		expect(image.close).not.toHaveBeenCalled();
 		assets.unload(ids.b);
 		expect(image.close).toHaveBeenCalledOnce();
+	});
+
+	it('prepares each shared glTF mask once before upload and can rebuild an evicted chain', async () => {
+		using assets = new AssetManager(base);
+		registerRenderAssets(assets, vi.fn(), supportsBlocks);
+		const image = { width: 4, height: 4, close: vi.fn() } as ImageBitmap;
+		const drawImage = vi.fn();
+		vi.stubGlobal('OffscreenCanvas', class {
+			public getContext() {
+				return {
+					drawImage,
+					getImageData: () => ({ data: new Uint8ClampedArray(64).fill(255) })
+				};
+			}
+		});
+		vi.stubGlobal('createImageBitmap', async () => image);
+		const mask = {
+			alphaMode: 'MASK',
+			pbrMetallicRoughness: { baseColorTexture: { index: 0 } }
+		};
+		vi.stubGlobal('fetch', async (url: URL) => url.pathname.endsWith('.png')
+			? new Response('image')
+			: Response.json({
+				asset: { version: '2.0' },
+				images: [{ uri: 'leaves.png' }],
+				samplers: [{ minFilter: TextureFilter.LinearMipmapLinear }],
+				textures: [{ source: 0, sampler: 0 }],
+				materials: [mask, mask, { ...mask, alphaCutoff: 0.25 }]
+			})
+		);
+
+		await assets.preload({ tree: model('tree.gltf') });
+		expect(drawImage).toHaveBeenCalledTimes(2);
+		expect(takeMaskedMips(image, 128)).toHaveLength(2);
+		expect(takeMaskedMips(image, 64)).toHaveLength(2);
+		expect(drawImage).toHaveBeenCalledTimes(2);
+		expect(takeMaskedMips(image, 128)).toHaveLength(2);
+		expect(drawImage).toHaveBeenCalledTimes(3);
 	});
 
 	it('handles imported and procedural levels in one catalog with stable IDs across reloads', async () => {

@@ -1,8 +1,8 @@
 import { AlphaMode } from '../../model';
+import { ShadowPass } from '../../shadows/directional-shadows';
 import { MAX_DIRECTIONAL_LIGHTS, MAX_FOG_LAYERS, MAX_FOG_VOLUMES, MAX_LOCAL_LIGHTS } from '../frame';
 import { fullLayout, type InstanceLayout } from '../instance-layout';
-import { MaterialTexture, MeshAttribute, type MeshShader } from '../mesh-layout';
-import { ShadowPass } from '../../shadows/directional-shadows';
+import { MaterialTexture, MeshAttribute, MIN_UV_SINE_SQUARED, type MeshShader } from '../mesh-layout';
 import type { ViewFeatures } from '../view-features';
 import { environmentShader } from './environment';
 import { lightingShader } from './lighting';
@@ -151,42 +151,81 @@ const shadows = (features?: ViewFeatures) => {
 	struct Shadows {
 		matrices: array<mat4x4f, 4>,
 		splits: vec4f,
-		params: vec4f
+		params: vec4f,
+		blendStarts: vec4f,
+		filterSteps: vec4f
 	}
 	@group(2) @binding(0) var<uniform> shadow: Shadows;
 	@group(2) @binding(1) var shadowMaps: texture_depth_2d_array;
 	@group(2) @binding(2) var shadowSampler: sampler_comparison;
 
-	fn visibility(world: vec3f, n: vec3f, receives: f32) -> f32 {
-		let depth = dot(world - view.eye.xyz, view.cameraRay.xyz);
-		let splits = shadow.splits;
-		if (receives < 0.5 || depth > splits.w) {
-			return 1.0;
-		}
-		let layer = ${cascadeIndex(cascades)};
+	fn filterDepth(layer: i32, coord: vec3f, stride: f32) -> f32 {
 		let params = shadow.params;
-		let clip = shadow.matrices[layer] * vec4f(world + n * params.y, 1);
-		let coord = clip.xyz * vec3f(0.5, -0.5, 0.5) + 0.5;
-		if (any(coord < vec3f(0)) || any(coord > vec3f(1))) {
-			return 1.0;
-		}
 		// A linear comparison sampler filters four depth tests in one lookup.
 		// Snap hard shadows to a texel center so they use only one result.
-		if (${filter} < 2.0) {
+		if (${filter} < 1.0 || stride == 0.0) {
 			let center = (floor(coord.xy / params.z) + 0.5) * params.z;
 			let uv = select(coord.xy, center, ${filter} < 1.0);
 			return textureSampleCompareLevel(shadowMaps, shadowSampler, uv, layer, coord.z - params.x);
 		}
-		let width = select(5, 3, ${filter} < 3.0);
+		let width = select(select(5, 3, ${filter} < 3.0), 2, ${filter} < 2.0);
+		let spacing = stride * params.z;
 		let center = f32(width - 1) * 0.5;
 		var sum = 0.0;
 		for (var y = 0; y < width; y++) {
 			for (var x = 0; x < width; x++) {
-				let uv = coord.xy + (vec2f(f32(x), f32(y)) - center) * params.z;
+				let uv = coord.xy + (vec2f(f32(x), f32(y)) - center) * spacing;
 				sum += textureSampleCompareLevel(shadowMaps, shadowSampler, uv, layer, coord.z - params.x);
 			}
 		}
 		return sum / f32(width * width);
+	}
+
+	fn sampleCascade(layer: i32, receiver: vec4f, spread: f32) -> f32 {
+		let params = shadow.params;
+		let clip = shadow.matrices[layer] * receiver;
+		let coord = clip.xyz * vec3f(0.5, -0.5, 0.5) + 0.5;
+		if (any(coord < vec3f(0)) || any(coord > vec3f(1))) {
+			return 1.0;
+		}
+
+		// Blend stationary kernels. Moving the taps with the camera makes
+		// fine silhouettes crawl across otherwise stationary surfaces.
+		let base = select(1.0, 0.0, ${filter} < 2.0);
+		if (spread <= 0.0 || ${filter} < 1.0 || shadow.filterSteps[layer] == base) {
+			return filterDepth(layer, coord, base);
+		}
+		let wide = filterDepth(layer, coord, shadow.filterSteps[layer]);
+		if (spread >= 1.0) {
+			return wide;
+		}
+		return mix(filterDepth(layer, coord, base), wide, spread);
+	}
+
+	fn visibility(world: vec3f, n: vec3f, receives: f32) -> f32 {
+		let depth = dot(world - view.eye.xyz, view.cameraRay.xyz);
+		let splits = shadow.splits;
+		if (receives < 0.5 || depth >= splits.w) {
+			return 1.0;
+		}
+
+		let layer = ${cascadeIndex(cascades)};
+		let receiver = vec4f(world + n * shadow.params.y, 1);
+		let start = shadow.blendStarts[layer];
+		let endDepth = splits[layer];
+		// Reach the next map's world-space softness as the overlap begins.
+		let spread = select(0.0, smoothstep(start - (endDepth - start), start, depth), endDepth < splits.w);
+		let current = sampleCascade(layer, receiver, spread);
+		if (depth <= start) {
+			return current;
+		}
+
+		// Unused splits repeat the range limit, including in the generic shader.
+		var nextVisibility = 1.0;
+		if (endDepth < splits.w) {
+			nextVisibility = sampleCascade(layer + 1, receiver, 0.0);
+		}
+		return mix(current, nextVisibility, smoothstep(start, endDepth, depth));
 	}
 `;
 };
@@ -249,7 +288,7 @@ export const webGpuShader = (
 		let ty = dpdy(coords);
 		let unpacked = ${sample(MaterialTexture.Normal)}.xyz * 2.0 - 1.0;
 		let det = tx.x * ty.y - tx.y * ty.x;
-		if (abs(det) > 0.000001) {
+		if (det * det > ${MIN_UV_SINE_SQUARED} * dot(tx, tx) * dot(ty, ty)) {
 			let t = normalize(dx * ty.y - dy * tx.y) * sign(det);
 			let b = normalize(dy * tx.x - dx * ty.x) * sign(det);
 			n = normalize(mat3x3f(t, b, n) * vec3f(unpacked.xy * draw.surface.z, unpacked.z));
@@ -257,6 +296,7 @@ export const webGpuShader = (
 		: '';
 	const litFragment = `
 		${normalMapping ? 'var' : 'let'} n = normalize(input.normal)${shader.doubleSided ? ' * select(-1.0, 1.0, front)' : ''};
+		${receive ? 'let receiverNormal = n;' : ''}
 		${normalMapping}
 		let factors = ${applyTexture(MaterialTexture.MetallicRoughness, '.bg', 'draw.surface.xy')};
 		let occlusion = ${
@@ -267,7 +307,7 @@ export const webGpuShader = (
 		let emitted = ${applyTexture(MaterialTexture.Emissive, '.rgb', 'draw.emission.rgb')};
 		${fragments}
 		${lighting}
-		${receive ? 'direct *= visibility(input.world, n, input.receives);' : ''}
+		${receive ? 'direct *= visibility(input.world, receiverNormal, input.receives);' : ''}
 		if (${features?.additional ?? 'view.light.w > 1.0 || view.radiance.w > 0.0'}) {
 			direct += additionalLights(s, input.world);
 		}

@@ -7,6 +7,7 @@ import { identity, normalTransform, type Matrix } from '../matrix';
 import {
 	AlphaMode,
 	TextureFilter,
+	type Bounds3,
 	type MaterialAsset,
 	type ModelAsset,
 	type ModelPrimitive,
@@ -39,6 +40,12 @@ export const frameClearColor = (color?: Color3) => {
 
 /** @internal Material texture slots sampled in sRGB. */
 export const ColorTextureSlot = { BaseColor: 0, Emissive: 4 } as const;
+const MAX_ALPHA_BYTE = 255;
+
+/** @internal The first texture alpha byte that passes the material's fixed mask test. */
+export interface PreparedTexture extends TextureAsset {
+	readonly maskCutoff?: number;
+}
 
 /** @internal Shared limits for the std140 and WGSL view blocks. */
 export const MAX_FOG_LAYERS = 8;
@@ -115,7 +122,7 @@ export interface PreparedPrimitive {
 	readonly skinned?: boolean;
 	readonly geometry: ModelPrimitive;
 	readonly uniforms: Float32Array<ArrayBuffer>;
-	readonly textures: readonly (TextureAsset | undefined)[];
+	readonly textures: readonly (PreparedTexture | undefined)[];
 	readonly textureMask: number;
 	readonly secondaryUvMask: number;
 	readonly material: MaterialAsset;
@@ -138,6 +145,8 @@ export interface ModelBatch {
 	readonly primitives: readonly PreparedPrimitive[];
 	/** Model-space centers of the primitives that need back-to-front ordering. */
 	readonly transparentPrimitives?: readonly TransparentPrimitive[];
+	/** Model-space envelope of the mesh, including its baked animation poses. */
+	readonly bounds: Bounds3;
 	readonly radius: number;
 	readonly positions: InstanceStream;
 	readonly attributes: InstanceStream;
@@ -275,6 +284,27 @@ export const imageMipCount = (image: TextureImage): number =>
 		? image.levels.length
 		: 1 + Math.floor(Math.log2(Math.max(image.width, image.height)));
 
+/**
+ * @internal
+ *
+ * A mask compares texture alpha multiplied by the material's base alpha.
+ * Only the diffuse bitmap needs coverage correction. Keep authored block
+ * levels intact and leave vertex colors and instance tints to the shader.
+ */
+export const maskedTexture = (texture: TextureAsset, material: MaterialAsset): PreparedTexture => {
+	if (
+		material.alphaMode !== AlphaMode.Mask ||
+		'levels' in texture.image ||
+		mipCount(texture) === 1
+	) {
+		return texture;
+	}
+
+	const maskCutoff = Math.ceil((material.alphaCutoff / material.baseColor[3]) * MAX_ALPHA_BYTE);
+
+	return maskCutoff > 0 && maskCutoff <= MAX_ALPHA_BYTE ? { ...texture, maskCutoff } : texture;
+};
+
 /** Amount of texture data prepared within the streaming budget. */
 export const textureBytes = (source: TextureAsset): number => {
 	const { image } = source;
@@ -343,7 +373,7 @@ const preparePrimitive = (
 		uniforms[DrawUniformOffset.TextureMask] += 1 << slot;
 		secondaryUvMask |= Number(binding.texCoord === 1) << slot;
 
-		return texture;
+		return slot === ColorTextureSlot.BaseColor ? maskedTexture(texture, material) : texture;
 	});
 
 	uniforms[DrawUniformOffset.AlphaMode] = material.alphaMode;
@@ -366,7 +396,7 @@ const preparePrimitive = (
 	};
 };
 
-type PreparedModel = Pick<ModelBatch, 'primitives' | 'transparentPrimitives' | 'radius'>;
+type PreparedModel = Pick<ModelBatch, 'primitives' | 'transparentPrimitives' | 'bounds' | 'radius'>;
 const preparedModels = new WeakMap<ModelAsset, PreparedModel>();
 
 /** @internal Shares immutable draw data between pipeline preparation and instance batches. */
@@ -398,14 +428,15 @@ export const prepareModel = (model: ModelAsset): PreparedModel => {
 		primitives.push(prepared);
 	});
 
-	const { min, max } = modelAnimations.get(model)?.bounds ?? model.bounds;
+	const bounds = modelAnimations.get(model)?.bounds ?? model.bounds;
+	const { min, max } = bounds;
 	const radius = Math.hypot(
 		Math.max(Math.abs(min[0]), Math.abs(max[0])),
 		Math.max(Math.abs(min[1]), Math.abs(max[1])),
 		Math.max(Math.abs(min[2]), Math.abs(max[2]))
 	);
 
-	const prepared = { primitives, transparentPrimitives, radius };
+	const prepared = { primitives, transparentPrimitives, bounds, radius };
 	preparedModels.set(model, prepared);
 	return prepared;
 };

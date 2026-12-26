@@ -1,4 +1,4 @@
-import { classifyFrustumBounds, sphereInFrustum, type FrustumPages3 } from '@dark-star/spatial';
+import { classifyFrustumBounds, type FrustumPages3 } from '@dark-star/spatial';
 
 import { INSTANCE_POSITION_FLOATS, type ModelBatch } from '../graphics/frame';
 import type { InstanceLayout } from '../graphics/instance-layout';
@@ -6,6 +6,7 @@ import { ALL_PLANES, OUTSIDE_FRUSTUM } from '../matrix';
 import { countMirrored, mirrored, writeAttributes, writePageAttributes } from './instance-attributes';
 import { Stat } from './instance-partition';
 import { ALL_ATTRIBUTES, Change, type MeshPage, type MeshPages } from './mesh-pages';
+import { meshInFrustum } from './mesh-visibility';
 import { PageBounds, pageLod } from './page-visibility';
 
 // Below this size the cost of switching layouts can outweigh a shorter row scan.
@@ -127,7 +128,7 @@ export class LocalExtraction {
 		this.#batches.fill(undefined);
 	}
 
-	/** Whole pages can share a bounds and distance test. Partial hits still need exact sphere tests. */
+	/** Whole pages can share a bounds and distance test. Partial hits need per-mesh bounds. */
 	#packPage(
 		page: MeshPage,
 		source: MeshPages,
@@ -193,7 +194,7 @@ export class LocalExtraction {
 				const radius = scale
 					? selection.radius * Math.max(Math.abs(scale.x[row]), Math.abs(scale.y[row]), Math.abs(scale.z[row]))
 					: selection.radius;
-				if (!sphereInFrustum(planes, remaining, px, py, pz, radius)) {
+				if (!meshInFrustum(planes, remaining, px, py, pz, radius, selection.bounds, rotation, scale, row)) {
 					continue;
 				}
 			}

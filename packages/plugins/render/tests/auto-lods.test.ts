@@ -181,6 +181,105 @@ describe('automatic levels of detail', () => {
 		}
 	);
 
+	it('shortens a straight masked edge while keeping all four corners and the base mesh', async () => {
+		using assets = new AssetManager();
+		const { models } = registerRenderAssets(assets, vi.fn(), () => false);
+		const strip = geometry({
+			positions: Float32Array.of(0, 0, 0, 0.5, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0),
+			indices: Uint16Array.of(0, 1, 4, 1, 3, 4, 1, 2, 3)
+		});
+		const { id } = await assets.preload({ id: mesh().add(strip, unlit()).build() });
+		const source = models.get(id)!;
+		const original = vertexRows(source);
+		const levels = [{ distance: 10, ratio: 0.2 }];
+		for (const alphaMode of [AlphaMode.Opaque, AlphaMode.Blend, AlphaMode.Mask]) {
+			const asset = {
+				...source,
+				materials: source.materials.map((material) => ({ ...material, alphaMode }))
+			};
+			const generated = generateLods(asset, levels);
+			if (alphaMode === AlphaMode.Mask) {
+				expect(generated).toHaveLength(1);
+				const rows = vertexRows(generated[0].model);
+				expect(new Set(rows)).toEqual(
+					new Set(original.filter((row) => !row.startsWith('0.5,')))
+				);
+				expect(generated[0].model.meshes[0].primitives[0].indices!.count).toBe(6);
+			} else {
+				expect(generated).toHaveLength(0);
+			}
+		}
+		expect(vertexRows(source)).toEqual(original);
+	});
+
+	it('redistributes area between nearby cutouts across levels without merging or losing isolated patches', async () => {
+		using assets = new AssetManager();
+		const { models } = registerRenderAssets(assets, vi.fn(), () => false);
+		const positions: number[] = [];
+		const uvs: number[] = [];
+		const indices: number[] = [];
+		const side = 1 / 1024;
+		// Six neighboring cards and two isolated cards at opposite bounds.
+		for (const x of [0, 410, 412, 414, 416, 418, 420, 1023]) {
+			const a = positions.length / 3;
+			const start = x * side;
+			const end = start + side;
+			positions.push(start, start, 0, end, start, 0, end, end, 0, start, end, 0);
+			uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
+			indices.push(a, a + 1, a + 2, a, a + 2, a + 3);
+		}
+		const cards = geometry({
+			positions: Float32Array.from(positions),
+			uvs: Float32Array.from(uvs),
+			indices: Uint16Array.from(indices)
+		});
+		const { id } = await assets.preload({ id: mesh().add(cards, unlit()).build() });
+		const source = models.get(id)!;
+		const mask = {
+			...source,
+			materials: source.materials.map((material) => ({
+				...material,
+				alphaMode: AlphaMode.Mask
+			}))
+		};
+		const levels = [
+			{ maxProjectedDiameter: 32, ratio: 0.625 },
+			{ maxProjectedDiameter: 16, ratio: 0.125 }
+		];
+		const original = vertexRows(mask);
+		expect(generateLods(source, levels)).toEqual([]);
+		const generated = generateLods(mask, levels);
+		expect(generated).toHaveLength(2);
+		for (const [level, count] of [5, 3].entries()) {
+			const { model } = generated[level];
+			const primitive = model.meshes[0].primitives[0];
+			expect(primitive.indices!.count).toBe(6 * count);
+			const rows = vertexRows(model).map((row) => row.split(',').map(Number));
+			expect(rows).toHaveLength(4 * count);
+			expect(rows.some(([x, y]) => x === 0 && y === 0)).toBe(true);
+			expect(rows.some(([x, y]) => x === 1 && y === 1)).toBe(true);
+			const bytes = modelBytes(model, primitive.indices!.data);
+			const order = new Uint16Array(bytes.buffer, bytes.byteOffset, count * 6);
+			let area = 0;
+			for (let i = 0; i < order.length; i += 3) {
+				const a = rows[order[i]];
+				const b = rows[order[i + 1]];
+				const c = rows[order[i + 2]];
+				const cross = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+				expect(cross).toBeGreaterThan(0);
+				expect(cross).toBeLessThanOrEqual((2.5 * side) ** 2);
+				area += cross / 2;
+			}
+			expect(area / (8 * side ** 2)).toBeCloseTo(1, 4);
+			for (const row of rows) {
+				expect(
+					original.some((item) => item.split(',').slice(3).join() === row.slice(3).join())
+				).toBe(true);
+			}
+		}
+		expect(vertexRows(mask)).toEqual(original);
+	});
+
 	it('omits redundant levels and leaves skinned and morph target streams intact', async () => {
 		using assets = new AssetManager();
 		const { models, lods } = registerRenderAssets(assets, vi.fn(), () => false);

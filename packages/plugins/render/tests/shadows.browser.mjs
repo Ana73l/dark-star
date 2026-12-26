@@ -62,7 +62,8 @@ import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
 import { createWorld, Entity, EntityCommands, query, write } from '@dark-star/ecs';
 import {
 	ActiveCamera, CameraViewport, DirectionalLight3, Graphics, Hidden, Light3, LightShadow3,
-	Mesh, OrthographicCamera3, PointLight3, ShadowCaster3, ShadowReceiver3, SpotLight3, material, mesh, quad
+	Mesh, OrthographicCamera3, PointLight3, ShadowCaster3, ShadowReceiver3, SpotLight3,
+	geometry, material, mesh, quad, texture
 } from '@dark-star/graphics';
 import { SpatialStatic } from '@dark-star/spatial';
 import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
@@ -72,6 +73,20 @@ const canvas = document.querySelector('canvas');
 const backend = new URL(location.href).searchParams.get('backend');
 const renderer = Render({ canvas, backend: RenderBackend[backend] });
 let panel;
+
+// Tilt the normal away from the sun. Small UV gradients must produce the
+// same lighting as ordinary UVs, while collapsed UVs retain the face normal.
+const image = document.createElement('canvas');
+image.width = image.height = 2;
+const context = image.getContext('2d');
+context.fillStyle = '#1480b2';
+context.fillRect(0, 0, 2, 2);
+const surface = material({ normalTexture: texture(image.toDataURL()) });
+const patch = (size) => geometry({
+	positions: Float32Array.of(-0.2, -0.2, 0, 0.2, -0.2, 0, 0.2, 0.2, 0, -0.2, 0.2, 0),
+	uvs: Float32Array.of(0, 0, size, 0, size, size, 0, size),
+	indices: Uint16Array.of(0, 1, 2, 0, 2, 3)
+});
 
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
@@ -83,7 +98,12 @@ const world = await createWorld()
 		const ids = await assets.preload({
 			cutout: '/cutout.gltf',
 			panel: mesh().add(quad({ width: 2, height: 2 }), material()).build(),
-			blocker: mesh().add(quad({ width: 0.7, height: 0.7 }), material()).build()
+			blocker: mesh().add(quad({ width: 0.7, height: 0.7 }), material()).build(),
+			normals: mesh()
+				.add(patch(1).translate(-0.5, 0, 0), surface)
+				.add(patch(0.001), surface)
+				.add(patch(0).translate(0.5, 0, 0), surface)
+				.build()
 		});
 		panel = ids.panel;
 		commands.spawn([Mesh, Position3, ShadowReceiver3], (part) => {
@@ -92,6 +112,12 @@ const world = await createWorld()
 		commands.spawn([Mesh, Position3], (part, position) => {
 			part.asset = panel;
 			position.x = 6;
+		});
+		commands.spawn([Mesh, Position3], (part, position) => {
+			part.asset = ids.normals;
+			position.x = 6;
+			position.y = 0.65;
+			position.z = 0.1;
 		});
 		// Both blockers are entirely outside their camera's frustum.
 		commands.spawn([Mesh, Position3, ShadowCaster3, SpatialStatic], (part, p) => {
@@ -133,6 +159,7 @@ const world = await createWorld()
 
 const stats = renderer.stats(world);
 const casters = query().with(ShadowCaster3, Position3).without(SpatialStatic).select(write(Position3));
+const cameras = query().with(ActiveCamera, Position3).select(write(Position3));
 const [[, fixedIds]] = query().with(ShadowCaster3, SpatialStatic).select(Entity).resolve(world);
 const fixedId = fixedIds[0];
 window.step = async (name) => {
@@ -146,6 +173,22 @@ window.step = async (name) => {
 		await world.execute([EntityCommands], (commands) => commands.attach(fixedId, Hidden));
 	} else if (name === 'show') {
 		await world.execute([EntityCommands], (commands) => commands.detach(fixedId, Hidden));
+	} else if (name === 'far' || name === 'near' || name === 'reset') {
+		// The blocker stays eight units above and beside the panel while
+		// the camera approaches. Its shadow must survive the cascade change.
+		await world.execute([cameras, casters, write(ShadowSettings3)], (views, blockers, settings) => {
+			Object.assign(settings, ShadowQuality.Medium, { distance: 9 });
+			for (const [count, positions] of views) {
+				positions.z.fill(name === 'far' ? 7 : name === 'near' ? 1.5 : 4, 0, count);
+			}
+			for (const [count, positions] of blockers) {
+				const offset = name === 'reset' ? 2 : 8;
+				for (let row = 0; row < count; row++) {
+					positions.x[row] += offset - positions.z[row];
+					positions.z[row] = offset;
+				}
+			}
+		});
 	} else if (name === 'move' || name === 'return') {
 		await world.execute([casters], (rows) => {
 			for (const [count, positions] of rows) {
@@ -159,6 +202,13 @@ window.step = async (name) => {
 			Object.assign(settings, ShadowQuality[name] ?? ShadowQuality.Low);
 			if (name === 'short') {
 				settings.distance = 2;
+			} else if (name === 'fade') {
+				// The panel sits at depth 4, halfway through the last quarter.
+				settings.distance = 0.1 + (4 - 0.1) / 0.875;
+			} else if (name === 'overlap') {
+				// Both cascades must contain the off-screen blocker at this split.
+				settings.cascades = 2;
+				settings.distance = 8.22;
 			}
 		});
 	}
@@ -284,7 +334,10 @@ try {
 					[77, 105],
 					[51, 105],
 					[64, 20],
-					[84, 64]
+					[84, 64],
+					[160, 22],
+					[192, 22],
+					[224, 22]
 				].map(([x, y]) => Array.from(context.getImageData(x, y, 1, 1).data));
 			}, image);
 			assert.deepEqual(errors, []);
@@ -330,6 +383,20 @@ try {
 		await check('Disabled', false);
 		await check('short', false);
 		await check('Low', true);
+
+		const overlap = await sample('overlap');
+		const [dark, lit] = overlap;
+		const [mapped, tiny, collapsed] = overlap.slice(-3);
+		assert.ok(dark[0] < lit[0] - 40, backend + ' missing caster in overlap');
+		assert.ok(Math.abs(mapped[0] - tiny[0]) < 5, backend + ' normal map lost at small UV scale');
+		assert.ok(collapsed[0] > mapped[0] + 40, backend + ' invalid fallback for collapsed UVs');
+
+		const [fading] = await sample('fade');
+		assert.ok(fading[0] > dark[0] + 10 && fading[0] < lit[0] - 10, backend + ' range fade');
+
+		await check('far', true);
+		await check('near', true);
+		await check('reset', true);
 		await check('Medium', true);
 		await check('High', true);
 		await check('Ultra', true);

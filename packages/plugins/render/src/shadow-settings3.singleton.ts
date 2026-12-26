@@ -29,8 +29,10 @@ export type ShadowFilter = (typeof ShadowFilter)[keyof typeof ShadowFilter];
  *
  * `mapSize` is the maximum edge length in texels for each shadow map. A light can
  * request a smaller map through `LightShadow3`. For directional lights, `cascades`
- * divides the visible depth range into sections with separate maps, up to
- * `distance` world units from the camera. Set `filter` to a {@link ShadowFilter} value.
+ * divides the visible depth range into overlapping sections with separate maps.
+ * Adjacent maps blend across each overlap. Shadows fade out as the surface
+ * approaches `distance` or the camera's far plane, whichever comes first.
+ * Set `filter` to a {@link ShadowFilter} value to control edge softness.
  *
  * @example
  * ```ts

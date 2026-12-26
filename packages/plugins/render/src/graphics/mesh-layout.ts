@@ -45,6 +45,14 @@ export const MaterialTexture = {
 	Emissive: 4
 } as const;
 
+/**
+ * @internal
+ * Reject parallel UV derivatives when reconstructing a tangent frame. Comparing
+ * the squared determinant with the product of the squared derivative lengths
+ * tests the angle between them, independent of texture scale and pixel size.
+ */
+export const MIN_UV_SINE_SQUARED = 1e-12;
+
 export interface MeshShader {
 	readonly animated?: boolean;
 	readonly influenceCount: (typeof SKIN_WIDTHS)[SkinLayout];

@@ -1,5 +1,5 @@
 import { assert } from '@dark-star/ecs';
-import { classifyFrustumBounds, sphereInFrustum } from '@dark-star/spatial';
+import { classifyFrustumBounds } from '@dark-star/spatial';
 
 import type { ClipStorage } from '../animation/animation-clips.resource';
 import { INSTANCE_POSITION_FLOATS } from '../graphics/frame';
@@ -8,6 +8,7 @@ import { ALL_PLANES, OUTSIDE_FRUSTUM } from '../matrix';
 import type { MeshRows } from '../renderer.resource';
 import { countMirrored, mirrored, writeAttributes, writePageAttributes } from './instance-attributes';
 import type { ModelSelection } from './mesh-pages';
+import { meshInFrustum } from './mesh-visibility';
 import { PageBounds, pageLod, projectedModel } from './page-visibility';
 
 /** Each page describes a contiguous slice of candidate rows, or the whole ECS page. */
@@ -77,7 +78,7 @@ export class InstancePartition {
 		private readonly index: number
 	) {}
 
-	/** Test exact mesh spheres and render layers after broad-phase rejection. */
+	/** Test oriented mesh bounds and render layers after broad-phase rejection. */
 	public count(meshes: MeshRows): void {
 		const { layers, selections, parts } = this.work;
 		this.#bounds.begin();
@@ -168,7 +169,10 @@ export class InstancePartition {
 					const size = scale && (planesLeft || selection.projected)
 						? Math.max(Math.abs(scale.x[row]), Math.abs(scale.y[row]), Math.abs(scale.z[row]))
 						: 1;
-					if (planesLeft && !sphereInFrustum(planes, planesLeft, px, py, pz, selection.radius * size)) {
+					if (planesLeft && !meshInFrustum(
+						planes, planesLeft, px, py, pz, selection.radius * size,
+						selection.bounds, rotation, scale, row
+					)) {
 						chosen[i] = 0;
 						continue;
 					}

@@ -16,6 +16,7 @@ import {
 
 import { ClipLibrary, type AnimationClipLibrary } from '../animation/animation-clips.resource';
 import { bakeBones, modelAnimations } from '../animation/baked-bones';
+import { prepareMaskedMips } from '../graphics/masked-mips';
 import type { ModelAsset, TextureAsset } from '../model';
 import { registerModelLods, type LodConfig, type ModelLods } from '../model-lods';
 import type { ModelLod } from '../render-options';
@@ -93,7 +94,7 @@ export const registerRenderAssets = (
 		release(model);
 	};
 
-	const gltf = new GltfLoader(releaseModel, undefined, supportsBlocks);
+	const gltf = new GltfLoader(releaseModel, prepareMaskedMips, supportsBlocks);
 	const urls = assets.addLoaders({ glb: gltf, gltf });
 	const configured = options.lods && registerModelLods(assets, options.lods);
 

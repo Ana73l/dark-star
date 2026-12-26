@@ -5,6 +5,39 @@ const HASH_X = 0x9e37_79b1;
 const HASH_Y = 0x85eb_ca77;
 const HASH_Z = 0xc2b2_ae3d;
 
+/** Maximum fractional change in the area of a boundary point's incident faces. */
+const MAX_BORDER_AREA_CHANGE = 0.1;
+
+/**
+ * @internal
+ *
+ * Returns twice the area of a triangle in either source or normalized coordinates.
+ * The factor of two cancels when comparing areas before and after a collapse.
+ *
+ * @param p - Vertex data containing XYZ at each supplied offset.
+ * @param a - Float offset of the first vertex.
+ * @param b - Float offset of the second vertex.
+ * @param c - Float offset of the third vertex.
+ */
+export const doubleArea = (
+	p: Float32Array | Float64Array,
+	a: number,
+	b: number,
+	c: number
+): number => {
+	const x = p[b] - p[a];
+	const y = p[b + 1] - p[a + 1];
+	const z = p[b + 2] - p[a + 2];
+	const u = p[c] - p[a];
+	const v = p[c + 1] - p[a + 1];
+	const w = p[c + 2] - p[a + 2];
+	const nx = y * w - z * v;
+	const ny = z * u - x * w;
+	const nz = x * v - y * u;
+
+	return Math.sqrt(nx * nx + ny * ny + nz * nz);
+};
+
 /**
  * @internal
  *
@@ -176,9 +209,17 @@ export class Topology {
 
 	/**
 	 * For each outgoing edge, the corner at the same point in the face that
-	 * traverses the edge in reverse. Only defined for unlocked source points.
+	 * traverses the edge in reverse. An open edge has no partner and stores
+	 * `-1`. Only defined for unlocked source points.
 	 */
 	public readonly reverse: Int32Array;
+
+	/**
+	 * First corner of an open fan plus one, or zero for an interior point.
+	 * Its preceding row and the last corner's following row are the two
+	 * neighbors on the outline. Omitted when borders must stay fixed.
+	 */
+	public readonly border?: Int32Array;
 
 	/** Flags unlocked points referenced through more than one vertex row. */
 	public readonly split: Uint8Array;
@@ -211,6 +252,7 @@ export class Topology {
 	 * @param indices - Mutable triangle list containing welded vertex rows.
 	 * @param positions - Normalized XYZ triples addressed by the point keys.
 	 * @param locks - Rows with incompatible skin influences, or `null` when none conflict.
+	 * @param open - Whether to consider collapses along simple open outlines.
 	 */
 	public constructor(
 		/** Stable position key for each source vertex row. */
@@ -219,12 +261,16 @@ export class Topology {
 		/** Mutable triangle list. Only the prefix supplied to `rebuild` is active. */
 		public readonly indices: Uint32Array,
 		positions: Float64Array,
-		locks: Uint8Array | null
+		locks: Uint8Array | null,
+		open = false
 	) {
 		this.#positions = positions;
 		this.head = new Int32Array(points.length);
 		this.next = new Int32Array(indices.length);
 		this.reverse = new Int32Array(indices.length);
+		if (open) {
+			this.border = new Int32Array(points.length);
+		}
 		this.split = new Uint8Array(points.length);
 		this.locked = new Uint8Array(points.length);
 		this.#neighbors = new Int32Array(points.length);
@@ -243,16 +289,18 @@ export class Topology {
 	 * Reconstructs adjacency after the triangle list has been compacted.
 	 *
 	 * @remarks
-	 * Each outgoing edge needs exactly one incoming edge from the adjacent
-	 * face. Missing or duplicate partners mark an open edge or an inconsistent
-	 * surface. Even when all edges pair up, the faces around a point must form
-	 * one closed fan. Points that fail either check stay locked for later levels.
+	 * Around an interior point the reverse edges form one cycle. A simple
+	 * border instead has one unmatched incoming edge and one unmatched
+	 * outgoing edge. Walking between them must visit every incident face.
+	 * Duplicate edges, disconnected fans and split rows on an outline stay
+	 * locked for all later levels.
 	 *
 	 * @param length - Number of active indices, in complete triples from the start of the buffer.
 	 */
 	public rebuild(length: number): void {
-		const { head, next, indices, points } = this;
+		const { head, next, indices, points, border } = this;
 		head.fill(-1);
+		border?.fill(0);
 		for (let i = 0; i < length; i++) {
 			const point = points[indices[i]];
 			next[i] = head[point];
@@ -283,20 +331,43 @@ export class Topology {
 				degree++;
 			}
 
+			let open = false;
 			for (let i = start; i >= 0; i = next[i]) {
 				const outgoing = points[indices[following(i)]];
-				this.reverse[i] = neighbors[outgoing] - 1;
-				if (this.reverse[i] < 0) {
-					this.locked[point] = 1;
+				const partner = neighbors[outgoing];
+				this.reverse[i] = partner - 1;
+				if (partner <= 0) {
+					if (open || !border || this.split[point] || partner < 0) {
+						this.locked[point] = 1;
+					}
+					open = true;
 				}
-				neighbors[outgoing] = 0;
+				// A repeated outgoing edge must not be mistaken for an open one.
+				neighbors[outgoing] = border ? -1 : 0;
 			}
 
-			// A boundary, duplicate edge or inconsistent winding leaves unmatched
-			// entries. Clear them before looking at another point's neighbors.
-			if (this.locked[point]) {
+			let first = -1;
+			if (border || this.locked[point]) {
 				for (let i = start; i >= 0; i = next[i]) {
-					neighbors[points[indices[preceding(i)]]] = 0;
+					const incoming = points[indices[preceding(i)]];
+					if (neighbors[incoming] > 0) {
+						first = i;
+					}
+					neighbors[incoming] = 0;
+					neighbors[points[indices[following(i)]]] = 0;
+				}
+			}
+			if (this.locked[point]) {
+				continue;
+			}
+			if (open && border) {
+				for (let i = first; i >= 0; i = this.reverse[i]) {
+					degree--;
+				}
+				if (degree === 0) {
+					border[point] = first + 1;
+				} else {
+					this.locked[point] = 1;
 				}
 				continue;
 			}
@@ -318,11 +389,12 @@ export class Topology {
 	 * Checks whether collapsing a directed edge would preserve the local surface.
 	 *
 	 * @remarks
-	 * The two faces sharing the edge disappear. Every remaining face at the
-	 * source must keep its orientation within the allowed angle, and at least
-	 * one must stay close to the old position. The endpoints may share only the
-	 * two opposite vertices. An additional common neighbor would pinch the mesh,
-	 * while closing a tetrahedron this way would leave two overlapping faces.
+	 * An interior move removes two faces and a border move removes one.
+	 * Every surviving face must keep its orientation within the allowed angle,
+	 * and at least one must stay close to the old position. A boundary move
+	 * must also preserve local area so thin strips retain their width.
+	 * Additional common neighbors would pinch the surface, while closing a
+	 * tetrahedron this way would leave two overlapping faces.
 	 *
 	 * @param from - Unlocked point to remove from the current adjacency lists.
 	 * @param to - Adjacent point that would replace it.
@@ -332,6 +404,12 @@ export class Topology {
 	public permits(from: number, to: number, limit: number): boolean {
 		const { head, next, indices, points } = this;
 		const neighbors = this.#neighbors;
+		const first = this.border?.[from] ?? 0;
+		if (this.locked[from] || (first && !this.border?.[to])) {
+			return false;
+		}
+		let before = 0;
+		let after = 0;
 		let opposite = -1;
 		let other = -1;
 		let degree = 0;
@@ -339,6 +417,10 @@ export class Topology {
 		for (let i = head[from]; i >= 0; i = next[i]) {
 			const a = points[indices[following(i)]];
 			const b = points[indices[preceding(i)]];
+			if (first) {
+				before += doubleArea(this.#positions, from * 3, a * 3, b * 3);
+				after += doubleArea(this.#positions, to * 3, a * 3, b * 3);
+			}
 			if (a === to) {
 				opposite = b;
 			} else if (b === to) {
@@ -353,10 +435,20 @@ export class Topology {
 			degree++;
 		}
 
-		if (closest > limit || opposite === other || opposite < 0 || other < 0) {
+		if (first && Math.abs(before - after) > before * MAX_BORDER_AREA_CHANGE) {
+			return false;
+		}
+		if (closest === Infinity || closest > limit || opposite === other) {
+			return false;
+		}
+		if (first ? opposite >= 0 && other >= 0 : opposite < 0 || other < 0) {
 			return false;
 		}
 
+		// The first incoming neighbor of an open fan has no outgoing corner.
+		if (first) {
+			neighbors[points[indices[preceding(first - 1)]]] = 1;
+		}
 		for (let i = head[from]; i >= 0; i = next[i]) {
 			neighbors[points[indices[following(i)]]] = 1;
 		}
@@ -378,6 +470,10 @@ export class Topology {
 
 		for (let i = head[from]; i >= 0; i = next[i]) {
 			neighbors[points[indices[following(i)]]] = 0;
+		}
+
+		if (first) {
+			neighbors[points[indices[preceding(first - 1)]]] = 0;
 		}
 
 		return safe;

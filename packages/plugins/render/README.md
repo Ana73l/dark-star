@@ -285,7 +285,7 @@ const world = await createWorld()
 	.build();
 ```
 
-Order mesh movement before `visibility.prepare`. Custom indexes must support `queryFrustumPages()` and expose whole ECS pages for both moving and stationary sources. Implement the [page coverage contract](../spatial/README.md#page-oriented-queries) to let the renderer skip rejected rows. Pages without confirmed coverage use direct sphere tests, so a zero spatial category mask never hides a mesh.
+Order mesh movement before `visibility.prepare`. Custom indexes must support `queryFrustumPages()` and expose whole ECS pages for both moving and stationary sources. Implement the [page coverage contract](../spatial/README.md#page-oriented-queries) to let the renderer skip rejected rows. The renderer tests mesh bounds directly on pages without confirmed coverage, so a zero spatial category mask never hides a mesh.
 
 When comparing approaches, include index maintenance in frame timing. Direct tests can be faster when most meshes move each tick.
 
@@ -489,7 +489,19 @@ const enabled = await world.execute([read(ShadowSettings3)], (shadows) => shadow
 
 Changing only `enabled` preserves the custom `distance`, `mapSize`, `cascades` and `filter` values. Applying a preset replaces all five fields. Each camera divides the range from its near plane to the smaller of `distance` and its far plane into up to four cascades. Each map is capped at 4096 texels per edge and the device limit. Setting `enabled` to false releases the maps on the next draw.
 
-Each cascade checks the camera's render layers and searches toward the light for casters outside the camera view. With a spatial index, the renderer submits these frustums alongside the camera queries. Projected LODs use the size of the caster in shadow texels, while distance LODs use their configured camera distances. Opaque and alpha-masked surfaces cast shadows. Blended surfaces do not cast. Shadows affect only the selected light. Other light sources, ambient illumination and emissive materials remain visible.
+The renderer blends neighboring maps over the last third of each intermediate cascade. Only pixels in that overlap sample both maps. With soft shadows, the finer map gradually matches the next map's filter width as the surface approaches the overlap. Shadows fade out over the last quarter of the full shadow range. The receiver offset uses the mesh normal so changes in normal-map detail affect surface lighting without shifting the shadow.
+
+For short views through dense foliage, a single map keeps the same shadow texel size along the path. Set `cascades` to `1` and adjust `mapSize` to suit the shadow distance. Multiple cascades concentrate more detail near the camera, but thin branches can cast different silhouettes in neighboring maps.
+
+All cascades share the same depth range along the light direction. This keeps a tall tree in range as its shadow passes from a distant map to a nearby one. Each map still covers its own section of the view, so nearby shadows retain more detail.
+
+Each cascade checks the camera's render layers and searches toward the light for casters outside the camera view. With a spatial index, the renderer submits these frustums alongside the camera queries. It skips a caster when the model's oriented box projects entirely outside the area that can receive its shadow.
+
+Each cascade chooses a caster's level of detail independently of the visible mesh. Projected LODs use the caster's diameter in shadow texels. For distance LODs, a perspective camera uses the distance where one screen pixel covers the same width as one shadow texel. An orthographic camera uses the midpoint of the cascade's depth range. This keeps the shadow of a stationary tree stable when its visible mesh crosses a distance threshold.
+
+Opaque and alpha-masked surfaces cast shadows. During glTF loading, the renderer prepares mipmaps for masked base color textures that use mip filtering. It adjusts each generated level to keep a similar fraction of texels above the material's alpha cutoff, so thin leaves retain their coverage at a distance. Both the visible surface and its shadow sample those levels. Supplied compressed mipmaps retain their original data.
+
+Blended surfaces do not cast shadows. Other light sources, ambient illumination and emissive materials remain visible in shadow.
 
 A stationary view can reuse its maps while the light and casters stay still. Mark fixed casters with `SpatialStatic` to let the renderer cache their depth separately when moving casters share a cascade. A mixed cascade can use one additional depth layer. At four bytes per texel, the primary maps alone take about 1, 8, 48, or 256 MiB per camera from Low through Ultra.
 
@@ -515,7 +527,9 @@ Both graphics backends honor glTF sampler mip filters. For `MSFT_texture_dds` te
 
 Models that reference the same external image URL share the decoded image and compatible GPU texture storage. Each material keeps its sampler settings, and the renderer releases shared storage after the last model using it unloads. Color and data sampling use separate texture allocations. Use a new URL when serving new content while models still reference the original image.
 
-The renderer reads mesh page revisions once per frame. When a whole page lies inside or outside a camera's frustum, the renderer can accept or reject it as a group. At the edges, it tests individual mesh spheres against the remaining planes. Each camera keeps its own visibility, render layers and LOD choices. See [Spatial culling](#spatial-culling) for how cameras select visible instances.
+The renderer reads mesh page revisions once per frame. When a whole page lies inside or outside a camera's frustum, the renderer can accept or reject it as a group. Each camera keeps its own visibility, render layers and LOD choices.
+
+At the edges of the view, the renderer tests each mesh's bounding sphere first. When a plane cuts through the sphere, the renderer checks the model's box with the entity's rotation and scale applied. For example, a tall tree can stand entirely outside the view even when its bounding sphere extends across the screen. The box covers all ready LODs and baked animation poses. See [Spatial culling](#spatial-culling) for how cameras select visible instances.
 
 For small workloads, the renderer updates existing instance slots in place. A larger scene can also use this path when cameras stay still and writes consistently touch only a small fraction of the mesh pages. A write to one row marks its entire page as changed, so grouping meshes that move together can reduce extraction work.
 
@@ -571,7 +585,9 @@ const beacon = mesh()
 
 By default, the renderer targets 50%, 20% and 5% of the original triangle count at projected diameters of 128, 48 and 16 framebuffer pixels. Custom levels accept decreasing pixel diameters or increasing distances in world units. Ratios must decrease and stay between 0 and 1.
 
-For models with at least 512 triangles eligible for simplification, the renderer can collapse edges across attribute seams on opaque surfaces at projected diameters up to 48 pixels. At 16 pixels or less, it gives less weight to differences in normals, UVs and vertex colors. The geometric error limit still applies, and open borders stay fixed so adjacent pieces can meet without gaps. Low-poly models, larger projected levels, distance-based levels and materials that use alpha masking or blending keep stricter seam protection.
+For models with at least 512 triangles eligible for simplification, the renderer can collapse edges across attribute seams on opaque surfaces at projected diameters up to 48 pixels. At 16 pixels or less, it gives less weight to differences in normals, UVs and vertex colors. The geometric error limit still applies. Low-poly models, larger projected levels, distance-based levels and materials that use alpha masking or blending keep stricter seam protection.
+
+Open borders stay fixed on opaque, blended and skinned surfaces. On rigid alpha-masked meshes, the reducer can shorten simple outlines and replace groups of tiny cutouts with fewer, larger ones inside the original bounds. This helps distant foliage retain its density, though texture transparency and overlap can change the silhouette. Use explicit LODs for precise control over the result.
 
 These safeguards can leave more triangles than the requested ratio. The renderer skips redundant levels and shares the original materials, textures and node transforms. Use explicit alternatives when a distant model also needs fewer material slots or simpler shading.
 

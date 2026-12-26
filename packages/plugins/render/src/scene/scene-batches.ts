@@ -1,7 +1,6 @@
 import {
 	classifyFrustumBounds,
 	filterFrustumSpheres,
-	sphereInFrustum,
 	type FrustumPages3
 } from '@dark-star/spatial';
 
@@ -20,6 +19,7 @@ import { mirrored, ZERO_SCALE_FALLBACK } from './instance-attributes';
 import { Range, Stat, State, type InstanceLayer } from './instance-partition';
 import { LocalExtraction, preferLocalPacking } from './local-extraction';
 import { ALL_ATTRIBUTES, Change, type MeshPages, type MeshPage } from './mesh-pages';
+import { meshInFrustum } from './mesh-visibility';
 import { pageLod, projectedModel } from './page-visibility';
 
 type ScenePage = Pick<MeshPage, 'position' | 'scale' | 'rotation' | 'tint' | 'layers'> & {
@@ -47,6 +47,7 @@ interface SceneBatch extends ModelBatch {
 
 interface ReadyLod {
 	readonly base: SceneBatch;
+	readonly bounds: ModelBatch['bounds'];
 	readonly alternatives: readonly { model: SceneBatch; threshold: number }[];
 	readonly projected: boolean;
 	readonly radius: number;
@@ -609,7 +610,7 @@ export class SceneBatches {
 			return;
 		}
 
-		const cullingChanged = view.changed || !!(dirty & (Change.Position | Change.Scale));
+		const cullingChanged = view.changed || !!(dirty & DEPTH_TRANSFORMS);
 		const visibilityStable = !view.layersChanged && !(dirty & (Change.Asset | Change.Layers));
 
 		const stable =
@@ -669,10 +670,8 @@ export class SceneBatches {
 			view.planes, entry.planeMask, entry.position, entry.mesh.maxRadius, entry.count, this.#rows
 		);
 		this.#removeMissing(entry, this.#rows, 0, end);
-		this.#updateRows(
-			entry, dirty, view, entry.mesh.uniformRadius ? 0 : entry.planeMask,
-			false, lodChanged, 0, end, this.#rows
-		);
+		// Even equal-radius rows can have different orientations or model origins.
+		this.#updateRows(entry, dirty, view, entry.planeMask, false, lodChanged, 0, end, this.#rows);
 	}
 
 	#updateRows(
@@ -708,16 +707,21 @@ export class SceneBatches {
 			const resolve = slot === NO_SLOT || !!(dirty & Change.Asset);
 			const id = resolve ? (uniformAsset >= 0 ? uniformAsset : entry.mesh.ids[row]) : 0;
 			const selection = resolve ? (common ?? this.source.selections[id]) : undefined;
+			const volume = resolve ? selection : lod ?? batch;
 			const visible = stable || (
-				(!resolve || selection) &&
+				volume &&
 				(!masks || (masks[row] & view.layers) !== 0) &&
-				(planeMask === 0 || sphereInFrustum(
+				(planeMask === 0 || meshInFrustum(
 					view.planes,
 					planeMask,
 					x[row],
 					y[row],
 					z[row],
-					(selection?.radius ?? lod?.radius ?? batch!.radius) * this.#scaleRadius(entry.scale, row)
+					volume.radius * this.#scaleRadius(entry.scale, row),
+					volume.bounds,
+					entry.rotation,
+					entry.scale,
+					row
 				))
 			);
 
@@ -730,7 +734,7 @@ export class SceneBatches {
 			}
 
 			// A hidden row has no model or LOD references. Resolve the current asset
-			// only when it passes both the camera mask and the exact sphere test.
+			// only when it passes both the camera mask and the mesh bounds test.
 			if (selection) {
 				lod = selection.alternatives.length ? (commonLod ?? this.#resolveLod(id)) : undefined;
 				const base = commonBatch ?? lod?.base ?? this.#modelBatch(selection.base);
@@ -991,9 +995,10 @@ export class SceneBatches {
 	#resolveLod(id: number): ReadyLod {
 		let lod = this.#readyLods.get(id);
 		if (!lod) {
-			const { base, alternatives, projected, radius } = this.source.selections[id];
+			const { base, alternatives, projected, radius, bounds } = this.source.selections[id];
 			lod = {
 				base: this.#modelBatch(base),
+				bounds,
 				alternatives: alternatives.map(({ model, threshold }) => ({
 					model: this.#modelBatch(model),
 					threshold

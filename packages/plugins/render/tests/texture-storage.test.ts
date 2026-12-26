@@ -1,11 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { maskedTexture } from '../src/graphics/frame';
 import {
 	SpriteTextures,
 	TextureStorage,
 	type TextureCreation
 } from '../src/graphics/texture-storage';
-import { TextureFilter, TextureWrap, type TextureAsset } from '../src/model';
+import {
+	AlphaMode,
+	BlockFormat,
+	TextureFilter,
+	TextureWrap,
+	type MaterialAsset,
+	type TextureAsset
+} from '../src/model';
 
 const source: TextureAsset = {
 	image: { width: 8, height: 8 } as ImageBitmap,
@@ -16,6 +24,43 @@ const source: TextureAsset = {
 };
 
 describe('shared texture storage', () => {
+	it('shares only equivalent alpha masks and leaves authored levels alone', () => {
+		const storage = new TextureStorage(() => ({ value: {} }), vi.fn());
+		const material: MaterialAsset = {
+			alphaMode: AlphaMode.Mask,
+			baseColor: [1, 1, 1, 0.5],
+			alphaCutoff: 0.25,
+			emissive: [0, 0, 0],
+			metallic: 0,
+			roughness: 1,
+			doubleSided: true,
+			unlit: false,
+			normalScale: 1,
+			occlusionStrength: 1
+		};
+		const mask = maskedTexture(source, material);
+		const same = maskedTexture(source, { ...material, baseColor: [1, 1, 1, 1], alphaCutoff: 0.5 });
+		const different = maskedTexture(source, { ...material, alphaCutoff: 0.4 });
+		const entry = storage.acquire(mask, true);
+
+		expect(mask.maskCutoff).toBe(128);
+		expect(storage.find(same, true)).toBe(entry);
+		expect(storage.find(different, true)).toBeUndefined();
+		expect(storage.find(source, true)).toBeUndefined();
+		expect(storage.find({ ...source, minFilter: TextureFilter.Linear }, true)).toBeUndefined();
+		expect(maskedTexture(source, { ...material, alphaMode: AlphaMode.Blend })).toBe(source);
+		expect(maskedTexture(source, { ...material, alphaCutoff: 0 })).toBe(source);
+		expect(maskedTexture(source, { ...material, alphaCutoff: 0.75 })).toBe(source);
+		const bitmap = { ...source, minFilter: TextureFilter.Linear };
+		expect(maskedTexture(bitmap, material)).toBe(bitmap);
+		const compressed = {
+			...source,
+			image: { width: 8, height: 8, format: BlockFormat.BC1, levels: [new Uint8Array(32), new Uint8Array(8)] }
+		};
+		expect(maskedTexture(compressed, material)).toBe(compressed);
+		storage.release(entry);
+	});
+
 	it('uses one sprite reference per sheet and reuses a model texture with mipmaps', () => {
 		const create = vi.fn(() => ({ value: {} }));
 		const destroy = vi.fn();

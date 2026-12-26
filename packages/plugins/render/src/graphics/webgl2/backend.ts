@@ -22,6 +22,7 @@ import {
 	type ModelBatch,
 	type ModelUpload,
 	type PreparedPrimitive,
+	type PreparedTexture,
 	type ViewFrame
 } from '../frame';
 import { GeometryArena } from '../geometry-arena';
@@ -32,6 +33,7 @@ import {
 	type InstanceAllocation,
 	type InstanceDraw
 } from '../instance-arena';
+import { takeMaskedMips } from '../masked-mips';
 import { MeshAttribute, meshPreparation, type MeshShader } from '../mesh-layout';
 import { PaletteStorage, type SharedPalette } from '../palette-storage';
 import { SamplerCache, type SamplerDescription, type SharedSampler } from '../samplers';
@@ -1110,7 +1112,7 @@ class WebGlBackend implements GraphicsBackend {
 		}
 	}
 
-	#createTexture(source: TextureAsset, srgb: boolean): GlTexture {
+	#createTexture(source: PreparedTexture, srgb: boolean): GlTexture {
 		const sampler = this.#samplers.acquire(source);
 
 		try {
@@ -1163,7 +1165,7 @@ class WebGlBackend implements GraphicsBackend {
 		}
 	}
 
-	#uploadTexture(source: TextureAsset, srgb: boolean): WebGLTexture {
+	#uploadTexture(source: PreparedTexture, srgb: boolean): WebGLTexture {
 		const gl = this.gl;
 		const texture = gl.createTexture();
 		assert(texture, 'Could not allocate a WebGL texture');
@@ -1203,7 +1205,16 @@ class WebGlBackend implements GraphicsBackend {
 					image
 				);
 
-				if (levels > 1) {
+				if (source.maskCutoff) {
+					const mips = takeMaskedMips(image, source.maskCutoff);
+					for (let level = 1; level < levels; level++) {
+						const { width, height, pixels } = mips[level - 1];
+						gl.texImage2D(
+							gl.TEXTURE_2D, level, gl.SRGB8_ALPHA8, width, height, 0,
+							gl.RGBA, gl.UNSIGNED_BYTE, pixels
+						);
+					}
+				} else if (levels > 1) {
 					gl.generateMipmap(gl.TEXTURE_2D);
 				}
 			}

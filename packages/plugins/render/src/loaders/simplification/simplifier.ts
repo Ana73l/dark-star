@@ -1,10 +1,13 @@
+import type { Bounds3 } from '../../model';
+
+import { CutoutCoverage } from './cutout-coverage';
 import { normalizedPositions, Quadrics, type Attributes } from './quadrics';
 import { following, preceding, segmentError, Topology } from './topology';
 
 const TRIANGLE_SIZE = 3;
 
 /** Each accepted interior edge belongs to two triangles that disappear together. */
-const REMOVED_INDICES = 2 * TRIANGLE_SIZE;
+const INTERIOR_INDICES = 2 * TRIANGLE_SIZE;
 
 /** Bias toward short edges when face-plane errors are nearly equal on a flat patch. */
 const EDGE_PENALTY = 0.00005;
@@ -22,7 +25,7 @@ const MOTION_PENALTY = 0.08;
  *
  * @remarks
  * The target count and error budget are relative to the original primitive.
- * Each collapse removes a pair of faces, so the closest legal result can
+ * A collapse removes one or two faces, so the closest legal result can
  * differ from the requested count even when the surface is smooth.
  */
 export interface Reduction {
@@ -62,6 +65,9 @@ export interface Reduction {
  * introduced by earlier collapses.
  */
 export class Simplifier {
+	/** @internal Area compensation applied to compacted cutout vertices at each level. */
+	public readonly coverage?: CutoutCoverage;
+
 	/**
 	 * @private
 	 *
@@ -107,7 +113,8 @@ export class Simplifier {
 	/**
 	 * @private
 	 *
-	 * Corner whose outgoing edge leads to the chosen neighbor for each candidate.
+	 * Source corner of an interior move, or the destination row for a border
+	 * move. Border points have a single row and can move in either direction.
 	 */
 	readonly #edge: Int32Array;
 
@@ -155,17 +162,22 @@ export class Simplifier {
 	 * @param points - Shared position key for each original vertex row.
 	 * @param locks - Skinning conflicts that must stay fixed, or `null` when absent.
 	 * @param attributes - Appearance channels and optional sampled pose displacements.
+	 * @param cutout - Fixed bounds for rigid, alpha-tested surfaces with open outlines.
 	 */
 	public constructor(
 		vertices: Float32Array,
 		indices: Uint32Array,
 		points: Uint32Array,
 		locks: Uint8Array | null,
-		attributes: Attributes
+		attributes: Attributes,
+		cutout?: Bounds3
 	) {
 		const positions = normalizedPositions(vertices, indices);
 		const count = points.length;
-		this.#mesh = new Topology(points, indices, positions, locks);
+		this.#mesh = new Topology(points, indices, positions, locks, !!cutout);
+		if (cutout) {
+			this.coverage = new CutoutCoverage(this.#mesh, vertices, cutout);
+		}
 		this.#positions = positions;
 		this.#length = indices.length;
 		this.#cost = new Float64Array(count);
@@ -219,7 +231,7 @@ export class Simplifier {
 		const before = this.#length;
 		const { indices } = this.#mesh;
 
-		while (this.#length > level.target && this.#length > REMOVED_INDICES) {
+		while (this.#length > level.target && this.#length > TRIANGLE_SIZE) {
 			const count = this.#rank(level);
 			if (!count) {
 				break;
@@ -231,6 +243,14 @@ export class Simplifier {
 			this.#collapse(order, level.target);
 			this.#compact();
 			this.#mesh.rebuild(this.#length);
+		}
+
+		if (this.coverage) {
+			const length = this.coverage.reduce(indices, this.#length, level.target, level.error);
+			if (length < this.#length) {
+				this.#length = length;
+				this.#mesh.rebuild(length);
+			}
 		}
 
 		return this.#length < before ? indices.slice(0, this.#length) : undefined;
@@ -251,7 +271,7 @@ export class Simplifier {
 	 * @returns Number of candidate point keys written to the start of `#order`.
 	 */
 	#rank(level: Reduction): number {
-		const { indices, points, head, next, locked } = this.#mesh;
+		const { indices, points, head, next, locked, border } = this.#mesh;
 		const limit = level.error * level.error;
 		const weight = APPEARANCE_PENALTY * level.appearanceWeight * level.appearanceWeight;
 		const p = this.#positions;
@@ -264,6 +284,13 @@ export class Simplifier {
 
 			const mass = this.#surface.mass(from);
 			if (!mass) {
+				continue;
+			}
+
+			if (border?.[from]) {
+				if (this.#rankBorder(from, border[from] - 1, mass, weight, limit)) {
+					this.#order[count++] = from;
+				}
 				continue;
 			}
 
@@ -306,6 +333,68 @@ export class Simplifier {
 		}
 
 		return count;
+	}
+
+	/**
+	 * @private
+	 *
+	 * Ranks the two ways to shorten an open outline without cutting across it.
+	 *
+	 * @remarks
+	 * Face planes cannot detect silhouette loss on a flat strip. Measure the
+	 * removed point against the new boundary segment and preserve sharp corners
+	 * whose incident edges form a right or acute angle. A single incident face
+	 * has no surviving surface on which to evaluate the replacement.
+	 *
+	 * @param from - Point being considered for removal.
+	 * @param first - Corner next to the unmatched incoming edge.
+	 * @param mass - Accumulated weight of the source point's face planes.
+	 * @param weight - Penalty for changes to appearance attributes.
+	 * @param limit - Maximum squared error in normalized coordinates.
+	 * @returns Whether a legal move was recorded for this point.
+	 */
+	#rankBorder(from: number, first: number, mass: number, weight: number, limit: number): boolean {
+		const { indices, points, reverse } = this.#mesh;
+		if (reverse[first] < 0) {
+			return false;
+		}
+
+		let last = first;
+		while (reverse[last] >= 0) {
+			last = reverse[last];
+		}
+		const left = indices[preceding(first)];
+		const right = indices[following(last)];
+		const p = this.#positions;
+		const a = points[left] * 3;
+		const b = points[right] * 3;
+		const v = from * 3;
+		const dot =
+			(p[a] - p[v]) * (p[b] - p[v]) +
+			(p[a + 1] - p[v + 1]) * (p[b + 1] - p[v + 1]) +
+			(p[a + 2] - p[v + 2]) * (p[b + 2] - p[v + 2]);
+		if (dot >= 0) {
+			return false;
+		}
+
+		const outline = segmentError(p, v, a, b);
+		if (outline > limit) {
+			return false;
+		}
+
+		let best = Infinity;
+		for (let side = 0; side < 2; side++) {
+			const row = side ? right : left;
+			const to = points[row];
+			const appearance = weight * this.#appearance.error(indices[first], row);
+			const cost = this.#surface.error(from, to) + mass * (appearance + outline);
+			if (cost < best && cost <= mass * limit && this.#mesh.permits(from, to, limit)) {
+				this.#edge[from] = row;
+				this.#cost[from] = best = cost;
+			}
+		}
+
+		return best < Infinity;
 	}
 
 	/**
@@ -420,26 +509,30 @@ export class Simplifier {
 	 * @param target - Desired number of surviving triangle indices.
 	 */
 	#collapse(order: Uint32Array, target: number): void {
-		const { head, next, indices, points } = this.#mesh;
+		const { head, next, indices, points, border } = this.#mesh;
 		const blocked = this.#blocked.fill(0);
 		const replacement = this.#replacement.fill(0);
 		let remaining = this.#length;
 		// Defer the costliest moves until we know what remains available after
 		// rebuilding adjacency. This avoids spending the error budget up front.
-		const needed = Math.ceil((remaining - target) / REMOVED_INDICES);
+		const needed = Math.ceil((remaining - target) / INTERIOR_INDICES);
 		const cut = this.#cost[order[Math.min(order.length >>> 1, needed)]];
 		for (const from of order) {
 			if (this.#cost[from] > cut) {
 				break;
 			}
 			const edge = this.#edge[from];
-			const b = indices[following(edge)];
+			const first = border?.[from];
+			const b = first ? edge : indices[following(edge)];
 			const to = points[b];
 			if (blocked[from] || blocked[to]) {
 				continue;
 			}
 
-			const reverse = this.#mesh.reverse[edge];
+			const reverse = first ? -1 : this.#mesh.reverse[edge];
+			if (first) {
+				blocked[points[indices[preceding(first - 1)]]] = 1;
+			}
 			for (let i = head[from]; i >= 0; i = next[i]) {
 				blocked[points[indices[following(i)]]] = 1;
 			}
@@ -454,7 +547,7 @@ export class Simplifier {
 				}
 
 				const dest =
-					row === indices[edge]
+					first || row === indices[edge]
 						? b
 						: row === indices[reverse]
 							? indices[preceding(reverse)]
@@ -463,8 +556,8 @@ export class Simplifier {
 				this.#appearance.merge(row, dest);
 			}
 
-			remaining -= REMOVED_INDICES;
-			if (remaining <= target || remaining <= REMOVED_INDICES) {
+			remaining -= first ? TRIANGLE_SIZE : INTERIOR_INDICES;
+			if (remaining <= target || remaining <= TRIANGLE_SIZE) {
 				break;
 			}
 		}

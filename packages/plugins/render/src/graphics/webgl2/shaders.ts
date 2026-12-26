@@ -1,7 +1,7 @@
 import { AlphaMode } from '../../model';
-import { MAX_DIRECTIONAL_LIGHTS, MAX_FOG_LAYERS, MAX_FOG_VOLUMES, MAX_LOCAL_LIGHTS } from '../frame';
-import { MeshAttribute, type MeshShader } from '../mesh-layout';
 import { ShadowPass } from '../../shadows/directional-shadows';
+import { MAX_DIRECTIONAL_LIGHTS, MAX_FOG_LAYERS, MAX_FOG_VOLUMES, MAX_LOCAL_LIGHTS } from '../frame';
+import { MeshAttribute, MIN_UV_SINE_SQUARED, type MeshShader } from '../mesh-layout';
 import type { ViewFeatures } from '../view-features';
 import { environmentShader } from './environment';
 import { lightingShader } from './lighting';
@@ -115,7 +115,9 @@ const glVertex = `
 	out vec3 vWorld;
 #if RECEIVE_SHADOW
 	layout(location=9) in float receives;
-	flat out float vReceives;
+	// Every vertex of an instance carries the same flag. Flat interpolation
+	// would force a more expensive provoking-vertex path on some GL drivers.
+	out float vReceives;
 #endif
 #if !UNLIT
 	layout(location=1) in vec3 normal;
@@ -242,40 +244,78 @@ const glFragment = (features?: ViewFeatures) => {
 	${environmentShader(features)}
 	in vec3 vWorld;
 #if RECEIVE_SHADOW
-	flat in float vReceives;
+	in float vReceives;
 	layout(std140) uniform Shadows {
 		mat4 sunMatrix[4];
 		vec4 splits;
 		vec4 params;
+		vec4 blendStarts;
+		vec4 filterSteps;
 	};
 	uniform highp sampler2DArrayShadow shadowMaps;
 
-	float visibility(vec3 n) {
-		float depth = dot(vWorld - eye.xyz, cameraRay.xyz);
-		if (vReceives < 0.5 || depth > splits.w) {
-			return 1.0;
-		}
-		int layer = ${cascadeIndex(cascades)};
-		vec3 coord = (sunMatrix[layer] * vec4(vWorld + n * params.y, 1.0)).xyz * 0.5 + 0.5;
-		if (any(lessThan(coord, vec3(0.0))) || any(greaterThan(coord, vec3(1.0)))) {
-			return 1.0;
-		}
+	float filterDepth(int layer, vec3 coord, float stride) {
 		// A linear comparison sampler filters four depth tests in one lookup.
 		// Snap hard shadows to a texel center so they use only one result.
-		if (${filter} < 2.0) {
+		if (${filter} < 1.0 || stride == 0.0) {
 			vec2 uv = ${filter} < 1.0 ? (floor(coord.xy / params.z) + 0.5) * params.z : coord.xy;
 			return texture(shadowMaps, vec4(uv, float(layer), coord.z - params.x));
 		}
-		int width = ${filter} < 3.0 ? 3 : 5;
+		int width = ${filter} < 2.0 ? 2 : (${filter} < 3.0 ? 3 : 5);
+		float spacing = stride * params.z;
 		float center = float(width - 1) * 0.5;
 		float sum = 0.0;
 		for (int y = 0; y < width; ++y) {
 			for (int x = 0; x < width; ++x) {
-				vec2 uv = coord.xy + (vec2(x, y) - center) * params.z;
+				vec2 uv = coord.xy + (vec2(x, y) - center) * spacing;
 				sum += texture(shadowMaps, vec4(uv, float(layer), coord.z - params.x));
 			}
 		}
 		return sum / float(width * width);
+	}
+
+	float sampleCascade(int layer, vec4 receiver, float spread) {
+		vec3 coord = (sunMatrix[layer] * receiver).xyz * 0.5 + 0.5;
+		if (any(lessThan(coord, vec3(0.0))) || any(greaterThan(coord, vec3(1.0)))) {
+			return 1.0;
+		}
+
+		// Blend stationary kernels. Moving the taps with the camera makes
+		// fine silhouettes crawl across otherwise stationary surfaces.
+		float base = ${filter} < 2.0 ? 0.0 : 1.0;
+		if (spread <= 0.0 || ${filter} < 1.0 || filterSteps[layer] == base) {
+			return filterDepth(layer, coord, base);
+		}
+		float wide = filterDepth(layer, coord, filterSteps[layer]);
+		if (spread >= 1.0) {
+			return wide;
+		}
+		return mix(filterDepth(layer, coord, base), wide, spread);
+	}
+
+	float visibility(vec3 n) {
+		float depth = dot(vWorld - eye.xyz, cameraRay.xyz);
+		if (vReceives < 0.5 || depth >= splits.w) {
+			return 1.0;
+		}
+
+		int layer = ${cascadeIndex(cascades)};
+		vec4 receiver = vec4(vWorld + n * params.y, 1.0);
+		float start = blendStarts[layer];
+		float endDepth = splits[layer];
+		// Reach the next map's world-space softness as the overlap begins.
+		float spread = endDepth < splits.w ? smoothstep(start - (endDepth - start), start, depth) : 0.0;
+		float current = sampleCascade(layer, receiver, spread);
+		if (depth <= start) {
+			return current;
+		}
+
+		// Unused splits repeat the range limit, including in the generic shader.
+		float nextVisibility = 1.0;
+		if (endDepth < splits.w) {
+			nextVisibility = sampleCascade(layer + 1, receiver, 0.0);
+		}
+		return mix(current, nextVisibility, smoothstep(start, endDepth, depth));
 	}
 #endif
 #if !UNLIT
@@ -315,6 +355,10 @@ const glFragment = (features?: ViewFeatures) => {
 #if DOUBLE_SIDED
 		n *= front ? 1.0 : -1.0;
 #endif
+#if RECEIVE_SHADOW
+		// Changing normal-map mips must never move a receiver in the depth map.
+		vec3 receiverNormal = n;
+#endif
 #if NORMAL_TEXTURE
 		vec2 coords = NORMAL_UV;
 		vec3 dx = dFdx(vWorld);
@@ -324,7 +368,7 @@ const glFragment = (features?: ViewFeatures) => {
 		vec3 m = texture(normalMap, coords).xyz * 2.0 - 1.0;
 		float det = tx.x * ty.y - tx.y * ty.x;
 
-		if (abs(det) > 0.000001) {
+		if (det * det > ${MIN_UV_SINE_SQUARED} * dot(tx, tx) * dot(ty, ty)) {
 			vec3 t = normalize(dx * ty.y - dy * tx.y) * sign(det);
 			vec3 b = normalize(dy * tx.x - dx * ty.x) * sign(det);
 			n = normalize(mat3(t, b, n) * vec3(m.xy * surface.z, m.z));
@@ -370,7 +414,7 @@ const glFragment = (features?: ViewFeatures) => {
 		if (${features?.sun ?? 'light.w > 0.0'}) {
 			direct = directLight(s, light.xyz, radiance.rgb);
 #if RECEIVE_SHADOW
-			direct *= visibility(n);
+			direct *= visibility(receiverNormal);
 #endif
 		}
 		if (${features?.additional ?? 'light.w > 1.0 || radiance.w > 0.0'}) {

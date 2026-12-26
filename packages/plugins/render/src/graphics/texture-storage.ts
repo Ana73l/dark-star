@@ -1,5 +1,5 @@
 import { TextureFilter, type TextureAsset, type TextureImage } from '../model';
-import { imageMipCount, mipCount, validateTextureSize } from './frame';
+import { imageMipCount, mipCount, validateTextureSize, type PreparedTexture } from './frame';
 
 export interface TextureCreation<T> {
 	readonly value: T;
@@ -71,34 +71,37 @@ export interface SharedTexture<T> {
 	pending?: Promise<void>;
 }
 
-/** Shares image storage across models independently of their sampler settings. */
+/** Keep the low bit for color space and the next byte for the material's mask threshold. */
+const textureVariant = (levels: number, srgb: boolean, cutoff = 0): number =>
+	(levels << 9) | (cutoff << 1) | Number(srgb);
+
+/** Shares compatible mip chains across models independently of their sampler settings. */
 export class TextureStorage<T> {
 	readonly #images = new WeakMap<TextureImage, Map<number, SharedTexture<T>>>();
 
 	public constructor(
-		public readonly create: (source: TextureAsset, srgb: boolean) => TextureCreation<T>,
+		public readonly create: (source: PreparedTexture, srgb: boolean) => TextureCreation<T>,
 		public readonly destroy: (value: T) => void
 	) {}
 
-	public find(source: TextureAsset, srgb: boolean): SharedTexture<T> | undefined {
+	public find(source: PreparedTexture, srgb: boolean): SharedTexture<T> | undefined {
 		const variants = this.#images.get(source.image);
 
 		if (variants) {
 			const levels = mipCount(source);
-			const color = Number(srgb);
-			const exact = variants.get((levels << 1) | color);
+			const exact = variants.get(textureVariant(levels, srgb, source.maskCutoff));
 
 			// A non-mipmapped sampler can also use an existing full mip chain.
 			return (
 				exact ??
 				(levels === 1
-					? variants.get((imageMipCount(source.image) << 1) | color)
+					? variants.get(textureVariant(imageMipCount(source.image), srgb))
 					: undefined)
 			);
 		}
 	}
 
-	public acquire(source: TextureAsset, srgb: boolean): SharedTexture<T> {
+	public acquire(source: PreparedTexture, srgb: boolean): SharedTexture<T> {
 		const cached = this.find(source, srgb);
 
 		if (cached) {
@@ -108,7 +111,7 @@ export class TextureStorage<T> {
 
 		const { value, pending } = this.create(source, srgb);
 		const { image } = source;
-		const variant = (mipCount(source) << 1) | Number(srgb);
+		const variant = textureVariant(mipCount(source), srgb, source.maskCutoff);
 		const entry: SharedTexture<T> = { image, variant, value, references: 1 };
 		let variants = this.#images.get(image);
 

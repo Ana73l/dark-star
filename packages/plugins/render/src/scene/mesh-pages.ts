@@ -12,7 +12,7 @@ import {
 	MIN_SLAB_INSTANCES,
 	type InstanceLayout
 } from '../graphics/instance-layout';
-import { AlphaMode, type ModelAsset } from '../model';
+import { AlphaMode, type Bounds3, type ModelAsset } from '../model';
 import type { ModelLods } from '../model-lods';
 import type { MeshRows } from '../renderer.resource';
 
@@ -40,6 +40,8 @@ export interface ModelSelection {
 	readonly base: number;
 	/** Use the base alone for screen size, even if an alternative has larger bounds. */
 	readonly baseRadius: number;
+	/** Shared local box for all available levels, including animated bounds. */
+	readonly bounds: Bounds3;
 	readonly radius: number;
 	readonly projected: boolean;
 	readonly alternatives: { model: number; threshold: number }[];
@@ -67,7 +69,6 @@ export interface MeshPage {
 	readonly bounds: Float64Array;
 	boundsDirty: boolean;
 	maxRadius: number;
-	uniformRadius: boolean;
 	count: number;
 	dirty: number;
 	seen: number;
@@ -181,7 +182,6 @@ export class MeshPages {
 						bounds: new Float64Array(6),
 						boundsDirty: true,
 						maxRadius: 0,
-						uniformRadius: false,
 						count: 0,
 						dirty: 0,
 						seen: 0
@@ -438,7 +438,9 @@ export class MeshPages {
 			const source = this.assets.get(id);
 			const animation = source && modelAnimations.get(source);
 			let base = resolve(id);
-			let baseRadius = base ? prepareModel(this.models[base - 1]).radius : 0;
+			const prepared = base ? prepareModel(this.models[base - 1]) : undefined;
+			let bounds = prepared?.bounds;
+			let baseRadius = prepared?.radius ?? 0;
 			let radius = baseRadius;
 			const alternatives: ModelSelection['alternatives'] = [];
 			for (const level of config?.levels ?? []) {
@@ -454,7 +456,8 @@ export class MeshPages {
 				if (!model) {
 					continue;
 				}
-				const levelRadius = prepareModel(this.models[model - 1]).radius;
+				const { radius: levelRadius, bounds: box } = prepareModel(this.models[model - 1]);
+				bounds = bounds ? encloseLevels(bounds, box) : box;
 				if (base) {
 					alternatives.push({ model, threshold: level.threshold });
 				} else {
@@ -467,11 +470,11 @@ export class MeshPages {
 			changed ||= (old?.base ?? 0) !== base || (old?.alternatives.length ?? 0) !== alternatives.length ||
 				alternatives.some((level, i) => old.alternatives[i].model !== level.model ||
 					old.alternatives[i].threshold !== level.threshold);
-			if (base) {
+			if (base && bounds) {
 				const projected = !!config?.projected && alternatives.length > 0;
 				this.projected ||= projected;
 				this.lod ||= alternatives.length > 0;
-				selections[id] = { base, radius, baseRadius, alternatives, projected };
+				selections[id] = { base, bounds, radius, baseRadius, alternatives, projected };
 			}
 		}
 		changed ||= this.models.some((model, i) => previous[i] !== model);
@@ -488,7 +491,6 @@ export class MeshPages {
 		const { scale, ids, count } = page;
 		const selections = this.selections;
 		let radius = 0;
-		let smallest = Infinity;
 		const length = !scale && page.uniformAsset >= 0 ? 1 : count;
 		for (let row = 0; row < length; row++) {
 			const model = selections[ids[row]];
@@ -497,11 +499,15 @@ export class MeshPages {
 					? model.radius * Math.max(Math.abs(scale.x[row]), Math.abs(scale.y[row]), Math.abs(scale.z[row]))
 					: model.radius;
 				radius = Math.max(radius, scaled);
-				smallest = Math.min(smallest, scaled);
 			}
 		}
 		page.boundsDirty ||= radius !== page.maxRadius;
 		page.maxRadius = radius;
-		page.uniformRadius = smallest === radius;
 	}
 }
+
+/** Combine ready LODs once on the main thread, keeping each source model immutable. */
+const encloseLevels = (a: Bounds3, b: Bounds3): Bounds3 => ({
+	min: [Math.min(a.min[0], b.min[0]), Math.min(a.min[1], b.min[1]), Math.min(a.min[2], b.min[2])],
+	max: [Math.max(a.max[0], b.max[0]), Math.max(a.max[1], b.max[1]), Math.max(a.max[2], b.max[2])]
+});

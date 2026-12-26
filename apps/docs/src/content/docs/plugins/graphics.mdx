@@ -431,9 +431,13 @@ By default, the renderer estimates the object's diameter in framebuffer pixels f
 | Up to 48 px | 20% |
 | Up to 16 px | 5% |
 
-These percentages are targets. Open edges, seams and the shape of the model can limit the reduction. For models with at least 512 triangles eligible for simplification, the renderer can simplify across seams on opaque surfaces at 48 pixels or less. At 16 pixels or less, differences in normals, texture coordinates and vertex colors carry less weight. Open borders stay fixed so adjacent pieces still meet.
+These percentages are targets. Open edges, seams and the shape of the model can limit the reduction. For models with at least 512 triangles eligible for simplification, the renderer can simplify across seams on opaque surfaces at 48 pixels or less. At 16 pixels or less, differences in normals, texture coordinates and vertex colors carry less weight.
 
 Low-poly models, larger projected levels, distance-based levels and materials that use alpha masking or blending keep stricter seam protection. The renderer skips any level that saves no triangles.
+
+Open borders stay fixed on opaque, blended and skinned surfaces so adjacent pieces still meet. On rigid alpha-masked surfaces, the renderer can shorten an outline when the change stays within the level’s error budget and preserves sharp corners.
+
+A tree can have thousands of leaves with only two triangles each. To simplify distant foliage, the renderer can remove whole leaves from a group of small, nearby cutouts and enlarge the remaining leaves within the original bounds. This keeps the group’s surface area close to the original while preserving each surviving leaf’s texture coordinates. Overlap and transparent pixels still affect the silhouette, so use explicit LODs when the exact outline matters.
 
 An archer's sleeve can look straight in the rest pose and fold sharply at the elbow when drawing a bow. Call `.autoLods()` before `.clips()` so the renderer can account for that bend when it simplifies the mesh.
 
@@ -904,7 +908,9 @@ Attach `LightShadow3` to the directional light that should cast shadows. Casting
 
 Each camera draws shadows for the first active directional light on its layers with `LightShadow3`. Only that light is shadowed, so other directional lights, point lights and spotlights can still illuminate the surface. The renderer looks toward the light to find objects that can cast a shadow into each camera's view, even when the object itself is off screen. A tree's cutout leaves can cast shadows through an alpha mask. Blended surfaces do not cast shadows, and unlit surfaces ignore them.
 
-`@dark-star/render` registers the `ShadowSettings3` singleton with the Medium preset. Each camera gets its own shadow maps. A cascade covers part of the viewing distance, so nearby surfaces can have sharper shadows than distant ones.
+`@dark-star/render` registers the `ShadowSettings3` singleton with the Medium preset. Each camera divides its shadow range into sections called cascades, giving nearby surfaces sharper shadows. The renderer blends neighboring maps over the last third of each intermediate cascade and fades shadows over the last quarter of the full range. A single cascade covers the entire range at one resolution, which can keep fine silhouettes such as branches more stable as the camera moves.
+
+Each cascade chooses the mesh detail it needs independently of the camera's visible mesh. Walking past a tree can change the detail of its branches while the same geometry continues to cast its shadow. For masked leaves, generated mipmaps preserve the area covered by the alpha mask as closely as the texture resolution allows. Soft shadows also adjust their filter width near cascade boundaries to keep edges consistent across the transition.
 
 | Field | Type | Description |
 | --- | --- | --- |

@@ -34,12 +34,14 @@ import {
 	type ModelBatch,
 	type ModelUpload,
 	type PreparedPrimitive,
+	type PreparedTexture,
 	type ViewFrame
 } from '../frame';
 import { animatedLayout, fullLayout, type InstanceLayout } from '../instance-layout';
 import { GeometryArena } from '../geometry-arena';
 import { GeometryStorage, type SharedGeometry } from '../geometry-storage';
 import { InstanceArena, InstanceDraws, type InstanceAllocation } from '../instance-arena';
+import { takeMaskedMips } from '../masked-mips';
 import { MeshAttribute, meshPreparation, type MeshShader, type VertexLayout } from '../mesh-layout';
 import { PaletteStorage, type SharedPalette } from '../palette-storage';
 import { SamplerCache, type SharedSampler } from '../samplers';
@@ -1596,7 +1598,7 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 	}
 
-	#uploadTexture(source: TextureAsset, srgb: boolean): TextureCreation<GpuTextureView> {
+	#uploadTexture(source: PreparedTexture, srgb: boolean): TextureCreation<GpuTextureView> {
 		const device = this.device;
 		const { image } = source;
 		const { width, height } = image;
@@ -1642,7 +1644,18 @@ class WebGpuBackend implements GraphicsBackend {
 					height
 				]);
 
-				if (levels > 1) {
+				if (source.maskCutoff) {
+					const mips = takeMaskedMips(image, source.maskCutoff);
+					for (let mipLevel = 1; mipLevel < levels; mipLevel++) {
+						const { width, height, pixels } = mips[mipLevel - 1];
+						device.queue.writeTexture(
+							{ texture, mipLevel },
+							pixels,
+							{ bytesPerRow: width * 4 },
+							[width, height]
+						);
+					}
+				} else if (levels > 1) {
 					commands = this.#recordMips(
 						texture,
 						levels,
@@ -1747,7 +1760,7 @@ class WebGpuBackend implements GraphicsBackend {
 		return encoder.finish();
 	}
 
-	#texture(model: GpuModel, source: TextureAsset, srgb: boolean): GpuImage {
+	#texture(model: GpuModel, source: PreparedTexture, srgb: boolean): GpuImage {
 		let variants = model.textures.get(source);
 
 		if (variants === undefined) {
@@ -1791,7 +1804,7 @@ class WebGpuBackend implements GraphicsBackend {
 				if (!image) {
 					if (!this.#textureStorage.find(source, srgb)) {
 						validateTextureSize(source, this.device.limits.maxTextureDimension2D);
-						if (!('levels' in source.image) && mipCount(source) > 1) {
+						if (!source.maskCutoff && !('levels' in source.image) && mipCount(source) > 1) {
 							const pending = this.#prepareMipPipeline(bitmapFormat(srgb));
 
 							if (pending) {

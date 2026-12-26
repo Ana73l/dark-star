@@ -30,7 +30,8 @@ const points = ({ x, y, z }: PositionColumns): Bounds3Columns => ({
  * @remarks
  * Pass this source to `spatialIndex3()` for a dedicated visibility index. Moving
  * and stationary pages follow the `SpatialStatic` tag. The renderer expands each
- * camera's search to cover scaled model radii, then tests individual spheres.
+ * camera's search to cover scaled model radii. When a sphere crosses a frustum
+ * plane, the renderer checks the mesh's oriented box against that plane.
  * Other queries against this source see points, independent of model extents.
  */
 export const MeshSpatialSource: SpatialSource<Bounds3Columns> = [
