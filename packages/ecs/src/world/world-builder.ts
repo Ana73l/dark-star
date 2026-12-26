@@ -6,6 +6,7 @@ import type { Plugin } from '../plugin';
 import type { ResourceDescriptor } from '../resource';
 import type { ResourceFactoryOverride } from '../resource/resource-store';
 import type { ExecutorClass, System } from '../system';
+import { ReactiveSystem } from '../system/reactive-system';
 import type { ParametersOf, SystemFunction, ValidSystemParameters } from '../system/system';
 import type { SystemParameters } from '../system/system-parameter';
 import type { Thread } from '../threads';
@@ -44,6 +45,13 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
      * Systems in their world registration order.
      */
     readonly #systems = new Set<System>();
+	/**
+	 * @private
+	 *
+	 * Main-thread subscriptions have their own registration order. Keeping
+	 * them separate preserves scheduled system indices on every worker.
+	 */
+	#reactiveSystems?: Set<ReactiveSystem>;
     /**
      * @private
      *
@@ -267,16 +275,25 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
         return this;
     }
 
-    /**
-     * Adds a system to the world's registration order.
-     *
-     * @param system - System whose callback and dependencies will be resolved at build time.
-     * @returns This builder.
-     */
-    public registerSystem(system: System): this {
-        this.#systems.add(system);
-        return this;
-    }
+	/**
+	 * Registers a scheduled or reactive system once per world.
+	 *
+	 * @remarks Scheduled systems run during ticks. Reactive systems handle
+	 * matching additions and removals during commits on the main thread,
+	 * including commands recorded during startup.
+	 *
+	 * @param system - Descriptor whose parameters are resolved at build time.
+	 * @returns This builder for chaining.
+	 */
+	public registerSystem(system: System | ReactiveSystem): this {
+		if (system instanceof ReactiveSystem) {
+			(this.#reactiveSystems ??= new Set()).add(system);
+		} else {
+			this.#systems.add(system);
+		}
+
+		return this;
+	}
 
     /**
      * Registers an event stream descriptor in world-local order.
@@ -284,7 +301,7 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
      * @param descriptor - Event descriptor to register.
      * @returns This builder.
      */
-    public registerEvent(descriptor: EventDescriptor): this {
+	public registerEvent(descriptor: EventDescriptor<any>): this {
         this.#events.add(descriptor);
         return this;
     }
@@ -333,7 +350,8 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
             executor: this.#executor,
             components: [...this.#components],
             singletons: new Map(this.#singletons).set(Time, { deltaSeconds: 0, elapsedSeconds: 0, tick: 0 }),
-            systems: [...this.#systems],
+			systems: [...this.#systems],
+			reactiveSystems: this.#reactiveSystems && [...this.#reactiveSystems],
             plugins: [...this.#plugins],
             events: [...this.#events],
             resources: [...this.#resources],

@@ -32,7 +32,7 @@ export const packageDocs = [
 		entry: 'getting-started',
 		pages: [
 			'entities', 'components', 'systems', 'queries', 'world', 'archetypes', 'resources', 'threading', 'relationships', 'commands', 'events', 'plugins',
-			'systems/parameters',
+			'systems/reactive', 'systems/parameters',
 			...systemParameterPages.map((page) => `systems/parameters/${page}`),
 		],
 	},

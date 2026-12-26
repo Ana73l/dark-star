@@ -1,6 +1,15 @@
 import { assert } from '@dark-star/misc';
-import { isDataComponent, isEntityComponent, isRelationshipTerm } from '@dark-star/entities';
-import type { Component, QueryFilter, RelationshipTerm } from '@dark-star/entities';
+import { isDataComponent, isEntityComponent, isRelationshipTerm, wholePageRelationship, WILDCARD_ID } from '@dark-star/entities';
+import type { Component, QueryFilter, RelationshipComponent, RelationshipTerm } from '@dark-star/entities';
+
+import { ReactiveSystem, ReactiveTrigger } from '../system/reactive-system';
+import type {
+	AddedArguments,
+	ReactiveCallback,
+	ReactiveParameters,
+	RemovedArguments,
+	ValidReactiveParameters
+} from '../system/reactive-system';
 
 import type { SelectorItems } from './types';
 import type { TrackedComponent } from './page-changes';
@@ -431,6 +440,80 @@ export class QueryBuilder<
         );
     }
 
+	/**
+	 * Runs when a matching entity gains a component, including at spawn.
+	 *
+	 * @remarks
+	 * Filters match the resulting archetype. Data components supply a writable
+	 * view valid for this invocation. Pairs also supply the target ID after any data.
+	 * Updating an existing component does not count as an addition.
+	 *
+	 * @param component - Watched component, tag or relationship pair.
+	 * @param callback - Synchronous main-thread handler for each matching entity.
+	 * @returns A descriptor to pass to `registerSystem()`.
+	 */
+	public added<C extends Component, R>(
+		component: C,
+		callback: ReactiveCallback<AddedArguments<C>, R>
+	): ReactiveSystem;
+	/**
+	 * Handles an addition with extra parameters resolved in the owning world.
+	 *
+	 * @param component - Watched component, tag or relationship pair.
+	 * @param params - System parameters appended to the structural arguments in declaration order.
+	 * @param callback - Synchronous handler. Commands it queues run in the next round of this commit.
+	 * @returns A reusable reactive system descriptor.
+	 */
+	public added<C extends Component, const T extends ReactiveParameters, R>(
+		component: C,
+		params: ValidReactiveParameters<T>,
+		callback: ReactiveCallback<AddedArguments<C, T>, R>
+	): ReactiveSystem;
+	public added(
+		component: Component,
+		params: ReactiveParameters | ((...args: any[]) => void),
+		callback?: (...args: any[]) => void
+	): ReactiveSystem {
+		return this.#reactive(ReactiveTrigger.Added, component, params, callback);
+	}
+
+	/**
+	 * Runs when a matching entity loses a component, including on destruction.
+	 *
+	 * @remarks
+	 * Filters match the original archetype. Removal passes the original entity ID
+	 * and, for a pair, the target ID. The removed data is no longer available.
+	 * Removing a missing component has no effect.
+	 *
+	 * @param component - Watched component, tag or relationship pair.
+	 * @param callback - Synchronous main-thread handler for each matching entity.
+	 * @returns A descriptor to pass to `registerSystem()`.
+	 */
+	public removed<C extends Component, R>(
+		component: C,
+		callback: ReactiveCallback<RemovedArguments<C>, R>
+	): ReactiveSystem;
+	/**
+	 * Handles a removal with extra parameters resolved in the owning world.
+	 *
+	 * @param component - Watched component, tag or relationship pair.
+	 * @param params - System parameters appended to the structural arguments in declaration order.
+	 * @param callback - Synchronous handler. Commands it queues run in the next round of this commit.
+	 * @returns A reusable reactive system descriptor.
+	 */
+	public removed<C extends Component, const T extends ReactiveParameters, R>(
+		component: C,
+		params: ValidReactiveParameters<T>,
+		callback: ReactiveCallback<RemovedArguments<C, T>, R>
+	): ReactiveSystem;
+	public removed(
+		component: Component,
+		params: ReactiveParameters | ((...args: any[]) => void),
+		callback?: (...args: any[]) => void
+	): ReactiveSystem {
+		return this.#reactive(ReactiveTrigger.Removed, component, params, callback);
+	}
+
     /**
      * Declares the result column order and access modes for this filter.
      *
@@ -446,6 +529,41 @@ export class QueryBuilder<
             none: this.#noneChanged
         });
     }
+
+	/**
+	 * @private
+	 *
+	 * Converts a direct relationship condition to a table filter. Graph joins
+	 * depend on other entities, while a structural transition only captures
+	 * the source and destination archetypes of the entity that changed.
+	 */
+	#reactive(
+		trigger: ReactiveTrigger,
+		component: Component,
+		params: ReactiveParameters | ((...args: any[]) => void),
+		callback?: (...args: any[]) => void
+	): ReactiveSystem {
+		assert(
+			!this.#allChanged.size && !this.#someChanged.size && !this.#noneChanged.size,
+			'Reactive systems cannot use change-detection filters'
+		);
+
+		let filter = this.filter;
+		if (this.#relationships.length) {
+			const term = wholePageRelationship(this.#relationships);
+			assert(term, 'Reactive systems require direct relationship filters');
+			const relation = term.relation as RelationshipComponent;
+			const pair = relation(typeof term.target === 'bigint' ? term.target : WILDCARD_ID);
+			filter = { ...filter, all: new Set([...filter.all, pair]) };
+		}
+
+		if (typeof params === 'function') {
+			return new ReactiveSystem(filter, component, trigger, [], params);
+		}
+
+		assert(callback, 'A reactive system requires a callback');
+		return new ReactiveSystem(filter, component, trigger, params, callback);
+	}
 }
 
 /**

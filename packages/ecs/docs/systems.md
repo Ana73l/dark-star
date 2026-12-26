@@ -1,8 +1,8 @@
 # Systems
 
-A **system** is a function that implements part of the application's behavior. The [world](world.md) runs its registered systems on each tick according to their scheduling rules. A system can use a [query](queries.md) to work on matching entities or receive inputs such as resources and event streams through parameters.
+A **system** is a function that implements part of the application's behavior. A scheduled system can move projectiles every tick, while a [reactive system](systems/reactive.md) can assign each projectile an initial lifetime when it spawns. Register both with the [world](world.md) through `registerSystem()`.
 
-Systems declare what they read and write so the scheduler can identify work that can run together. For example, a movement system updates positions, and an impact system can run after it to check the new positions for collisions.
+Scheduled systems declare what they read and write so the scheduler can identify work that can run together. For example, a movement system updates positions, and an impact system can run after it to check the new positions for collisions.
 
 ## System parameters
 

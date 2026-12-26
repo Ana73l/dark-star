@@ -48,4 +48,5 @@ await world.tick();
 ## Documentation
 
 - [Getting started](https://ana73l.github.io/dark-star/guides/ecs/)
+- [Reactive systems](https://ana73l.github.io/dark-star/guides/ecs/systems/reactive/)
 - [API Reference](https://ana73l.github.io/dark-star/api/dark-star/ecs/)

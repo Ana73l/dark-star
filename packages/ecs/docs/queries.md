@@ -4,6 +4,8 @@ A **query** finds entities that meet a set of conditions, such as having a compo
 
 Use `query()` to define the conditions and `select()` to choose the data to read or write. The resulting **selector** combines both. For example, movement and rendering can match the same entities while selecting different data from them.
 
+When work should run once as a component appears or disappears, finish the query with [`added()` or `removed()`](systems/reactive.md). The world checks the filter when it commits the structural change.
+
 ## Match component combinations
 
 Players and non-player characters can share a movement filter if both have the required data. A filter can require several components, accept alternatives, or exclude a tag such as `Paused`.

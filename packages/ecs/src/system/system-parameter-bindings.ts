@@ -24,7 +24,7 @@ export class SystemParameterBindings implements Disposable {
 	 * @param shared - Whether the backing memory is shared with ECS workers.
 	 * @returns The bindings owned by the main world.
 	 */
-	public static allocate(systems: readonly System[], shared: boolean): SystemParameterBindings {
+	public static allocate(systems: readonly Pick<System, 'params'>[], shared: boolean): SystemParameterBindings {
 		return new SystemParameterBindings(systems, shared);
 	}
 
@@ -54,7 +54,7 @@ export class SystemParameterBindings implements Disposable {
 	 * @param systems - Systems in their shared registration order.
 	 * @param storage - Boolean allocation mode on main or published buffer on a worker.
 	 */
-	constructor(systems: readonly System[], storage: boolean | ArrayBufferLike | undefined) {
+	constructor(systems: readonly Pick<System, 'params'>[], storage: boolean | ArrayBufferLike | undefined) {
 		const states: { descriptor: SystemStateParameter<any>; offset: number }[] = [];
 		let length = 0;
 		for (let systemId = 0; systemId < systems.length; systemId++) {

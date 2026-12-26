@@ -114,6 +114,7 @@ When two systems run on the same tick, the second may need a new field value, a 
 | --- | --- |
 | Direct writes to existing component fields | Ordered systems can read the values after the writer finishes. |
 | Structural commands | The built-in executors apply pending commands at the start and end of a tick. |
+| Commands from [reactive systems](systems/reactive.md) | The next round applies them before the same commit returns. |
 | Worker events and resource updates | Multithreaded worlds publish stage output before the next stage. |
 
 Normally, a projectile spawned by `fire` appears in queries on the next tick. If `advance` needs to count that projectile's lifetime on the spawn tick, put an explicit commit between the two systems.

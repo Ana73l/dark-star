@@ -12,7 +12,7 @@ Before a match begins, the builder needs the component definitions, gameplay sys
 | --- | --- |
 | `registerComponent(Component)` | Make an entity component, tag, or relationship available to the world. |
 | `registerComponent(Singleton, initialValue)` | Set the starting value of a singleton. |
-| `registerSystem(system)` | Add a system to the schedule. |
+| `registerSystem(system)` | Schedule a system for ticks or register a [reactive system](systems/reactive.md) for component changes. |
 | `registerResource(Resource)` | Create a resource when the world builds. |
 | `registerEvent(Event)` | Make an event stream available to producers and readers. |
 | `registerThread(Thread)` | Make a dedicated worker available to main-thread systems. |
@@ -173,6 +173,8 @@ world.systems.resume(advanceClock);
 ```
 
 Use `disable()` and `enable()` when a game mode should deactivate a system and restart its timing when it returns. Disabling resets the timing counters, while pausing saves their progress for when the system resumes.
+
+Reactive systems also support `disable()` and `enable()`. A disabled system skips matching changes, so enabling it only affects future changes. The timing controls `pause()` and `resume()` apply to scheduled systems.
 
 ## Build a world with workers
 

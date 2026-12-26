@@ -27,6 +27,7 @@ const guide = [
 				collapsed: true,
 				items: [
 					{ label: 'Overview', slug: 'guides/ecs/systems' },
+					{ slug: 'guides/ecs/systems/reactive' },
 					{
 						label: 'System parameters',
 						collapsed: true,

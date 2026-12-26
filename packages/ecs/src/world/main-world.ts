@@ -11,11 +11,13 @@ import type { ResourceFactoryOverride } from '../resource/resource-store';
 import type { Thread } from '../threads';
 import { ThreadRegistry } from '../threads';
 import type { Executor, ExecutorClass, System } from '../system';
+import { ReactiveSystem } from '../system/reactive-system';
 import type { ParametersOf, SystemFunction, ValidSystemParameters } from '../system/system';
 import type { SystemParameters } from '../system/system-parameter';
 import { SystemParameterBindings } from '../system/system-parameter-bindings';
 import { PooledExecutor } from '../system/executors/pooled-executor';
 import { LocalExecutor } from '../system/executors/local-executor';
+import { ReactiveExecutor } from '../system/executors/reactive-executor';
 import type { WorkerInitPayload, WorkerOutput } from '../worker/protocol/payloads';
 import { MainCommandBuffer } from '../commands/command-buffer';
 
@@ -58,6 +60,8 @@ export type WorldOptions<TWorld extends WorldContext = World> = {
 	 * Systems in their world registration order.
 	 */
 	systems?: System[];
+	/** Main-thread systems invoked on matching component transitions. */
+	reactiveSystems?: ReactiveSystem[];
 	/**
 	 * Plugin descriptors in the order they were added to the builder.
 	 */
@@ -105,6 +109,7 @@ export class MainWorld implements World {
 			components = [],
 			singletons,
 			systems = [],
+			reactiveSystems,
 			plugins = [],
 			resources = [],
 			resourceFactories,
@@ -154,6 +159,13 @@ export class MainWorld implements World {
 			MainWorld.#registerThreads(world, threads);
 			await world.#resources.initialize(world);
 
+			if (reactiveSystems?.length) {
+				const reactive = new ReactiveExecutor(world.#registry, reactiveSystems);
+				world.#reactive = reactive;
+				reactive.bind(world, reactiveSystems);
+				world.#commands.setReactiveExecutor(reactive);
+			}
+
 			if (startup.length > 0) {
 				world.#commands.apply();
 				for (const callback of startup) {
@@ -197,12 +209,7 @@ export class MainWorld implements World {
 				}
 			}
 
-			world.#systems = {
-				enable: systemExecutor.enable.bind(systemExecutor),
-				disable: systemExecutor.disable.bind(systemExecutor),
-				pause: systemExecutor.pause.bind(systemExecutor),
-				resume: systemExecutor.resume.bind(systemExecutor)
-			};
+			world.#ready = true;
 		} catch (error) {
 			try {
 				await world.dispose();
@@ -255,14 +262,30 @@ export class MainWorld implements World {
 	 * Executor bound to this world's registered systems.
 	 */
 	#executor!: Executor;
+	/** @private Main-only system bindings and pending structural changes. */
+	#reactive?: ReactiveExecutor;
 	/** System-specific state and local instances owned by this world. */
 	#systemBindings?: SystemParameterBindings;
 	/**
 	 * @private
 	 *
-	 * Systems in their world registration order.
+	 * Reactive controls are available during startup. Scheduled systems bind
+	 * after startup, and ticking waits for worker initialization as well.
 	 */
-	#systems!: SystemControls;
+	readonly #systems: SystemControls = {
+		enable: (system) => this.#setEnabled(system, true),
+		disable: (system) => this.#setEnabled(system, false),
+		pause: (system) => {
+			assert(this.#executor, 'Scheduled systems are unavailable during startup');
+			this.#executor.pause(system);
+		},
+		resume: (system) => {
+			assert(this.#executor, 'Scheduled systems are unavailable during startup');
+			this.#executor.resume(system);
+		}
+	};
+	/** @private Set once startup, executor construction and worker synchronization have completed. */
+	#ready = false;
 	/**
 	 * @private
 	 *
@@ -486,7 +509,7 @@ export class MainWorld implements World {
 		if (this.#tickFailed) {
 			return Promise.reject(new Error('The world tick failed'));
 		}
-		if (!this.#systems) {
+		if (!this.#ready) {
 			return Promise.reject(new Error('World is not ready'));
 		}
 
@@ -519,7 +542,7 @@ export class MainWorld implements World {
 	): Promise<Awaited<TResult>> {
 		assert(!this.#disposal, 'World is shutting down');
 		assert(!this.#tickFailed, 'The world tick failed');
-		assert(this.#systems, 'World is not ready');
+		assert(this.#ready, 'World is not ready');
 
 		const tick = this.#activeTick;
 		const invoke = bindWorldCallback<TDependencies, TResult>(dependencies, callback);
@@ -596,6 +619,27 @@ export class MainWorld implements World {
 	/**
 	 * @private
 	 *
+	 * Routes controls by descriptor without allocating scheduling slots for
+	 * systems that run only during structural commits.
+	 */
+	#setEnabled(system: System | ReactiveSystem, enabled: boolean): void {
+		if (system instanceof ReactiveSystem) {
+			assert(this.#reactive, 'Reactive system is not registered in this world');
+			this.#reactive.setEnabled(system, enabled);
+			return;
+		}
+
+		assert(this.#executor, 'Scheduled systems are unavailable during startup');
+		if (enabled) {
+			this.#executor.enable(system);
+		} else {
+			this.#executor.disable(system);
+		}
+	}
+
+	/**
+	 * @private
+	 *
 	 * Executes exclusive work and publishes its effects before releasing the boundary.
 	 *
 	 * @typeParam TResult - Result of the operation after settlement.
@@ -648,6 +692,7 @@ export class MainWorld implements World {
 				await this.#sync.close();
 			}
 
+			this.#commands.setReactiveExecutor(undefined);
 			if (this.#disposeHooks) {
 				for (const callback of this.#disposeHooks) {
 					this.#disposeHooks.delete(callback);
@@ -674,6 +719,12 @@ export class MainWorld implements World {
 		} finally {
 			try {
 				this.#systemBindings?.dispose();
+			} catch (error) {
+				errors.push(error);
+			}
+			try {
+				this.#reactive?.dispose();
+				this.#reactive = undefined;
 			} catch (error) {
 				errors.push(error);
 			}

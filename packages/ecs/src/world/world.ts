@@ -1,7 +1,7 @@
 import type { QueryRegistry, Registry, RegistryView } from '@dark-star/entities';
 
 import type { EventRegistry } from '../event';
-import type { Executor } from '../system';
+import type { Executor, ReactiveSystem, System } from '../system';
 import type { Plugin } from '../plugin';
 import type { ParametersOf, SystemFunction, ValidSystemParameters } from '../system/system';
 import type { MainParameter, SystemParameters } from '../system/system-parameter';
@@ -50,7 +50,12 @@ export interface WorldContext {
 /**
  * Runtime controls for enabling, disabling, pausing, and resuming registered systems.
  */
-export type SystemControls = Pick<Executor, 'enable' | 'disable' | 'pause' | 'resume'>;
+export interface SystemControls extends Pick<Executor, 'pause' | 'resume'> {
+	/** Enables future invocations. Changes missed while disabled are never replayed. */
+	enable(system: System | ReactiveSystem): void;
+	/** Stops a scheduled system or suppresses delivery of matching structural changes. */
+	disable(system: System | ReactiveSystem): void;
+}
 
 /**
  * Main-world control surface for registration results, simulation ticks, and disposal.

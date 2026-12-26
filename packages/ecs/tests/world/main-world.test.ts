@@ -1,11 +1,11 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { f32 } from '@dark-star/schema';
-import { component, singleton } from '@dark-star/entities';
+import { ComponentRegistry, component, singleton, tag } from '@dark-star/entities';
 
 import { SystemLocal, SystemState, Time, u8, u64 } from '../../src';
 import { event } from '../../src/event/event';
-import { EntityCommands } from '../../src/commands';
+import { EntityCommands, WorkerCommandBuffer } from '../../src/commands';
 import { system } from '../../src/system/system';
 import { Executor } from '../../src/system';
 import type { System } from '../../src/system';
@@ -533,6 +533,41 @@ describe('MainWorld', () => {
 		await next;
 		await afterTick;
 		expect(order).toEqual(['tick', 'spawn', 'inspect', 'tick', 'after next tick']);
+	});
+
+	it('drains worker edits and publishes reactive follow-up rounds together without worker system slots', async () => {
+		const Player = tag();
+		const Score = component({ points: f32 });
+		const setup = query()
+			.added(Player, [EntityCommands], (id, commands) => {
+				commands.attach(id, Score, { points: 2 });
+			});
+		const initialize = query()
+			.added(Score, [SystemState({ extra: f32 }, { extra: 5 })], (id, score, state) => {
+				score.points += state.extra;
+			});
+
+		await using world = await createWorld()
+			.useThreads(2, 'worker-bootstrap.js')
+			.registerComponent(Player)
+			.registerComponent(Score)
+			.registerSystem(setup)
+			.registerSystem(system([], () => {}))
+			.registerSystem(initialize)
+			.build();
+		const [init]: [WorkerInitPayload] = lastPool.all.mock.calls[0][1](0);
+		expect(init.systemCount).toBe(1);
+		expect(init.systemStateBuffer).toBeUndefined();
+
+		const components = new ComponentRegistry();
+		components.register(Player, world.registry.getComponentId(Player));
+		using worker = new WorkerCommandBuffer(components);
+		const id = world.registry.createEntity();
+		worker.attach(id, Player);
+		lastPool.all.mockResolvedValueOnce([worker.drain(), undefined]);
+		await world.sync.commit();
+		expect(world.registry.getComponent(id, Score)?.points).toBe(7);
+		expect(lastPool.all.mock.calls.map(([method]: [string]) => method)).toEqual(['init', 'drainCommands', 'sync']);
 	});
 
 	it('waits for an explicit commit and publishes on-demand changes to the worker pool', async () => {

@@ -10,6 +10,6 @@ export * from './entity/entity-registry';
 export * from './table/layout';
 export { TableRegistry } from './table/table-registry';
 export { Registry, getStoredComponent } from './registry';
-export type { RegistryView } from './registry';
+export type { RegistryView, TableTransitionRecorder } from './registry';
 export type { BulkSpawnInitializer, SpawnInitializer, SpawnShape } from './spawn-types';
 

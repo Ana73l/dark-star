@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { string8, uint32 } from '@dark-star/schema';
 
@@ -20,6 +20,32 @@ import {
 } from '@dark-star/entities';
 
 describe('Registry integration', () => {
+	it('reports a page move once and keeps individual edits on the single-entity path', () => {
+		using registry = new Registry();
+		const Ready = tag();
+		const ready = registry.registerComponent(Ready);
+		const single = registry.createEntity();
+		const source = registry.getEntityTable(single);
+		const attach = { ids: [ready], size: 1 };
+		const record = vi.fn();
+		const recordBatch = vi.fn((rows: ArrayLike<bigint>, start: number, end: number) => {
+			return Array.from(rows).slice(start, end);
+		});
+		const recorder = { record, recordBatch };
+
+		registry.applyEdits([], new Map([[single, { destroy: false, attach }]]), recorder);
+		const destination = registry.getEntityTable(single);
+		expect(record).toHaveBeenCalledWith(single, source, destination);
+		expect(recordBatch).not.toHaveBeenCalled();
+
+		const ids = Array.from({ length: 16 }, () => registry.createEntity());
+		registry.applyEdits([], new Map(ids.map((id) => [id, { destroy: false, attach }])), recorder);
+		expect(record).toHaveBeenCalledTimes(1);
+		expect(recordBatch).toHaveBeenCalledTimes(1);
+		expect(recordBatch).toHaveBeenCalledWith(expect.anything(), 0, ids.length, source, destination);
+		expect(recordBatch).toHaveReturnedWith(ids);
+	});
+
 	it('uses the assigned revision for component writes and row membership changes', () => {
 		using registry = new Registry({ trackChanges: true });
 		const Position = component({ x: uint32 });

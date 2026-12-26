@@ -12,6 +12,7 @@ import type {
 } from '@dark-star/entities';
 
 import type { SharedParameter } from '../system/system-parameter';
+import type { ReactiveExecutor } from '../system/executors/reactive-executor';
 import type { WorldContext } from '../world/world';
 
 import { CommandStream } from './command-stream';
@@ -218,6 +219,8 @@ export class MainCommandBuffer extends CommandBuffer {
 	 * Registry used to resolve world-local storage or component IDs.
 	 */
 	readonly #registry: Registry;
+	/** @private Main-thread dispatcher, installed only in worlds with reactive systems. */
+	#reactive?: ReactiveExecutor;
 
 	/**
 	 * Binds the command buffer to the registry that applies its changes.
@@ -230,10 +233,25 @@ export class MainCommandBuffer extends CommandBuffer {
 	}
 
 	/**
+	 * @internal
+	 *
+	 * Connects the world-local dispatcher after resources have initialized.
+	 * Disconnecting before teardown prevents disposal from triggering callbacks.
+	 */
+	public setReactiveExecutor(executor?: ReactiveExecutor): void {
+		this.#reactive = executor;
+	}
+
+	/**
 	 * Coalesces recorded commands and applies their structural edits to the registry.
+	 * Reactive callbacks can queue additional rounds before this call returns.
 	 */
 	public apply(): void {
-		this.stream.flush(this.#registry);
+		if (this.#reactive) {
+			this.#reactive.apply(this.stream);
+		} else {
+			this.stream.flush(this.#registry);
+		}
 	}
 
 	/**

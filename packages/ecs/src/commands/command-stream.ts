@@ -1,7 +1,7 @@
 import { assert } from '@dark-star/misc';
 import { archetype, createPair, isPairComponent } from '@dark-star/entities';
 import type {
-	Archetype, Component, ComponentId, ComponentWriteData, EntityId, PairComponent, Registry, SpawnShape
+	Archetype, Component, ComponentId, ComponentWriteData, EntityId, PairComponent, Registry, SpawnShape, TableTransitionRecorder
 } from '@dark-star/entities';
 
 import { CommandPayloadCodec, NO_PAYLOAD } from './command-payloads';
@@ -382,8 +382,9 @@ export class CommandStream {
 	 * Coalesces edits and applies their ordered structural changes through the registry.
 	 *
 	 * @param registry - Authoritative registry receiving the edits.
+	 * @param transitions - Captures table transitions before temporary IDs and edits are cleared.
 	 */
-	public flush(registry: Registry): void {
+	public flush(registry: Registry, transitions?: TableTransitionRecorder): void {
 		this.#assertWritable();
 		if (this.length === 0) {
 			return;
@@ -392,7 +393,7 @@ export class CommandStream {
 		this.#collectDiffs(registry);
 		this.#locked = true;
 		try {
-			registry.applyEdits(this.#spawned, this.#diffs);
+			registry.applyEdits(this.#spawned, this.#diffs, transitions);
 		} finally {
 			this.#locked = false;
 			this.clear();

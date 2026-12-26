@@ -152,15 +152,18 @@ export interface RegistryView {
  * @param componentId - Registered ID of the requested component.
  * @param readonly - Whether to return a read-only view.
  * @param writeRevision - Revision to stamp when borrowing a writable component.
+ * @param reuse - Optional writable view from a previous lookup for the same
+ *   descriptor. Writable lookups rebind this view to the requested row.
  * @returns The requested view, or null when the entity or component has no stored row.
  */
 export const getStoredComponent = <T extends Component>(
-	entities: ReadonlyEntityIndex,
+	entities: Pick<ReadonlyEntityIndex, 'getTableId' | 'getPackedLocation'>,
 	tables: Pick<RegistryView, 'getTable' | 'getComponentColumnIndex'>,
 	entityId: EntityId,
 	componentId: ComponentId,
 	readonly: boolean,
-	writeRevision = 0
+	writeRevision = 0,
+	reuse?: ComponentData<T>
 ): ComponentData<T> | null => {
 	if (componentId === NIL_ID) {
 		return null;
@@ -187,6 +190,11 @@ export const getStoredComponent = <T extends Component>(
 		page?.markChanged(column, writeRevision);
 	}
 
+	if (!readonly && page && reuse !== undefined) {
+		page.columns[column].getInto(rowOf(location), reuse);
+		return reuse;
+	}
+
 	return (page?.columns[column].get(rowOf(location), readonly) as ComponentData<T>) ?? null;
 };
 
@@ -196,6 +204,46 @@ export const getStoredComponent = <T extends Component>(
  * Minimum compatible moves required to copy by column instead of moving each row separately.
  */
 const MIN_MOVE_BATCH_ROWS = 4;
+
+/**
+ * @internal
+ *
+ * Records structural changes while the affected IDs still have their original
+ * generations. Creation has no source table and destruction has no destination.
+ * Row compaction within a table never counts as a transition.
+ *
+ * @remarks The recorder runs inside a batch. It may inspect table types and
+ * capture IDs, but must defer reading rows or invoking application code until
+ * the registry has finished applying the batch.
+ */
+export interface TableTransitionRecorder {
+	/**
+	 * Records an individual change without allocating a temporary ID buffer.
+	 *
+	 * @param entity - Full ID of the entity that changed tables.
+	 * @param source - Original table, absent on creation.
+	 * @param destination - Resulting table, absent on destruction.
+	 */
+	record(entity: EntityId, source: ReadonlyTable | undefined, destination: ReadonlyTable | undefined): void;
+
+	/**
+	 * Records an ordered range of entities that all made the same transition.
+	 * The registry may reuse the ID storage as soon as the call returns.
+	 *
+	 * @param ids - Borrowed page column or registry scratch array.
+	 * @param start - First changed index, inclusive.
+	 * @param end - First index past the changed range.
+	 * @param source - Original table, absent on creation.
+	 * @param destination - Resulting table, absent on destruction.
+	 */
+	recordBatch(
+		ids: ArrayLike<EntityId>,
+		start: number,
+		end: number,
+		source: ReadonlyTable | undefined,
+		destination: ReadonlyTable | undefined
+	): void;
+}
 
 /**
  * @internal
@@ -495,6 +543,13 @@ export class Registry implements Disposable, RegistryView {
 	 * Prevents a second deferred commit from entering an active commit.
 	 */
 	#applyingEdits = false;
+	/**
+	 * @private
+	 *
+	 * Optional recorder scoped to the current batch, including moves caused
+	 * by deleting a relationship target.
+	 */
+	#transitions?: TableTransitionRecorder;
 	/**
 	 * @private
 	 *
@@ -911,6 +966,7 @@ export class Registry implements Disposable, RegistryView {
 		const page = table.pages[pageOf(location)];
 		if (page) {
 			this.#removeEntityFromTablePage(table, page, rowOf(location));
+			this.#transitions?.record(entityId, table, undefined);
 			this.#releaseEntity(entityId);
 		}
 	}
@@ -1363,6 +1419,7 @@ export class Registry implements Disposable, RegistryView {
 				destination.markOccupancyChanged();
 				this.#tables.markPageUsed(destination, to);
 				this.#truncatePage(source, from, first, previous);
+				this.#transitions?.recordBatch(to.entities, start, end, source, destination);
 			}
 		}
 	}
@@ -1465,9 +1522,12 @@ export class Registry implements Disposable, RegistryView {
 	 * @param spawns - Temporary IDs and initialized spawn batches in recording order.
 	 * @param edits - Coalesced component changes and destructions ordered by their first recorded
 	 *   edit.
+	 * @param transitions - Optional recorder for actual table transitions during this batch.
 	 */
 	public applyEdits(
-		spawns: readonly (EntityId | EntitySpawnBatch)[], edits: ReadonlyMap<EntityId, EntityEdit>
+		spawns: readonly (EntityId | EntitySpawnBatch)[],
+		edits: ReadonlyMap<EntityId, EntityEdit>,
+		transitions?: TableTransitionRecorder
 	): void {
 		const reserved = this.#reservedIds;
 		const editedSpawns = this.#editedSpawns;
@@ -1476,6 +1536,7 @@ export class Registry implements Disposable, RegistryView {
 		assert(!this.#applyingEdits, 'Cannot apply entity edits while another batch is in progress');
 
 		this.#applyingEdits = true;
+		this.#transitions = transitions;
 		try {
 			let spawnEdits: ReadonlyMap<EntityId, EntityEdit> | undefined;
 			if (spawns.length > 0) {
@@ -1551,6 +1612,7 @@ export class Registry implements Disposable, RegistryView {
 
 			reserved.clear();
 			editedSpawns.clear();
+			this.#transitions = undefined;
 			this.#applyingEdits = false;
 		}
 	}
@@ -1782,6 +1844,7 @@ export class Registry implements Disposable, RegistryView {
 				page.setCount(start + inserted, this.#writeRevision);
 				table.markOccupancyChanged();
 				this.#tables.markPageUsed(table, page);
+				this.#transitions?.recordBatch(ids, 0, inserted, undefined, table);
 			}
 			ids.length = 0;
 		}
@@ -2043,6 +2106,10 @@ export class Registry implements Disposable, RegistryView {
 				rows.length = 0;
 			}
 
+			if (this.#transitions) {
+				this.#recordRemovals(order, this.#transitions);
+			}
+
 			// Preserve the order in which the entity index can reuse IDs.
 			for (const id of order) {
 				this.#releaseEntity(id);
@@ -2063,6 +2130,31 @@ export class Registry implements Disposable, RegistryView {
 		} finally {
 			pages.clear();
 			order.length = 0;
+		}
+	}
+
+	/**
+	 * @private
+	 *
+	 * Coalesces consecutive destructions from the same archetype before releasing
+	 * their IDs. The page compaction order can differ from the original command
+	 * order when a run crosses several tables or revisits an earlier page.
+	 *
+	 * @param ids - Removed entities in command order, still indexed by their source table.
+	 * @param transitions - Recorder for the current commit.
+	 */
+	#recordRemovals(ids: readonly EntityId[], transitions: TableTransitionRecorder): void {
+		const count = ids.length;
+		let start = 0;
+		while (start < count) {
+			const table = this.getEntityTable(ids[start])!;
+			let end = start + 1;
+			while (end < count && this.#entities.getTableId(ids[end]) === table.id) {
+				end++;
+			}
+
+			transitions.recordBatch(ids, start, end, table, undefined);
+			start = end;
 		}
 	}
 
@@ -2172,6 +2264,7 @@ export class Registry implements Disposable, RegistryView {
 				this.#copyPageEdits(source, page!, destination, batch);
 			} else {
 				this.#removeRows(source, page!, rows, count);
+				this.#transitions?.recordBatch(ids, 0, count, source, undefined);
 				for (let i = 0; i < count; i++) {
 					this.#releaseEntity(ids[i]);
 				}
@@ -2223,7 +2316,7 @@ export class Registry implements Disposable, RegistryView {
 			}
 
 			const id = ids[i];
-			const row = this.#placeEntityInPage(id, table, page);
+			const row = this.#insertRow(id, table, page);
 			this.#reservedIds.delete(spawnKeys[i]);
 			const attach = attachments[i]!;
 			for (let column = 0; column < layout.length; column++) {
@@ -2233,6 +2326,7 @@ export class Registry implements Disposable, RegistryView {
 				}
 			}
 		}
+		this.#transitions?.recordBatch(ids, 0, count, undefined, table);
 	}
 
 	/**
@@ -2285,6 +2379,8 @@ export class Registry implements Disposable, RegistryView {
 			this.#compactPage(source, sourcePage, rows, size, offset);
 			offset += size;
 		}
+
+		this.#transitions?.recordBatch(ids, 0, count, source, destination);
 	}
 
 	/**
@@ -2664,14 +2760,30 @@ export class Registry implements Disposable, RegistryView {
 	/**
 	 * @private
 	 *
-	 * Appends a row and records its location, rolling the row back if indexing fails.
+	 * Publishes an individual spawn immediately after its location is valid.
+	 * Grouped spawns call {@link Registry.#insertRow} and publish the range together.
 	 *
 	 * @param id - New live ID being placed.
 	 * @param table - Table whose type, layout, or pages are used.
 	 * @param page - Storage page whose rows or buffer are being operated on.
+	 */
+	#placeEntityInPage(id: EntityId, table: Table, page: TablePage): void {
+		this.#insertRow(id, table, page);
+		this.#transitions?.record(id, undefined, table);
+	}
+
+	/**
+	 * @private
+	 *
+	 * Appends a row and records its location, rolling the row back if indexing fails.
+	 * The caller owns transition delivery for the individual row or its enclosing batch.
+	 *
+	 * @param id - Full entity ID assigned to this row.
+	 * @param table - Destination archetype.
+	 * @param page - Page with a free row.
 	 * @returns The new row index in the destination page.
 	 */
-	#placeEntityInPage(id: EntityId, table: Table, page: TablePage): number {
+	#insertRow(id: EntityId, table: Table, page: TablePage): number {
 		if (table.acyclicPairs) {
 			this.#checkNewPairs(id, table.acyclicPairs);
 		}
@@ -2868,6 +2980,7 @@ export class Registry implements Disposable, RegistryView {
 		this.#removeEntityFromTablePage(source, page, row);
 		this.#entities.moveLocation(entityId, destination.id, destinationPage.id, destinationRow);
 
+		this.#transitions?.record(entityId, source, destination);
 		return destinationPage;
 	}
 
