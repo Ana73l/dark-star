@@ -215,6 +215,13 @@ export class Table extends ReadonlyTable {
      * Cached move plans keyed by destination table id.
      */
     public readonly movePlans: Map<TableId, Int32Array> = new Map();
+	/**
+	 * @internal
+	 *
+	 * Outgoing pairs that require cycle checks when a row enters this table.
+	 * All rows share the same targets, so only the table stores this list.
+	 */
+	public readonly acyclicPairs: readonly ComponentId[] | undefined;
 
     /**
      * Creates a table instance.
@@ -237,48 +244,47 @@ export class Table extends ReadonlyTable {
         const resolvedFingerprint = fingerprint ?? getTypeFingerprint(type);
         const resolvedTypeHash = typeHash ?? createHashFromFingerprint(resolvedFingerprint, type.length);
 
-        const dataComponents: { componentId: ComponentId; component: DataComponent }[] = [];
-        for (const componentId of type) {
-            const dataComponent = componentRegistry.getDataComponentById(componentId);
-            if (dataComponent) {
-                dataComponents.push({ componentId, component: dataComponent });
-            }
-        }
+		const dataComponents: { componentId: ComponentId; component: DataComponent }[] = [];
+		let acyclicPairs: ComponentId[] | undefined;
+		let rowLimit = Infinity;
+		for (const componentId of type) {
+			const dataComponent = componentRegistry.getDataComponentById(componentId);
+			if (dataComponent) {
+				dataComponents.push({ componentId, component: dataComponent });
+			}
 
-        dataComponents.sort(
-            (a, b) => b.component.alignment - a.component.alignment || b.component.bytes - a.component.bytes
-        );
+			const settings = componentRegistry.getRelationshipSettings(componentId);
+			if (settings?.isAcyclic) {
+				(acyclicPairs ??= []).push(componentId);
+			}
+			if (componentRegistry.isSingleton(componentId)) {
+				rowLimit = 1;
+			} else if (settings?.maxPageCapacity !== undefined) {
+				rowLimit = Math.min(rowLimit, settings.maxPageCapacity);
+			}
+		}
 
-        const dataComponentDescriptors = dataComponents.map((dataComponent) => dataComponent.component);
-        let hasSingleton = false;
+		dataComponents.sort(
+			(a, b) => b.component.alignment - a.component.alignment || b.component.bytes - a.component.bytes
+		);
 
-        for (const componentId of type) {
-            if (componentRegistry.isSingleton(componentId)) {
-                hasSingleton = true;
-                break;
-            }
-        }
-
-        let pageCapacity: number;
-        let pageBufferSize: number;
-        let columnLayout: readonly ColumnLayout[];
-        if (hasSingleton) {
-            pageCapacity = 1;
-            pageBufferSize = calculatePageBufferSize(dataComponentDescriptors, pageCapacity);
-            columnLayout = buildColumnLayout(dataComponents, pageCapacity);
-        } else {
-            pageCapacity = calculateMaxPageCapacity(dataComponentDescriptors);
-            pageBufferSize = TABLE_PAGE_BUFFER_SIZE;
-            columnLayout = buildColumnLayout(dataComponents, pageCapacity);
-        }
-
+		const descriptors = dataComponents.map(({ component }) => component);
+		// Try a small explicit limit directly before searching for the largest layout.
+		const limitedSize = rowLimit <= TABLE_PAGE_BUFFER_SIZE / BigUint64Array.BYTES_PER_ELEMENT
+			? calculatePageBufferSize(descriptors, rowLimit)
+			: Infinity;
+		const fits = rowLimit === 1 || limitedSize <= TABLE_PAGE_BUFFER_SIZE;
+		const pageCapacity = fits ? rowLimit : calculateMaxPageCapacity(descriptors);
+		const pageBufferSize = fits ? limitedSize : TABLE_PAGE_BUFFER_SIZE;
+		const columnLayout = buildColumnLayout(dataComponents, pageCapacity);
 		const byteSize = trackChanges ? trackedPageSize(pageBufferSize, columnLayout.length + 1) : pageBufferSize;
-        super(id, type, columnLayout, pageCapacity, byteSize);
+		super(id, type, columnLayout, pageCapacity, byteSize);
 
-        this.componentRegistry = componentRegistry;
-        this.fingerprint = resolvedFingerprint;
-        this.typeHash = resolvedTypeHash;
-        this.bloom = new BloomFilter();
+		this.acyclicPairs = acyclicPairs;
+		this.componentRegistry = componentRegistry;
+		this.fingerprint = resolvedFingerprint;
+		this.typeHash = resolvedTypeHash;
+		this.bloom = new BloomFilter();
 
         for (const componentId of type) {
             this.bloom.add(componentId);

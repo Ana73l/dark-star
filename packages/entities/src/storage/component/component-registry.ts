@@ -1,7 +1,15 @@
 import { assert } from '@dark-star/misc';
 
-import { NIL_ID } from '../../id';
-import type { Component, ComponentId, DataComponent } from '../../component';
+import { getIndex, getPairRelationIndex, isPair, NIL_ID } from '../../id';
+import type { Component, ComponentId, DataComponent, RelationshipDescriptor } from '../../component';
+
+/**
+ * @internal
+ *
+ * Structural settings captured once per registered relationship. Pair IDs
+ * contain the relationship index, so every target shares the same settings.
+ */
+type RelationshipSettings = Pick<RelationshipDescriptor, 'isExclusive' | 'isAcyclic' | 'maxPageCapacity'>;
 
 /**
  * Registry for component descriptors and ids.
@@ -31,6 +39,12 @@ export class ComponentRegistry {
      * Component ids marked as singletons.
      */
     #singletonIds: Set<ComponentId> = new Set();
+	/**
+	 * @private
+	 *
+	 * Only relationships with a constraint or page limit need an entry.
+	 */
+	readonly #relationships = new Map<number, RelationshipSettings>();
 
     /**
      * Returns the id for a component or {@link NIL_ID} if not registered.
@@ -78,12 +92,34 @@ export class ComponentRegistry {
         this.#componentIds.set(component, componentId);
         this.#componentsById.set(componentId, component);
 
+		if (typeof component === 'function' && 'isExclusive' in component) {
+			const { isExclusive, isAcyclic, maxPageCapacity } = component as RelationshipDescriptor;
+			if (isExclusive || isAcyclic || maxPageCapacity !== undefined) {
+				this.#relationships.set(getIndex(componentId), { isExclusive, isAcyclic, maxPageCapacity });
+			}
+		}
+
         if (component.bytes > 0) {
             this.#dataComponentsById.set(componentId, component as DataComponent);
         }
 
         return componentId;
     }
+
+	/**
+	 * @internal
+	 *
+	 * Looks up the registration shared by all pairs of one relationship.
+	 * Ordinary components and unconstrained pairs have no settings.
+	 *
+	 * @param id - Component or pair ID from a table type or structural edit.
+	 * @returns Settings captured by this registry, if any.
+	 */
+	public getRelationshipSettings(id: ComponentId): RelationshipSettings | undefined {
+		if (this.#relationships.size > 0 && isPair(id)) {
+			return this.#relationships.get(getPairRelationIndex(id));
+		}
+	}
 
     /**
      * Registers a data component for an existing pair id.
@@ -199,5 +235,6 @@ export class ComponentRegistry {
         this.#componentsById.clear();
         this.#dataComponentsById.clear();
         this.#singletonIds.clear();
+		this.#relationships.clear();
     }
 }

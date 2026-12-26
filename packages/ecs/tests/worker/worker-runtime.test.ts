@@ -37,7 +37,7 @@ const buildEntityIndexPage = (entity: bigint, tableId: number, pageId: number, r
 	return page.buffer;
 };
 
-const findEntityLocation = (entity: bigint, table: { pages: Array<{ id: number; entities: BigInt64Array }> }) => {
+const findEntityLocation = (entity: bigint, table: { pages: Array<{ id: number; entities: BigUint64Array }> }) => {
 	for (let pageIndex = 0; pageIndex < table.pages.length; pageIndex++) {
 		const page = table.pages[pageIndex];
 		const entities = page.entities;
@@ -97,6 +97,43 @@ const buildWorkerWorldWithTable = () => {
 };
 
 describe('Worker runtime', () => {
+	it('reads shared relationship pages at the capacity published by the main registry', () => {
+		using registry = new Registry({ useSharedBuffer: true });
+		const Link = relationship({ cost: f32 }).exclusive().pageCapacity(2);
+		const relationId = registry.registerComponent(Link);
+		const parent = registry.createEntity();
+		const pair = Link(parent);
+		const first = registry.createEntity([pair]);
+		registry.createEntity(4, [pair], (link, index) => {
+			link.cost = index + 10;
+		});
+		const table = registry.getEntityTable(first)!;
+		const worker = new WorkerWorld([Link], [], []);
+		try {
+			worker.syncComponentIds([registry.getComponentId(Entity), registry.getComponentId(EcsSingleton), relationId]);
+			registry.forEachEntityIndexPage(page => worker.registry.createEntityIndexPage(page.buffer));
+			worker.tables.createTable({
+				id: table.id,
+				type: table.type,
+				pageCapacity: table.pageCapacity,
+				pageBufferSize: table.pageBufferSize,
+				columnLayout: table.columnLayout.map(({ componentId, byteOffset }) => ({
+					componentId, byteOffset, dataComponentId: relationId
+				}))
+			});
+			for (const page of table.pages) {
+				worker.tables.createPage({ tableId: table.id, pageId: page.id, buffer: page.buffer });
+			}
+
+			const last = table.pages[2].entities[0];
+			expect(worker.registry.getComponent(last, pair)?.cost).toBe(13);
+			worker.registry.getComponent(last, pair)!.cost = 23;
+			expect(registry.getComponent(last, pair)?.cost).toBe(23);
+		} finally {
+			worker.dispose();
+		}
+	});
+
 	it.each([0, 8])('stamps shared page revisions with %d extra data columns', async (extraColumns) => {
 		const Position = component({ x: f32 });
 		const registry = new Registry({ useSharedBuffer: true, trackChanges: true });

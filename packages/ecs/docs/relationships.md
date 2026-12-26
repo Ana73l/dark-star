@@ -15,7 +15,8 @@ For a docking link that only needs the station's ID, declare it with `relationsh
 ```js
 import { relationship } from '@dark-star/ecs';
 
-const DockedTo = relationship();
+const DockedTo = relationship()
+	.exclusive();
 
 const dockShip = (commands, shipId, stationId) => {
 	commands.attach(shipId, DockedTo(stationId));
@@ -31,7 +32,8 @@ const undockShip = (commands, shipId, stationId) => {
 ```ts
 import { relationship, type EntityCommandBuffer, type EntityId } from '@dark-star/ecs';
 
-const DockedTo = relationship();
+const DockedTo = relationship()
+	.exclusive();
 
 const dockShip = (commands: EntityCommandBuffer, shipId: EntityId, stationId: EntityId) => {
 	commands.attach(shipId, DockedTo(stationId));
@@ -45,6 +47,58 @@ const undockShip = (commands: EntityCommandBuffer, shipId: EntityId, stationId: 
 <!-- /language-tabs -->
 
 The pair takes a live target ID. If setup creates both ends of the link, [ordered startup callbacks](world.md#startup-callbacks) let the target's spawn commit before the callback that uses its ID.
+
+## Keep one target per entity
+
+A ship can dock at one station at a time, while a station can host many ships. Calling `.exclusive()` on `DockedTo` enforces that rule on each ship. When the ship changes stations, attach the new pair directly. The registry removes the old pair in the same move, so there is no need to look up the previous station or queue a detach.
+
+An exclusive pair can also carry data. For example, a ship's berth belongs to its current station.
+
+```js
+import { relationship, u32 } from '@dark-star/ecs';
+
+const BerthAt = relationship({ berth: u32 })
+	.exclusive();
+```
+
+Calling `commands.attach(shipId, BerthAt(stationId), { berth: 4 })` assigns berth 4 when the commands commit. Attaching the same target updates its fields in place. Switching targets starts with fresh data, so omitting the berth gives the new pair a value of zero.
+
+By default, a relationship allows several targets. Configure it before registration, when the world captures its settings. If several systems choose a destination in one tick, settle on one target before queuing the attachment. Command buffers combine edits to the same pair, and the registry keeps the last target it receives for that relationship.
+
+## Check for cycles
+
+In a scene hierarchy, making a parent a child of its own descendant creates a loop. Combine `.acyclic()` with `.exclusive()` for a single-parent hierarchy, or use `.acyclic()` alone for a task that can depend on several other tasks.
+
+```js
+import { relationship } from '@dark-star/ecs';
+
+const ChildOf = relationship()
+	.exclusive()
+	.acyclic();
+
+const DependsOn = relationship()
+	.acyclic();
+```
+
+When commands commit, the registry rejects a self-link or a direct link back to the source. It also checks for longer paths through the same relationship. If an attachment would close a detected cycle, the commit throws and the source keeps its previous link. Earlier edits in that commit can already have taken effect.
+
+The check examines up to 64 candidates per new link to keep structural changes predictable. Deep or highly connected graphs can still contain cycles. Validate the full graph separately if the application requires a strict guarantee. The check runs only when adding a link and is independent of the query's `maxDepth`.
+
+## Size pages for small groups
+
+Each distinct target contributes to the [archetype](archetypes.md) of its sources. If every vehicle has two or three seats, a table for the seats of one vehicle may leave most of a standard 16 KiB page empty.
+
+```js
+import { relationship } from '@dark-star/ecs';
+
+const SeatOf = relationship()
+	.exclusive()
+	.pageCapacity(4);
+```
+
+The first four seats with the same components and target share a compact page. A fifth seat starts another page. The limit controls allocation, so it places no limit on how many seats a vehicle can have.
+
+Pass a positive integer. If several relationships share a table, the smallest configured capacity applies, capped at the number of rows that fit in a standard page. Leave the capacity unset for large groups, where larger batches reduce the number of pages a query visits.
 
 ## Match a fixed target or any target
 
@@ -98,7 +152,8 @@ To inspect one carrier at a time, write a single query for docked ships and supp
 import { Entity, query, relationship, tag } from '@dark-star/ecs';
 
 const Carrier = tag();
-const DockedTo = relationship();
+const DockedTo = relationship()
+	.exclusive();
 const dockedShips = query()
 	.with(DockedTo('$carrier'))
 	.select(Entity);
@@ -130,7 +185,9 @@ A scene node may have children and grandchildren that all need updating. Use `ma
 import { Entity, query, relationship, tag } from '@dark-star/ecs';
 
 const SceneRoot = tag();
-const ChildOf = relationship();
+const ChildOf = relationship()
+	.exclusive()
+	.acyclic();
 const descendants = query()
 	.with(ChildOf('$this', '$root', { maxDepth: 2 }))
 	.select(Entity);

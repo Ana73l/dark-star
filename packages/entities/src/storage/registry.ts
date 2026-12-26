@@ -1,6 +1,6 @@
 import { assert, Observable } from '@dark-star/misc';
 
-import { createPair, isAny, isPair, isWildcard, NIL_ID } from '../id';
+import { createPair, getIndex, getPairRelationIndex, getPairTargetIndex, isAny, isPair, isWildcard, NIL_ID } from '../id';
 import type { EntityId } from '../id';
 import { archetype, Entity } from '../component';
 import type { Archetype, Component, ComponentData, ComponentId, ComponentWriteData, DataComponent } from '../component';
@@ -10,7 +10,9 @@ import type { PairComponent } from '../component/relationship';
 
 import type { ReadonlyTable, Table, TableId } from './table/table';
 import type { TablePage } from './table/table-page';
+import { createColumn } from './table/column';
 import type { Column } from './table/column';
+import { calculatePageBufferSize } from './table/layout';
 import { TableRegistry } from './table/table-registry';
 import { EntityRegistry, pageOf, rowOf } from './entity/entity-registry';
 import type { EntityIndexPage, ReadonlyEntityIndex } from './entity/readonly-entity-index';
@@ -194,6 +196,15 @@ export const getStoredComponent = <T extends Component>(
  * Minimum compatible moves required to copy by column instead of moving each row separately.
  */
 const MIN_MOVE_BATCH_ROWS = 4;
+
+/**
+ * @internal
+ *
+ * Bounds the search per new link even in a dense graph or a pre-existing
+ * cycle. Self-links and direct reverse links are checked independently.
+ */
+const CYCLE_CHECK_BUDGET = 64;
+
 /**
  * @internal
  *
@@ -272,6 +283,11 @@ type SpawnPlan = {
 	 * Component columns in their layout order.
 	 */
 	readonly columns: readonly number[];
+	/**
+	 * One scratch row for each data pair superseded by a later target in
+	 * the shape. Preserves initializer argument order without storing the pair.
+	 */
+	readonly superseded?: (Column<DataComponent> | undefined)[];
 	/**
 	 * Singleton component IDs whose placement must be checked before spawning.
 	 */
@@ -466,6 +482,13 @@ export class Registry implements Disposable, RegistryView {
 	 * Reusable component ID list used when resolving a spawn shape.
 	 */
 	readonly #creationIds: ComponentId[] = [];
+	/**
+	 * @private
+	 *
+	 * Target indices awaiting a cycle check. Reused across structural edits
+	 * and allocated only when a source has potential incoming links.
+	 */
+	#cycleTargets?: Uint32Array;
 	/**
 	 * @private
 	 *
@@ -1000,7 +1023,7 @@ export class Registry implements Disposable, RegistryView {
 	 * @param entityId - Entity id obtained from this registry.
 	 * @param component - Component id registered with this registry.
 	 * @returns void
-	 * @throws When the component id is not registered or a singleton target is invalid.
+	 * @throws When a singleton targets another entity or a relationship cycle is detected.
 	 */
 	public attachComponent(entityId: EntityId, component: ComponentId): void;
 	/**
@@ -1008,12 +1031,13 @@ export class Registry implements Disposable, RegistryView {
 	 *
 	 * @remarks
 	 * If the entity does not exist, no changes are made. If the component is
-	 * already present, the table is not changed.
+	 * already present, the table is not changed. A new exclusive target
+	 * replaces the old pair in one move. Its data starts at zero.
 	 *
 	 * @param entityId - Entity id obtained from this registry.
 	 * @param component - Component descriptor registered with this registry.
 	 * @returns void
-	 * @throws When the component is not registered or a singleton target is invalid.
+	 * @throws When the component is unregistered, a singleton target is invalid, or a cycle is detected.
 	 */
 	public attachComponent(entityId: EntityId, component: Component): void;
 	/**
@@ -1027,7 +1051,7 @@ export class Registry implements Disposable, RegistryView {
 	 * @param component - Component id registered with this registry.
 	 * @param data - Component data to write.
 	 * @returns void
-	 * @throws When the component id is not registered or a singleton target is invalid.
+	 * @throws When a singleton targets another entity or a relationship cycle is detected.
 	 */
 	public attachComponent(entityId: EntityId, component: ComponentId, data?: ComponentWriteData<any>): void;
 	/**
@@ -1035,13 +1059,15 @@ export class Registry implements Disposable, RegistryView {
 	 *
 	 * @remarks
 	 * If the entity does not exist, no changes are made. If the component is
-	 * already present, the data is written in-place without moving tables.
+	 * already present, the data is written in place. Switching exclusive
+	 * targets discards the old pair's fields and initializes the new pair
+	 * with the supplied values.
 	 *
 	 * @param entityId - Entity id obtained from this registry.
 	 * @param component - Component descriptor registered with this registry.
 	 * @param data - Component data to write.
 	 * @returns void
-	 * @throws When the component is not registered or a singleton target is invalid.
+	 * @throws When the component is unregistered, a singleton target is invalid, or a cycle is detected.
 	 * @typeParam T - Component descriptor carrying the schema and storage type.
 	 */
 	public attachComponent<T extends Component>(entityId: EntityId, component: T, data: ComponentWriteData<T>): void;
@@ -1251,6 +1277,7 @@ export class Registry implements Disposable, RegistryView {
 	 * @param entityId - Entity id obtained from this registry.
 	 * @param destination - Destination table from this registry.
 	 * @returns void
+	 * @throws When the destination would introduce a detected relationship cycle.
 	 */
 	public moveEntity(entityId: EntityId, destination: Table): void {
 		assert(!this.#initializingSpawn, 'Cannot change entity structure from a spawn initializer');
@@ -1265,7 +1292,8 @@ export class Registry implements Disposable, RegistryView {
 	 *   Moving to the same table is a no-op. Row order can change.
 	 * @param source - Table whose entities will move.
 	 * @param destination - Table receiving the rows.
-	 * @throws If either table belongs to another registry or the move would add a singleton to an invalid entity.
+	 * @throws If either table belongs to another registry, a singleton target is invalid,
+	 *   or the move would introduce a detected relationship cycle.
 	 */
 	public moveTable(source: Table, destination: Table): void {
 		assert(!this.#initializingSpawn, 'Cannot change entity structure from a spawn initializer');
@@ -1276,6 +1304,15 @@ export class Registry implements Disposable, RegistryView {
 
 		if (source === destination) {
 			return;
+		}
+
+		if (destination.acyclicPairs) {
+			for (const page of source.pages) {
+				const count = page.count;
+				for (let row = 0; row < count; row++) {
+					this.#checkNewPairs(page.entities[row], destination.acyclicPairs, source);
+				}
+			}
 		}
 
 		let addedSingleton: ComponentId = NIL_ID;
@@ -1420,6 +1457,11 @@ export class Registry implements Disposable, RegistryView {
 	 *
 	 * Applies an ordered batch of coalesced ECS edits.
 	 *
+	 * @remarks
+	 * Exclusive targets resolve in attachment list order. The registry checks
+	 * the resulting links against edits already applied in this commit. A
+	 * failed cycle check leaves earlier successful edits in place.
+	 *
 	 * @param spawns - Temporary IDs and initialized spawn batches in recording order.
 	 * @param edits - Coalesced component changes and destructions ordered by their first recorded
 	 *   edit.
@@ -1531,10 +1573,25 @@ export class Registry implements Disposable, RegistryView {
 		assert(new Set(ids).size === ids.length, 'An archetype cannot contain duplicate components');
 
 		const table = this.#tables.getOrCreateTable(ids);
+		let superseded: SpawnPlan['superseded'];
+		const columns = ids.map((id, index) => {
+			const column = this.#tables.getComponentColumnIndex(id, table.id);
+			if (column < 0 && isPair(id)) {
+				const data = this.#components.getDataComponentById(id);
+				if (data) {
+					const buffer = new ArrayBuffer(calculatePageBufferSize([data], 1));
+					(superseded ??= [])[index] = createColumn(data, buffer, 0, 1);
+				}
+			}
+
+			return column;
+		});
+
 		const plan: SpawnPlan = {
 			table,
 			ids,
-			columns: ids.map(id => this.#tables.getComponentColumnIndex(id, table.id)),
+			columns,
+			superseded,
 			singletons: ids.filter(id => this.#components.isSingleton(id)),
 			views: []
 		};
@@ -1706,6 +1763,9 @@ export class Registry implements Disposable, RegistryView {
 			for (; inserted < ids.length; inserted++) {
 				const row = start + inserted;
 				const id = ids[inserted];
+				if (table.acyclicPairs) {
+					this.#checkNewPairs(id, table.acyclicPairs);
+				}
 				this.#entities.setLocation(id, table.id, pageId, row);
 				page.entities[row] = id;
 			}
@@ -1738,13 +1798,15 @@ export class Registry implements Disposable, RegistryView {
 	 * @param index - Optional batch index supplied after the component views.
 	 */
 	#initializeSpawn(plan: SpawnPlan, page: TablePage, initialize: (...args: any[]) => void, index?: number): void {
-		const { columns, views } = plan;
+		const { columns, views, superseded } = plan;
 		const row = page.count;
 		let arg = 0;
 		this.#initializingSpawn = true;
 
 		try {
-			for (const column of columns) {
+			const count = columns.length;
+			for (let i = 0; i < count; i++) {
+				const column = columns[i];
 				if (column > 0) {
 					const view = views[arg];
 					if (view === undefined) {
@@ -1753,6 +1815,12 @@ export class Registry implements Disposable, RegistryView {
 						page.columns[column].getInto(row, view as never);
 					}
 					arg++;
+				} else if (superseded) {
+					const scratch = superseded[i];
+					if (scratch) {
+						scratch.zero(0);
+						views[arg++] ??= scratch.get(0);
+					}
 				}
 			}
 
@@ -2096,6 +2164,11 @@ export class Registry implements Disposable, RegistryView {
 			}
 
 			if (destination) {
+				if (destination.acyclicPairs) {
+					for (let i = 0; i < count; i++) {
+						this.#checkNewPairs(ids[i], destination.acyclicPairs, source);
+					}
+				}
 				this.#copyPageEdits(source, page!, destination, batch);
 			} else {
 				this.#removeRows(source, page!, rows, count);
@@ -2371,7 +2444,9 @@ export class Registry implements Disposable, RegistryView {
 
 		for (let i = 0; i < attach.size; i++) {
 			const id = attach.ids[i];
-			if (!this.#tables.getTablesForComponent(id)?.has(source.id)) {
+			// A repeated target can supersede an earlier attachment in this edit.
+			if (!this.#tables.getTablesForComponent(id)?.has(source.id) ||
+				(attach.size > 1 && this.#components.getRelationshipSettings(id)?.isExclusive)) {
 				added = id;
 				changes++;
 			}
@@ -2397,16 +2472,14 @@ export class Registry implements Disposable, RegistryView {
 
 		const type: ComponentId[] = [];
 		for (const id of source.type) {
-			if (!hasComponentEdit(detach, id)) {
+			if (!hasComponentEdit(detach, id) && !hasComponentEdit(attach, id)) {
 				type.push(id);
 			}
 		}
 
+		// Preserve the registry's edit order even when an existing pair is reattached.
 		for (let i = 0; i < attach.size; i++) {
-			const id = attach.ids[i];
-			if (!this.#tables.getTablesForComponent(id)?.has(source.id)) {
-				type.push(id);
-			}
+			type.push(attach.ids[i]);
 		}
 
 		return this.#tables.getOrCreateTable(type);
@@ -2599,6 +2672,10 @@ export class Registry implements Disposable, RegistryView {
 	 * @returns The new row index in the destination page.
 	 */
 	#placeEntityInPage(id: EntityId, table: Table, page: TablePage): number {
+		if (table.acyclicPairs) {
+			this.#checkNewPairs(id, table.acyclicPairs);
+		}
+
 		const row = this.#appendToPage(id, table, page);
 		try {
 			this.#entities.setLocation(id, table.id, page.id, row);
@@ -2673,6 +2750,73 @@ export class Registry implements Disposable, RegistryView {
 	/**
 	 * @private
 	 *
+	 * Checks only links introduced by this move. A path back to the source
+	 * must end in a table containing the reverse pair. The table index rules
+	 * out that path immediately for sources with no incoming links.
+	 *
+	 * @param id - Entity acquiring the links.
+	 * @param pairs - Acyclic pairs in the final destination type.
+	 * @param source - Previous table, omitted when placing a new entity.
+	 * @throws When a new pair links the source to itself or closes a detected cycle.
+	 */
+	#checkNewPairs(id: EntityId, pairs: readonly ComponentId[], source?: Table): void {
+		const count = pairs.length;
+		for (let i = 0; i < count; i++) {
+			const pair = pairs[i];
+			if (source?.type.includes(pair)) {
+				continue;
+			}
+
+			const target = getPairTargetIndex(pair);
+			assert(target !== getIndex(id), 'An acyclic relationship cannot target its own source');
+
+			const relation = getPairRelationIndex(pair);
+			const incoming = this.#tables.getTablesForComponent(createPair(BigInt(relation), id));
+			if (incoming?.size) {
+				this.#checkCycle(target, relation, incoming);
+			}
+		}
+	}
+
+	/**
+	 * @private
+	 *
+	 * Searches outward from a proposed target, visiting nearer targets first.
+	 * Each inspected pair consumes one slot of the budget, even if it belongs
+	 * to another relationship. This bounds both memory and work on wide graphs.
+	 *
+	 * @param target - Index of the first target to inspect.
+	 * @param relation - Relationship index to follow along the path.
+	 * @param incoming - Tables with a direct link back to the source.
+	 * @throws When a visited entity already links to the source.
+	 */
+	#checkCycle(target: number, relation: number, incoming: TableMap): void {
+		const targets = this.#cycleTargets ??= new Uint32Array(CYCLE_CHECK_BUDGET);
+		targets[0] = target;
+		let end = 1;
+		let remaining = CYCLE_CHECK_BUDGET - 1;
+		for (let next = 0; next < end; next++) {
+			const table = this.getEntityTable(this.#entities.resolveId(targets[next]));
+			if (!table?.acyclicPairs) {
+				continue;
+			}
+
+			assert(!incoming.has(table.id), 'Attaching this pair would create a relationship cycle');
+			const links = table.acyclicPairs;
+			const length = Math.min(links.length, remaining);
+			for (let link = 0; link < length; link++) {
+				const candidate = links[link];
+				if (getPairRelationIndex(candidate) === relation) {
+					targets[end++] = getPairTargetIndex(candidate);
+				}
+			}
+			remaining -= length;
+		}
+	}
+
+	/**
+	 * @private
+	 *
 	 * Moves an entity to a destination table, preserving component data.
 	 *
 	 * @param entityId - Entity id to move.
@@ -2705,6 +2849,10 @@ export class Registry implements Disposable, RegistryView {
 	 * @returns Destination page whose last row holds the moved entity.
 	 */
 	#moveRow(entityId: EntityId, source: Table, page: TablePage, row: number, destination: Table): TablePage {
+		if (destination.acyclicPairs) {
+			this.#checkNewPairs(entityId, destination.acyclicPairs, source);
+		}
+
 		const destinationPage = this.#appendRow(entityId, destination);
 		const destinationRow = destinationPage.count - 1;
 		const movePlan = this.#tables.getMovePlan(source, destination);

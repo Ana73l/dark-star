@@ -1,11 +1,14 @@
 import { assert } from '@dark-star/misc';
-import { archetype } from '@dark-star/entities';
-import type { Archetype, Component, ComponentId, ComponentWriteData, EntityId, Registry, SpawnShape } from '@dark-star/entities';
+import { archetype, createPair, isPairComponent } from '@dark-star/entities';
+import type {
+	Archetype, Component, ComponentId, ComponentWriteData, EntityId, PairComponent, Registry, SpawnShape
+} from '@dark-star/entities';
 
 import { CommandPayloadCodec, NO_PAYLOAD } from './command-payloads';
 import { CommandType, MAX_COMMAND_BYTES } from './command-types';
 import type { ComponentResolver } from './command-types';
 import { ComponentEditList } from './component-edits';
+import { COMPONENT_BYTES, decodeComponent, encodeComponent } from './component-packet';
 import { SpawnBatch, SpawnLayout } from './spawn-batch';
 
 /**
@@ -130,6 +133,13 @@ export class CommandStream {
 	 * Coalesced edits indexed by entity ID in first-edit order.
 	 */
 	#diffs: Map<EntityId, EntityDiff> = new Map();
+	/**
+	 * @private
+	 *
+	 * One descriptor per distinct pair in the outgoing worker packet. Ordinary
+	 * commands keep their fixed-size records and never allocate this map.
+	 */
+	#workerPairs?: Map<ComponentId, { pair: PairComponent; offset: number }>;
 	/**
 	 * @private
 	 *
@@ -398,7 +408,7 @@ export class CommandStream {
 	 */
 	public encode(resolver: ComponentResolver, reusePayloadPages = false): SharedArrayBuffer[] {
 		this.#assertWritable();
-		this.#collectDiffs(resolver);
+		this.#collectDiffs(resolver, true);
 		let count = this.#spawned.length;
 		for (let i = 0; i < this.#diffCount; i++) {
 			const diff = this.#diffPool[i];
@@ -413,6 +423,9 @@ export class CommandStream {
 			}
 		}
 
+		const pairs = this.#workerPairs?.size ? this.#workerPairs : undefined;
+		let pairOffset = size;
+		size += (pairs?.size ?? 0) * COMPONENT_BYTES;
 		assert(size <= MAX_COMMAND_BYTES, 'Command packet is too large');
 		const buffer = new SharedArrayBuffer(size);
 		const view = new DataView(buffer);
@@ -422,12 +435,21 @@ export class CommandStream {
 		view.setInt32(0, count, LITTLE_ENDIAN);
 		view.setInt32(4, COMMAND_STRIDE_BYTES, LITTLE_ENDIAN);
 
+		if (pairs) {
+			for (const entry of pairs.values()) {
+				entry.offset = pairOffset;
+				encodeComponent(view, pairOffset, entry.pair, resolver);
+				pairOffset += COMPONENT_BYTES;
+			}
+		}
+
 		let offset = COMMAND_HEADER_BYTES;
 		const write = (type: CommandType, entity: EntityId, componentId = 0n, data?: ComponentWriteData<any>) => {
 			let address = NO_PAYLOAD;
+			const entry = pairs?.get(componentId);
 
 			if (type === CommandType.Attach && data !== undefined) {
-				const component = resolver.getComponentById(componentId);
+				const component = entry?.pair ?? resolver.getComponentById(componentId);
 				if (component) {
 					const layout = this.#payloads.layout(component);
 					if (layout) {
@@ -439,7 +461,8 @@ export class CommandStream {
 			view.setInt32(offset + COMMAND_TYPE_OFFSET, type, LITTLE_ENDIAN);
 			view.setInt32(offset + COMMAND_PAYLOAD_OFFSET, address, LITTLE_ENDIAN);
 			view.setBigInt64(offset + COMMAND_ENTITY_OFFSET, entity, LITTLE_ENDIAN);
-			view.setBigInt64(offset + COMMAND_COMPONENT_OFFSET, componentId, LITTLE_ENDIAN);
+			// A negative component slot points to the full pair descriptor in the packet tail.
+			view.setBigInt64(offset + COMMAND_COMPONENT_OFFSET, entry ? -BigInt(entry.offset) : componentId, LITTLE_ENDIAN);
 			offset += COMMAND_STRIDE_BYTES;
 		};
 
@@ -560,8 +583,16 @@ export class CommandStream {
 
 				assert(type === CommandType.Attach || type === CommandType.Detach, 'Invalid worker command type');
 
-				const componentId = view.getBigInt64(offset + COMMAND_COMPONENT_OFFSET, LITTLE_ENDIAN);
-				const component = resolver.getComponentById(componentId);
+				let componentId = view.getBigInt64(offset + COMMAND_COMPONENT_OFFSET, LITTLE_ENDIAN);
+				let component: Component | null;
+				if (componentId < 0n) {
+					const start = Number(-componentId);
+					assert(start >= expected && start + COMPONENT_BYTES <= view.byteLength, 'Invalid worker pair offset');
+					component = decodeComponent(view, start, resolver);
+					componentId = resolver.resolveComponentId(component);
+				} else {
+					component = resolver.getComponentById(componentId);
+				}
 				assert(component, 'Command component id is not registered');
 
 				if (type === CommandType.Detach) {
@@ -658,8 +689,9 @@ export class CommandStream {
 	 * Coalesces recorded operations into spawn batches and one ordered diff per entity.
 	 *
 	 * @param resolver - Registry that normalizes component descriptors to world-local IDs.
+	 * @param encodePairs - Preserve full worker pair descriptors for transport to the main registry.
 	 */
-	#collectDiffs(resolver: ComponentResolver): void {
+	#collectDiffs(resolver: ComponentResolver, encodePairs = false): void {
 		this.#resetDiffs();
 		const types = this.#types;
 		const entities = this.#entities;
@@ -703,7 +735,27 @@ export class CommandStream {
 				continue;
 			}
 
-			const id = typeof component === 'bigint' ? component : resolver.resolveComponentId(component);
+			let id: ComponentId;
+			if (typeof component === 'bigint') {
+				id = component;
+			} else if (encodePairs && isPairComponent(component)) {
+				const relation = resolver.resolveComponentId(component.relation);
+				const target = resolver.resolveComponentId(component.target);
+				id = createPair(relation, target);
+				const pairs = this.#workerPairs ??= new Map();
+				const existing = pairs.get(id);
+				if (existing) {
+					assert(
+						existing.pair.target === component.target || resolver.resolveComponentId(existing.pair.target) === target,
+						'Conflicting generations for the same worker pair target'
+					);
+				} else {
+					pairs.set(id, { pair: component, offset: 0 });
+				}
+			} else {
+				id = resolver.resolveComponentId(component);
+			}
+
 			if (diff.destroy) {
 				continue;
 			}
@@ -739,6 +791,7 @@ export class CommandStream {
 
 		this.#diffCount = 0;
 		this.#diffs.clear();
+		this.#workerPairs?.clear();
 		this.#spawned.length = 0;
 	}
 }

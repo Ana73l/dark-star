@@ -183,38 +183,121 @@ type CreateReadonlyInstanceMethod<T extends Schema, S extends ComponentStorageTy
 	        : (...args: any[]) => never;
 
 /**
+ * @internal
+ *
+ * A tag becomes a SoA component when it acquires its first data field.
+ * Data relationships keep their chosen layout when extending the schema.
+ */
+type ExtendedStorage<S extends ComponentStorageType> =
+	S extends typeof ComponentStorageType.Tag ? typeof ComponentStorageType.SoA : S;
+
+/**
  * Descriptor for a relationship component.
  *
  * @remarks
- * Relationship descriptors behave like components and also expose
- * instance creation helpers for the underlying storage.
+ * Configure the relationship before registration. Each registry captures its
+ * settings when the descriptor is first registered, so changing a descriptor
+ * later cannot invalidate existing tables or their cached transitions.
  *
  * @typeParam T - Schema describing relationship data.
  * @typeParam S - Storage kind for relationship data.
  */
-export type RelationshipDescriptor<T extends Schema = Schema, S extends ComponentStorageType = ComponentStorageType> =
-	Component<T, S> & {
-	    /**
-	     * Creates a writable row view when the relationship carries data.
-	     */
-	    createInstance: CreateInstanceMethod<T, S>;
-	    /**
-	     * Creates a read-only row view when the relationship carries data.
-	     */
-	    createReadonlyInstance: CreateReadonlyInstanceMethod<T, S>;
-	    /**
-	     * Creates a relationship descriptor whose pair data is stored as rows.
-	     *
-	     * @returns A relationship using AoS storage.
-	     */
-	    asAoS(): RelationshipComponent<T, typeof ComponentStorageType.AoS>;
-	    /**
-	     * Creates a relationship descriptor whose pair data is stored as separate field columns.
-	     *
-	     * @returns A relationship using SoA storage.
-	     */
-	    asSoA(): RelationshipComponent<T, typeof ComponentStorageType.SoA>;
-	};
+export interface RelationshipDescriptor<T extends Schema = Schema, S extends ComponentStorageType = ComponentStorageType>
+	extends Component<T, S> {
+	/** Whether attaching a new target replaces the source's previous target. */
+	readonly isExclusive: boolean;
+	/** Whether the registry checks new links for cycles. */
+	readonly isAcyclic: boolean;
+	/** Maximum rows per page for tables containing a pair, or undefined for the normal layout. */
+	readonly maxPageCapacity: number | undefined;
+
+	/**
+	 * Limits each source to one target of this relationship.
+	 *
+	 * @remarks
+	 * Attaching a different target removes the previous pair in the same table
+	 * move. The new pair starts with its own data. Many sources can still
+	 * point to the same target.
+	 *
+	 * @param enabled - Pass false to allow multiple targets per source.
+	 * @returns This descriptor for chaining.
+	 */
+	exclusive(enabled?: boolean): RelationshipComponent<T, S>;
+
+	/**
+	 * Checks new links for cycles through this relationship at attachment time.
+	 *
+	 * @remarks
+	 * The registry rejects self-links and detected paths back to the source.
+	 * The search checks up to 64 candidates, so a deep or branching graph can
+	 * contain undetected cycles. Queries do not run this check.
+	 *
+	 * @param enabled - Pass false to allow cycles.
+	 * @returns This descriptor for chaining.
+	 */
+	acyclic(enabled?: boolean): RelationshipComponent<T, S>;
+
+	/**
+	 * Caps the number of rows allocated together for a particular target.
+	 *
+	 * @remarks
+	 * A table uses the smallest limit across its pairs and the capacity that
+	 * fits its columns in a standard page. Additional rows use more pages.
+	 * Small limits save space when most targets have few incoming links.
+	 *
+	 * @param capacity - Positive safe integer giving the maximum rows per page.
+	 * @returns This descriptor for chaining.
+	 * @throws When the capacity is not a positive safe integer.
+	 */
+	pageCapacity(capacity: number): RelationshipComponent<T, S>;
+
+	/**
+	 * Creates an independent relationship with the same storage and link settings.
+	 *
+	 * @returns A descriptor with its own identity and empty descriptive metadata.
+	 */
+	clone(): RelationshipComponent<T, S>;
+
+	/**
+	 * Adds one field to a new relationship while preserving its link settings.
+	 *
+	 * @param key - Name of the new field.
+	 * @param field - Storage descriptor for values of this field.
+	 * @returns The extended relationship. Adding data to a tag selects SoA storage.
+	 */
+	define<V, K extends string = string>(
+		key: K, field: Field<V>
+	): RelationshipComponent<T & Record<K, Field<V>>, ExtendedStorage<S>>;
+
+	/**
+	 * Adds several fields to a new relationship while preserving its link settings.
+	 *
+	 * @param schema - New fields to merge into the pair schema.
+	 * @returns The extended relationship with its original storage layout, or SoA for a tag.
+	 */
+	extend<U extends Schema>(schema: U): RelationshipComponent<T & U, ExtendedStorage<S>>;
+
+	/** Creates a writable row view when the relationship carries data. */
+	createInstance: CreateInstanceMethod<T, S>;
+	/** Creates a read-only row view when the relationship carries data. */
+	createReadonlyInstance: CreateReadonlyInstanceMethod<T, S>;
+
+	/**
+	 * Stores the fields of each pair together in a row.
+	 *
+	 * @returns A relationship using AoS storage with the same metadata and link settings.
+	 * @throws When called on a tag relationship.
+	 */
+	asAoS(): RelationshipComponent<T, typeof ComponentStorageType.AoS>;
+
+	/**
+	 * Stores each pair field in a separate column.
+	 *
+	 * @returns A relationship using SoA storage with the same metadata and link settings.
+	 * @throws When called on a tag relationship.
+	 */
+	asSoA(): RelationshipComponent<T, typeof ComponentStorageType.SoA>;
+}
 
 /**
  * Relationship component that can be invoked to produce a pair component.
@@ -509,10 +592,10 @@ class RelationshipComponentState<T extends Schema, S extends ComponentStorageTyp
 	 * @typeParam K - Property name selected or added by the operation.
 	 */
 	public define<V, K extends string = string>(
-	    key: K,
-	    field: Field<V>
-	): RelationshipComponent<T & Record<K, Field<V>>, any> {
-	    return createRelationshipComponent(this.#base.define(key, field));
+		key: K,
+		field: Field<V>
+	): RelationshipComponent<T & Record<K, Field<V>>, ExtendedStorage<S>> {
+		return createRelationshipComponent<T & Record<K, Field<V>>, ExtendedStorage<S>>(this.#base.define(key, field));
 	}
 
 	/**
@@ -522,8 +605,8 @@ class RelationshipComponentState<T extends Schema, S extends ComponentStorageTyp
 	 * @returns Relationship component descriptor.
 	 * @typeParam U - Additional schema or component shape supplied by the operation.
 	 */
-	public extend<U extends Schema>(schema: U): RelationshipComponent<T & U, any> {
-	    return createRelationshipComponent(this.#base.extend(schema));
+	public extend<U extends Schema>(schema: U): RelationshipComponent<T & U, ExtendedStorage<S>> {
+		return createRelationshipComponent<T & U, ExtendedStorage<S>>(this.#base.extend(schema));
 	}
 
 	/**
@@ -627,6 +710,18 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
 	let name: string | undefined;
 	let displayName: string | undefined;
 	let description: string | undefined;
+	let isExclusive = false;
+	let isAcyclic = false;
+	let maxPageCapacity: number | undefined;
+
+	const copySettings = <U extends Schema, V extends ComponentStorageType>(next: RelationshipComponent<U, V>) => {
+		next.exclusive(isExclusive).acyclic(isAcyclic);
+		if (maxPageCapacity !== undefined) {
+			next.pageCapacity(maxPageCapacity);
+		}
+
+		return next;
+	};
 
 	let relationshipComponent = null as unknown as RelationshipComponentRuntime<T, S>;
 	relationshipComponent = ((
@@ -656,8 +751,31 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
 	Object.defineProperties(relationshipComponent, {
 		name: { get: () => name },
 		displayName: { get: () => displayName },
-		description: { get: () => description }
+		description: { get: () => description },
+		isExclusive: { get: () => isExclusive },
+		isAcyclic: { get: () => isAcyclic },
+		maxPageCapacity: { get: () => maxPageCapacity }
 	});
+
+	relationshipComponent.exclusive = (enabled = true) => {
+		isExclusive = enabled;
+
+		return relationshipComponent;
+	};
+
+	relationshipComponent.acyclic = (enabled = true) => {
+		isAcyclic = enabled;
+
+		return relationshipComponent;
+	};
+
+	relationshipComponent.pageCapacity = (capacity) => {
+		assert(Number.isSafeInteger(capacity) && capacity > 0, 'Relationship page capacity must be a positive safe integer');
+		maxPageCapacity = capacity;
+
+		return relationshipComponent;
+	};
+
 	relationshipComponent.meta = (patch: Partial<DescriptorMetadata>) => {
 		if ('name' in patch) {
 			const { name: nextName } = patch;
@@ -675,39 +793,15 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
 		}
 		return relationshipComponent;
 	};
-	relationshipComponent.createPair = function<TTarget extends PairTarget>(
-	    target: TTarget,
-	    relation: RelationshipDescriptor<T, S>
-	): PairComponent<RelationshipDescriptor<T, S>, TTarget> {
-	    return impl.createPair(target, relation);
-	} as RelationshipComponentRuntime<T, S>['createPair'];
-	relationshipComponent.define = function<V, K extends string = string>(
-	    key: K,
-	    field: Field<V>
-	): RelationshipComponent<T & Record<K, Field<V>>, any> {
-	    return impl.define(key, field);
-	} as RelationshipComponentRuntime<T, S>['define'];
-	relationshipComponent.extend = function<U extends Schema>(schema: U): RelationshipComponent<T & U, any> {
-	    return impl.extend(schema);
-	} as RelationshipComponentRuntime<T, S>['extend'];
-	relationshipComponent.clone = function(): RelationshipComponent<T, S> {
-	    return impl.clone();
-	} as RelationshipComponentRuntime<T, S>['clone'];
-	relationshipComponent.createInstance = function(data: any, index?: number): ReturnType<CreateInstanceMethod<T, S>> {
-	    return impl.createInstance(data, index);
-	} as RelationshipComponentRuntime<T, S>['createInstance'];
-	relationshipComponent.createReadonlyInstance = function(
-	    data: any,
-	    index?: number
-	): ReturnType<CreateReadonlyInstanceMethod<T, S>> {
-	    return impl.createReadonlyInstance(data, index);
-	} as RelationshipComponentRuntime<T, S>['createReadonlyInstance'];
-	relationshipComponent.asAoS = function(): RelationshipComponent<T, typeof ComponentStorageType.AoS> {
-		return impl.asAoS().meta({ name, displayName, description });
-	} as RelationshipComponentRuntime<T, S>['asAoS'];
-	relationshipComponent.asSoA = function(): RelationshipComponent<T, typeof ComponentStorageType.SoA> {
-		return impl.asSoA().meta({ name, displayName, description });
-	} as RelationshipComponentRuntime<T, S>['asSoA'];
+
+	relationshipComponent.createPair = (target, relation) => impl.createPair(target, relation);
+	relationshipComponent.define = (key, field) => copySettings(impl.define(key, field));
+	relationshipComponent.extend = (schema) => copySettings(impl.extend(schema));
+	relationshipComponent.clone = () => copySettings(impl.clone());
+	relationshipComponent.createInstance = impl.createInstance.bind(impl) as CreateInstanceMethod<T, S>;
+	relationshipComponent.createReadonlyInstance = impl.createReadonlyInstance.bind(impl) as CreateReadonlyInstanceMethod<T, S>;
+	relationshipComponent.asAoS = () => copySettings(impl.asAoS()).meta({ name, displayName, description });
+	relationshipComponent.asSoA = () => copySettings(impl.asSoA()).meta({ name, displayName, description });
 
 	return relationshipComponent;
 };
@@ -716,7 +810,9 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
  * Creates a tag-based relationship component descriptor.
  *
  * @remarks
- * Tag relationships carry no data and produce tag-based pair components.
+ * A tag relationship has no fields of its own. A pair with a data component
+ * as its target uses that component's schema. Configure the descriptor before
+ * registering it with a registry or world.
  *
  * @returns Tag relationship component descriptor.
  *
@@ -724,7 +820,10 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
  * ```ts
  * import { relationship } from '@dark-star/entities';
  *
- * const Likes = relationship();
+ * const ChildOf = relationship()
+ * 	.exclusive()
+ * 	.acyclic()
+ * 	.pageCapacity(4);
  * ```
  *
  * @throws When a pair targets another pair.
@@ -735,7 +834,8 @@ export function relationship(): RelationshipComponent<{}, typeof ComponentStorag
  * Creates a data relationship component descriptor.
  *
  * @remarks
- * Schema-based relationships store data using SoA by default.
+ * Each target gets its own fields, stored as SoA by default. An exclusive
+ * relationship replaces those fields when the source changes targets.
  *
  * @param schema - Schema for relationship data.
  * @returns Data relationship component descriptor.
@@ -747,7 +847,8 @@ export function relationship(): RelationshipComponent<{}, typeof ComponentStorag
  * import { relationship } from '@dark-star/entities';
  * import { uint32 } from '@dark-star/schema';
  *
- * const Health = relationship({ value: uint32 });
+ * const BerthAt = relationship({ berth: uint32 })
+ * 	.exclusive();
  * ```
  *
  * @throws When a pair targets another pair.

@@ -3,9 +3,10 @@ import {
 	archetype, buildColumnLayout, calculatePageBufferSize, createColumn,
 	isAoSComponent, isDataComponent, isEntityComponent, isPairComponent, NIL_ID, SoAColumn
 } from '@dark-star/entities';
-import type { Archetype, Column, Component, DataComponent, EntityId, RelationshipComponent } from '@dark-star/entities';
+import type { Archetype, Column, Component, DataComponent, EntityId } from '@dark-star/entities';
 import type { ComponentEditValue, EntitySpawnBatch } from '@dark-star/entities/internal';
 
+import { COMPONENT_BYTES, decodeComponent, encodeComponent } from './component-packet';
 import { MAX_COMMAND_BYTES, type ComponentResolver } from './command-types';
 
 /**
@@ -16,13 +17,6 @@ import { MAX_COMMAND_BYTES, type ComponentResolver } from './command-types';
  * @param args - Views in shape order, followed by the index for bulk initialization.
  */
 type Initializer = (...args: any[]) => void;
-
-/**
- * @internal
- *
- * Byte size of one encoded component descriptor entry in a spawn packet.
- */
-const COMPONENT_BYTES = 16;
 
 /**
  * @internal
@@ -304,23 +298,7 @@ export class SpawnBatch implements EntitySpawnBatch {
 		view.setUint32(offset, this.byteLength, true);
 		offset += 4;
 		for (const component of this.shape.components) {
-			let id: bigint;
-			let target = 0n;
-			if (isPairComponent(component)) {
-				id = resolver.resolveComponentId(component.relation);
-				// The sign distinguishes a component descriptor from a concrete entity ID.
-				if (typeof component.target === 'bigint') {
-					assert(component.target > 0n, 'Invalid worker spawn pair target');
-					target = component.target;
-				} else {
-					target = -resolver.resolveComponentId(component.target);
-				}
-			} else {
-				id = resolver.resolveComponentId(component);
-			}
-
-			view.setBigUint64(offset, id, true);
-			view.setBigInt64(offset + 8, target, true);
+			encodeComponent(view, offset, component, resolver);
 			offset += COMPONENT_BYTES;
 		}
 
@@ -353,19 +331,7 @@ export class SpawnBatch implements EntitySpawnBatch {
 		const components: Component[] = [];
 		offset += 4;
 		for (let i = 0; i < componentCount; i++, offset += COMPONENT_BYTES) {
-			const component = resolver.getComponentById(view.getBigUint64(offset, true));
-			assert(component, 'Command component id is not registered');
-
-			const targetId = view.getBigInt64(offset + 8, true);
-			if (targetId === 0n) {
-				components.push(component);
-				continue;
-			}
-
-			const target = targetId < 0n ? resolver.getComponentById(-targetId) : targetId;
-			assert(typeof component === 'function' && target, 'Invalid worker spawn pair');
-
-			components.push((component as RelationshipComponent)(target));
+			components.push(decodeComponent(view, offset, resolver));
 		}
 
 		const shape = archetype(...components);

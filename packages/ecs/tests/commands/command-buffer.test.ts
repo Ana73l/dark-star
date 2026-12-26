@@ -43,6 +43,141 @@ const findFirstEntityWith = (registry: Registry, componentType: any): bigint | n
 };
 
 describe('Command buffers', () => {
+	it('replaces exclusive links on existing and newly spawned entities at commit', () => {
+		using registry = new Registry();
+		const DockedTo = relationship({ port: f32 }).exclusive().pageCapacity(2);
+		const Cargo = component({ count: f32 });
+		registry.registerComponent(DockedTo);
+		registry.registerComponent(Cargo);
+		const first = registry.createEntity();
+		const second = registry.createEntity();
+		const ship = registry.createEntity([DockedTo(first)]);
+		const commands = new MainCommandBuffer(registry);
+		commands.attach(ship, DockedTo(second), { port: 7 });
+
+		const spawned = commands.spawn([DockedTo(first), Cargo], (dock, cargo) => {
+			dock.port = 5;
+			cargo.count = 12;
+		});
+		commands.attach(spawned, DockedTo(second), { port: 8 });
+		expect(registry.hasComponent(ship, DockedTo(first))).toBe(true);
+		commands.apply();
+
+		const other = findFirstEntityWith(registry, Cargo)!;
+		expect(registry.hasComponent(ship, DockedTo(first))).toBe(false);
+		expect(registry.getComponent(ship, DockedTo(second))?.port).toBe(7);
+		expect(registry.hasComponent(other, DockedTo(first))).toBe(false);
+		expect(registry.getComponent(other, DockedTo(second))?.port).toBe(8);
+		expect(registry.getComponent(other, Cargo)?.count).toBe(12);
+	});
+
+	it('rejects a cycle formed during one commit even on cached table transitions', () => {
+		using registry = new Registry();
+		const ChildOf = relationship().exclusive().acyclic();
+		registry.registerComponent(ChildOf);
+		const a = registry.createEntity();
+		const b = registry.createEntity();
+		const c = registry.createEntity();
+		const commands = new MainCommandBuffer(registry);
+		for (const target of [a, b, c]) {
+			registry.tableWith(registry.getEntityTable(a)!, registry.resolveComponentId(ChildOf(target)));
+		}
+
+		commands.attach(a, ChildOf(b));
+		commands.attach(b, ChildOf(c));
+		commands.attach(c, ChildOf(a));
+		expect(() => commands.apply()).toThrow('cycle');
+		expect(registry.hasComponent(c, ChildOf(a))).toBe(false);
+		expect(registry.hasComponent(a, ChildOf(b))).toBe(true);
+		expect(registry.hasComponent(b, ChildOf(c))).toBe(true);
+		commands.detach(a, ChildOf(b));
+		commands.attach(c, ChildOf(a));
+		commands.apply();
+		expect(registry.hasComponent(c, ChildOf(a))).toBe(true);
+	});
+
+	it('applies worker links on the main registry across compact pages', () => {
+		using registry = new Registry({ useSharedBuffer: true });
+		const Link = relationship({ weight: f32 }).exclusive().acyclic().pageCapacity(2);
+		const components = new ComponentRegistry();
+		components.register(Link, registry.registerComponent(Link));
+		const main = new MainCommandBuffer(registry);
+		const worker = new WorkerCommandBuffer(components);
+		const first = registry.createEntity();
+		const second = registry.createEntity();
+		worker.spawn(7, [Link(first)], (link, index) => {
+			link.weight = index + 1;
+		});
+		main.ingest(worker.drain());
+		main.apply();
+
+		const id = findFirstEntityWith(registry, Link(first))!;
+		const table = registry.getEntityTable(id)!;
+		expect(table.pages.map(page => page.count)).toEqual([2, 2, 2, 1]);
+		expect(registry.getComponent(table.pages[3].entities[0], Link(first))?.weight).toBe(7);
+		worker.attach(id, Link(second), { weight: 99 });
+		main.ingest(worker.drain());
+		main.apply();
+		expect(registry.hasComponent(id, Link(first))).toBe(false);
+		expect(registry.getComponent(id, Link(second))?.weight).toBe(99);
+
+		worker.detach(id, Link(second));
+		main.ingest(worker.drain());
+		main.apply();
+		expect(registry.hasComponent(id, Link(second))).toBe(false);
+	});
+
+	it('preserves component targets and rejects stale worker targets after index reuse', () => {
+		using registry = new Registry();
+		const Link = relationship().exclusive();
+		const Cost = component({ value: f32 });
+		const components = new ComponentRegistry();
+		components.register(Link, registry.registerComponent(Link));
+		components.register(Cost, registry.registerComponent(Cost));
+		const main = new MainCommandBuffer(registry);
+		const worker = new WorkerCommandBuffer(components);
+		const source = registry.createEntity();
+		const target = registry.createEntity();
+		worker.attach(source, Link(Cost), { value: 9 });
+		main.ingest(worker.drain());
+		main.apply();
+		expect(registry.getComponent(source, Link(Cost))?.value).toBe(9);
+
+		worker.attach(source, Link(target));
+		const packet = worker.drain();
+		registry.destroyEntity(target);
+		const replacement = registry.createEntity();
+		expect(getIndex(replacement)).toBe(getIndex(target));
+		expect(() => main.ingest(packet)).toThrow('Component not registered');
+		expect(main.length).toBe(0);
+		expect(registry.hasComponent(source, Link(replacement))).toBe(false);
+		expect(registry.getComponent(source, Link(Cost))?.value).toBe(9);
+	});
+
+	it('validates a cached page move before copying any rows into a smaller page', () => {
+		using registry = new Registry();
+		const Parent = relationship().acyclic().pageCapacity(2);
+		registry.registerComponent(Parent);
+		const ids = Array.from({ length: 8 }, () => registry.createEntity());
+		const target = ids[5];
+		const pair = Parent(target);
+		const table = registry.tableWith(registry.getEntityTable(target)!, registry.resolveComponentId(pair));
+		const commands = new MainCommandBuffer(registry);
+		for (const id of ids) {
+			commands.attach(id, pair);
+		}
+		expect(() => commands.apply()).toThrow('acyclic');
+		expect(table.pages).toHaveLength(0);
+		for (const id of ids) {
+			expect(registry.hasComponent(id, pair)).toBe(false);
+			if (id !== target) {
+				commands.attach(id, pair);
+			}
+		}
+		commands.apply();
+		expect(table.pages.map(page => page.count)).toEqual([2, 2, 2, 1]);
+	});
+
 	it('stages typed values and resolves subsequent edits on initialized spawns', () => {
 		const registry = new Registry();
 		const Position = component({ x: f32, y: f32 });

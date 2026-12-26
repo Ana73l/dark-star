@@ -1,7 +1,7 @@
 import { assert, createHashFromFingerprint, seedForId, Observable } from '@dark-star/misc';
 import type { Hash64 } from '@dark-star/misc';
 
-import { NIL_ID } from '../../id';
+import { getPairRelationIndex, isPair, NIL_ID } from '../../id';
 import type { ComponentId } from '../../component';
 
 import { ComponentRegistry } from '../component/component-registry';
@@ -284,7 +284,9 @@ export class TableRegistry extends TableComponentIndex implements Disposable {
 	 * Returns a table for a set of component ids, creating it if necessary.
 	 *
 	 * @remarks
-	 * Component ids may be unsorted and may include duplicates or the entity component id.
+	 * Component IDs can be unsorted and include duplicates or the implicit
+	 * entity column. When several pairs belong to one exclusive relationship,
+	 * only the last target in the supplied order becomes part of the type.
 	 *
 	 * @param componentIds - Component ids describing the desired table type.
 	 * @returns Table instance.
@@ -311,7 +313,7 @@ export class TableRegistry extends TableComponentIndex implements Disposable {
 			return existing;
 		}
 
-		const type = toSortedUniqueIds(this.#removeEntityComponentIds(componentIds));
+		const type = toSortedUniqueIds(this.#normalizeType(componentIds));
 		if (type.length !== count) {
 			return this.#getOrCreateTableFromSorted(type);
 		}
@@ -321,6 +323,10 @@ export class TableRegistry extends TableComponentIndex implements Disposable {
 
 	/**
 	 * Returns a table that adds the given component to the source table.
+	 *
+	 * @remarks
+	 * For an exclusive pair the destination replaces the old target directly.
+	 * Cycle checks require a source entity and run when that entity moves.
 	 *
 	 * @param sourceTable - Source table from this registry.
 	 * @param componentId - Component id to add.
@@ -335,6 +341,21 @@ export class TableRegistry extends TableComponentIndex implements Disposable {
 		if (componentId === NIL_ID || componentId === this.#entityComponentId ||
 			super.hasComponentInTable(componentId, sourceTable.id)) {
 			return sourceTable;
+		}
+
+		if (this.#componentRegistry.getRelationshipSettings(componentId)?.isExclusive) {
+			const index = this.#findPair(sourceTable.type, componentId, sourceTable.type.length);
+			if (index >= 0) {
+				// The relation sorts before the target, so its only pair keeps the same slot.
+				const type = sourceTable.type.slice();
+				type[index] = componentId;
+				const destination = this.#getOrCreateTableFromSorted(type);
+
+				// Removing the new target must never restore the previous one.
+				sourceTable.addEdge(componentId, { add: destination, remove: undefined });
+
+				return destination;
+			}
 		}
 
 		const fingerprint = sourceTable.fingerprint ^ this.#componentSeed(componentId);
@@ -672,45 +693,50 @@ export class TableRegistry extends TableComponentIndex implements Disposable {
 	/**
 	 * @private
 	 *
-	 * Filters the entity component id out of a component id list.
+	 * Finds an existing target of the same exclusive relationship.
 	 *
-	 * @param componentIds - Component ids.
-	 * @returns Component ids without the entity component id.
+	 * @param ids - Source table or the prefix of a proposed table type.
+	 * @param pair - New pair whose relationship must have at most one target.
+	 * @param count - Number of entries to search.
+	 * @returns Index of the previous pair, or -1 for the first target.
 	 */
-	#removeEntityComponentIds(componentIds: ArrayLike<ComponentId>): ArrayLike<ComponentId> {
-	    const entityComponentId = this.#entityComponentId;
-	    if (entityComponentId === NIL_ID) {
-	        return componentIds;
-	    }
+	#findPair(ids: ArrayLike<ComponentId>, pair: ComponentId, count: number): number {
+		const relation = getPairRelationIndex(pair);
+		for (let i = 0; i < count; i++) {
+			const id = ids[i];
+			if (isPair(id) && getPairRelationIndex(id) === relation) {
+				return i;
+			}
+		}
 
-	    let filtered: ComponentId[] | null = null;
-	    let filteredIndex = 0;
+		return -1;
+	}
 
-	    for (let i = 0; i < componentIds.length; i++) {
-	        const componentId = componentIds[i];
-	        if (componentId === entityComponentId) {
-	            if (!filtered) {
-	                filtered = new Array<ComponentId>(componentIds.length);
-	                for (let j = 0; j < i; j++) {
-	                    filtered[j] = componentIds[j];
-	                }
-	                filteredIndex = i;
-	            }
-	            continue;
-	        }
+	/**
+	 * @private
+	 *
+	 * Keeps the last target of each exclusive relationship in input order,
+	 * before sorting by numeric ID. The sort drops entries marked as NIL.
+	 *
+	 * @param ids - Combined components and pairs for creation or a bulk edit.
+	 * @returns The original IDs unless an implicit entity column or superseded pair needs filtering.
+	 */
+	#normalizeType(ids: ArrayLike<ComponentId>): ArrayLike<ComponentId> {
+		let filtered: ComponentId[] | undefined;
+		const count = ids.length;
+		for (let i = 0; i < count; i++) {
+			const id = ids[i];
+			if (id === this.#entityComponentId) {
+				(filtered ??= Array.from(ids))[i] = NIL_ID;
+			} else if (this.#componentRegistry.getRelationshipSettings(id)?.isExclusive) {
+				const index = this.#findPair(filtered ?? ids, id, i);
+				if (index >= 0) {
+					(filtered ??= Array.from(ids))[index] = NIL_ID;
+				}
+			}
+		}
 
-	        if (filtered) {
-	            filtered[filteredIndex] = componentId;
-	            filteredIndex++;
-	        }
-	    }
-
-	    if (filtered) {
-	        filtered.length = filteredIndex;
-	        return filtered;
-	    }
-
-	    return componentIds;
+		return filtered ?? ids;
 	}
 
 	/**
