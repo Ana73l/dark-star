@@ -111,7 +111,7 @@ const valueOf = (endpoint: Endpoint, values: Values): EntityId | undefined =>
 /**
  * @internal
  *
- * Identifies a direct relationship that can match entire archetypes.
+ * Identifies a direct relationship that can match entire tables.
  *
  * @param terms - Relationship terms attached to the selector.
  * @returns The term eligible for matching whole pages, or undefined when row-level evaluation
@@ -276,7 +276,7 @@ export class RelationshipQuery {
 		const target = valueOf(first.target, bound);
 
 		if (this.#wholePages) {
-			// All rows of a matching archetype hold the same exact pair.
+			// All rows of a matching table hold the same exact pair.
 			const pair = createPair(first.relation, target ?? WILDCARD_ID);
 			const tables = shardTables ?? this.#sourceTables(pair);
 			const matches = shardTables ? this.#registry.getTablesForComponent(pair) : this.query.tableIds;
@@ -352,7 +352,7 @@ export class RelationshipQuery {
 		const seed: TableRange = { table, page, start: row, count: 1 };
 		let frontier = [seed];
 		let next: TableRange[] = [];
-		// A pair shares its target across every row in an archetype.
+		// A pair shares its target across every row in a table.
 		const visited = new Set<number>();
 
 		for (let depth = 1; frontier.length > 0; depth++) {

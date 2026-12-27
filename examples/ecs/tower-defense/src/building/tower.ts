@@ -1,4 +1,4 @@
-import { archetype, read } from '@dark-star/ecs';
+import { from, prefab, read } from '@dark-star/ecs';
 import type { EntityId, World } from '@dark-star/ecs';
 import { Mesh, Tint } from '@dark-star/graphics';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
@@ -20,20 +20,27 @@ import { TOWER_LEVELS } from './tower-levels';
 export const TURRET_HEIGHT = 5.2;
 export const MUZZLE_LENGTH = 6.7;
 
-const BaseShape = archetype(TowerBase, Position3, Mesh);
-const TurretShape = archetype(
-	Position3,
-	Rotation3,
-	Mesh,
-	Tint,
-	Range,
-	Target,
-	FireRate,
-	FireCooldown,
-	Damage,
-	Turret,
-	TowerLevel
-);
+const Base = prefab()
+	.with(TowerBase)
+	.with(Position3)
+	.with(Mesh);
+
+const stats = TOWER_LEVELS[0];
+const Tower = prefab()
+	.with(Position3)
+	.with(Rotation3)
+	.with(Mesh)
+	.with(Tint, { r: 1, g: 1, b: 1, a: 1 })
+	.with(Range, { value: stats.range })
+	.with(Target)
+	.with(FireRate, { shotsPerSecond: stats.shotsPerSecond })
+	.with(FireCooldown)
+	.with(Damage, { value: stats.damage })
+	.with(Turret)
+	.with(TowerLevel)
+	.with(ChildOf.outgoing(), Base);
+
+const towerFields = [Position3, Rotation3, Mesh, Turret, from(Base, Position3, Mesh)] as const;
 
 /** Builds a foundation and a separately aimed turret attached to it. */
 export const createTower = (
@@ -45,43 +52,17 @@ export const createTower = (
 ): EntityId => {
 	const { registry } = world;
 	const meshes = read(BattlefieldMeshes).resolve(world);
-	const base = registry.createEntity(BaseShape, (position, mesh) => {
+	return registry.createEntity(Tower, towerFields, (position, rotation, mesh, turret, basePosition, baseMesh) => {
+		basePosition.x = x;
+		basePosition.y = y;
+		basePosition.z = z;
+		baseMesh.asset = meshes.towerBase;
+
 		position.x = x;
-		position.y = y;
+		position.y = y + TURRET_HEIGHT;
 		position.z = z;
-		mesh.asset = meshes.towerBase;
+		turret.currentYaw = turret.yaw = turret.homeYaw = yaw;
+		rotationFromAngles(yaw, 0, rotation);
+		mesh.asset = meshes.turret;
 	});
-	return registry.createEntity(
-		[...TurretShape.components, ChildOf(base)],
-		(
-			position,
-			rotation,
-			mesh,
-			tint,
-			range,
-			target,
-			rate,
-			cooldown,
-			damage,
-			turret,
-			level
-		) => {
-			const stats = TOWER_LEVELS[0];
-			position.x = x;
-			position.y = y + TURRET_HEIGHT;
-			position.z = z;
-			turret.currentYaw = turret.yaw = turret.homeYaw = yaw;
-			turret.currentPitch = turret.pitch = 0;
-			rotationFromAngles(turret.currentYaw, turret.currentPitch, rotation);
-			mesh.asset = meshes.turret;
-			tint.r = tint.g = tint.b = tint.a = 1;
-			range.value = stats.range;
-			target.entity = 0n;
-			rate.shotsPerSecond = stats.shotsPerSecond;
-			cooldown.remaining = 0;
-			damage.value = stats.damage;
-			turret.travel = 0;
-			level.rank = 0;
-		}
-	);
 };

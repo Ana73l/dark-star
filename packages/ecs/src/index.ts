@@ -13,7 +13,7 @@ export * from '@dark-star/schema';
 export * from '@dark-star/entities';
 export * from '@dark-star/threads';
 
-export { Archetype, archetype } from './archetype';
+export { Prefab, prefab } from './prefab';
 export { plugin } from './plugin';
 export type { Plugin, PluginSetup } from './plugin';
 export * from './system';

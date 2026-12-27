@@ -12,7 +12,7 @@ type MeshBatch = NonNullable<ReturnType<MeshRows['getPage']>>;
  * Write one selected row into its model's attribute stream.
  *
  * @remarks
- * A model can span archetypes with different columns. Check each source column
+ * A model can spa tables with different columns. Check each source column
  * once and overwrite missing values with the defaults for a reused slot.
  */
 export const writeAttributes = (
@@ -92,7 +92,7 @@ export const countMirrored = (scale: NonNullable<MeshBatch[4]>, count: number): 
  * @remarks
  * All rows share a layout. Resolve the source columns once per field and advance through the
  * destination by the instance stride. This keeps column lookups and layout dispatch out of
- * the inner loops. A model can span archetypes, so every missing field must overwrite the
+ * the inner loops. A model can spa tables, so every missing field must overwrite the
  * previous contents of a reused slot with its default.
  */
 export const writePageAttributes = (

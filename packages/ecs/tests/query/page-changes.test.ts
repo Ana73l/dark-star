@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { Entity, QueryBuilder, archetype, component, createWorld, f32, query, read, tag, write } from '@dark-star/ecs';
+import { Entity, QueryBuilder, prefab, component, createWorld, f32, query, read, tag, write } from '@dark-star/ecs';
 
 describe('Page change filters', () => {
 	it('honors change filters and membership revisions when borrowing a page directly', async () => {
@@ -100,7 +100,7 @@ describe('Page change filters', () => {
 
 	it('filters pages independently and records deferred writes and row membership edits', async () => {
 		const Position = component({ x: f32 });
-		const Body = archetype(Position);
+		const Body = prefab().with(Position);
 		const changed = Body.query().withChanged(Position).select(Entity, read(Position));
 		const world = await createWorld().registerComponent(Position).build();
 
@@ -140,7 +140,7 @@ describe('Page change filters', () => {
 
 	it('marks borrowed batches, excludes unvisited pages, and preserves independent system checkpoints', async () => {
 		const Position = component({ x: f32 });
-		const shape = archetype(Position);
+		const shape = prefab().with(Position);
 		const changed = shape.query().withChanged(Position).select(read(Position));
 		const counts = [0, 0];
 		let borrow = false;
@@ -189,7 +189,7 @@ describe('Page change filters', () => {
 	it('retains column inference for required and optional watched components', () => {
 		const Position = component({ x: f32 });
 		const Velocity = component({ speed: f32 });
-		const shape = archetype(Position);
+		const shape = prefab().with(Position);
 		const required = shape.query().withChanged(Position).select(read(Position));
 		const watchOnly = shape.query().withChanged(Position).select(Entity);
 		expect(watchOnly.conflictsWith(shape.select(write(Position)))).toBe(true);

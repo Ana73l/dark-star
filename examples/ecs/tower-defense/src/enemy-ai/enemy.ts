@@ -1,4 +1,4 @@
-import { archetype } from '@dark-star/ecs';
+import { prefab } from '@dark-star/ecs';
 import { Point3 } from '@dark-star/geometry3';
 import { Mesh } from '@dark-star/graphics';
 import { Velocity3 } from '@dark-star/kinematics3';
@@ -14,19 +14,23 @@ import { PathId } from './path-id.component';
 import { PathProgress } from './path-progress.component';
 import { WaypointIndex } from './waypoint-index.component';
 
-export const EnemyShape = archetype(
-	Enemy,
-	Point3,
-	Position3,
-	Rotation3,
-	Velocity3,
-	MoveSpeed,
-	Health,
-	Armor,
-	Reward,
-	PathId,
-	PathProgress,
-	WaypointIndex,
-	Mesh
-);
+export const EnemyPrefab = prefab()
+	.with(Enemy)
+	.with(Point3)
+	.with(Position3)
+	.with(Rotation3)
+	.with(Velocity3)
+	.with(MoveSpeed)
+	.with(Health)
+	.with(Armor)
+	.with(Reward)
+	.with(PathId)
+	.with(PathProgress)
+	.with(WaypointIndex)
+	.with(Mesh);
+
+export const enemyFields = [
+	Position3, Rotation3, MoveSpeed, Health, Reward, PathId, PathProgress, WaypointIndex, Mesh
+] as const;
+
 export const ENEMY_HEALTH = 24;

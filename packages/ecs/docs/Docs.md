@@ -9,7 +9,7 @@ See [Getting started](getting-started.md) to create a world and run a movement s
 - [Systems](systems.md). Declare access and order systems.
 - [Queries](queries.md). Match entities and select which data to read or write.
 - [World](world.md). Configure a builder and run the world from application code.
-- [Archetypes](archetypes.md). Spawn and query reusable component sets.
+- [Prefabs](prefabs.md). Spawn entities and their related parts with reusable defaults.
 - [Resources](resources.md). Inject application state and share data across workers.
 - [Multithreading](threading.md). Bootstrap workers and split work across threads.
 - [Relationships](relationships.md). Connect entities, bind query targets, and traverse a hierarchy.

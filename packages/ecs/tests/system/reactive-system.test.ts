@@ -591,7 +591,7 @@ describe('Reactive systems', () => {
 		}
 	});
 
-	it('captures both sides of a cycle and matches the original archetype of a doubly linked source', async () => {
+	it('captures both sides of a cycle and matches the original table of a doubly linked source', async () => {
 		const PartOf = relationship().destroyWithTarget();
 		const Tracks = relationship();
 		const removed = vi.fn();

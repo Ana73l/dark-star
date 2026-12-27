@@ -41,7 +41,7 @@ const controlled = query()
  * `.after(updateCameras).before(renderer.prepare)`.
  *
  * The system resolves all targets before moving any camera so a camera that tracks
- * another camera sees a consistent snapshot regardless of archetype order.
+ * another camera sees a consistent snapshot regardless of table order.
  * The resulting transforms are available to gameplay, culling and drawing
  * even when a world runs without a canvas.
  */

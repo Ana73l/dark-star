@@ -41,7 +41,7 @@ const guide = [
 			},
 			{ slug: 'guides/ecs/queries' },
 			{ slug: 'guides/ecs/world' },
-			{ slug: 'guides/ecs/archetypes' },
+			{ slug: 'guides/ecs/prefabs' },
 			{ slug: 'guides/ecs/resources' },
 			{ slug: 'guides/ecs/threading' },
 			{ slug: 'guides/ecs/relationships' },

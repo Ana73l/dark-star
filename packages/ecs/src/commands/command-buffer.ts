@@ -6,8 +6,10 @@ import type {
 	ComponentRegistry,
 	ComponentWriteData,
 	EntityId,
+	Prefab,
 	Registry,
 	SpawnInitializer,
+	SpawnSelection,
 	SpawnShape
 } from '@dark-star/entities';
 
@@ -34,27 +36,44 @@ export interface EntityCommandBuffer {
 	 * @returns A temporary entity ID for subsequent commands.
 	 */
 	spawn(): EntityId;
+	/** Queues one entity from a component list. The callback receives data views in list order. */
+	spawn<const T extends readonly Component[]>(components: T, initialize?: SpawnInitializer<T>): EntityId;
+
+	/** Queues one complete prefab instance with its declared defaults and returns its root's temporary ID. */
+	spawn(prefab: Prefab): EntityId;
+
 	/**
-	 * Queues one entity with the supplied component shape and optional initialization.
+	 * Initializes selected views immediately and queues the whole instance for the next commit.
 	 *
-	 * @typeParam T - Ordered tuple of component descriptors.
-	 * @param shape - Archetype or ordered component descriptors.
-	 * @param initialize - Optional callback writing initial component values.
-	 * @returns A temporary entity ID for subsequent commands.
+	 * @param prefab - Reusable recipe with optional nested instances.
+	 * @param selection - Root components and related groups selected with `from()`.
+	 * @param initialize - Synchronous callback receiving writable views in selection order.
+	 * @returns The temporary ID of the root. Views are valid only during the callback.
 	 */
-	spawn<const T extends readonly Component[]>(shape: SpawnShape<T>, initialize?: SpawnInitializer<T>): EntityId;
-	/**
-	 * Queues multiple entities with the same shape.
-	 *
-	 * @typeParam T - Ordered tuple of component descriptors.
-	 * @param count - Number of entities to create.
-	 * @param shape - Archetype or ordered component descriptors shared by the batch.
-	 * @param initialize - Optional callback receiving each entity's initial component views and
-	 *   zero-based batch index.
-	 */
+	spawn<T extends readonly Component[], const S extends readonly SpawnSelection<NoInfer<T>>[]>(
+		prefab: Prefab<T>, selection: S, initialize: SpawnInitializer<S>
+	): EntityId;
+
+	/** Queues a batch from a component list. The callback receives the zero-based row index last. */
 	spawn<const T extends readonly Component[]>(
-		count: number, shape: SpawnShape<T>, initialize?: BulkSpawnInitializer<T>
+		count: number, components: T, initialize?: BulkSpawnInitializer<T>
 	): void;
+
+	/** Queues the requested number of independent root instances, each with its own related entities. */
+	spawn(count: number, prefab: Prefab): void;
+
+	/**
+	 * Queues a batch of prefab instances with per-root overrides.
+	 *
+	 * @param count - Number of roots, excluding their related entities.
+	 * @param prefab - Shared recipe for each instance.
+	 * @param selection - Writable root and related views to expose.
+	 * @param initialize - Called once per root after defaults, with its zero-based index last.
+	 */
+	spawn<T extends readonly Component[], const S extends readonly SpawnSelection<NoInfer<T>>[]>(
+		count: number, prefab: Prefab<T>, selection: S, initialize: BulkSpawnInitializer<S>
+	): void;
+
 	/**
 	 * Queues the destruction of an entity and release of its live ID at commit.
 	 *
@@ -108,50 +127,61 @@ abstract class CommandBuffer implements EntityCommandBuffer, Disposable {
 	 * @returns The temporary ID allocated by the stream.
 	 */
 	public spawn(): EntityId;
+	/** Queues one entity from a component list. The callback receives data views in list order. */
+	public spawn<const T extends readonly Component[]>(components: T, initialize?: SpawnInitializer<T>): EntityId;
+
+	/** Queues one complete prefab instance with its declared defaults and returns its root's temporary ID. */
+	public spawn(prefab: Prefab): EntityId;
+
 	/**
-	 * Records one spawned row and its optional initializer data.
+	 * Initializes selected views immediately and queues the whole instance for the next commit.
 	 *
-	 * @typeParam T - Ordered tuple of component descriptors.
-	 * @param shape - The component shape to spawn.
-	 * @param initialize - Optional callback to populate the initial values.
-	 * @returns The temporary ID allocated by the stream.
+	 * @param prefab - Reusable recipe with optional nested instances.
+	 * @param selection - Root components and related groups selected with `from()`.
+	 * @param initialize - Synchronous callback receiving writable views in selection order.
+	 * @returns The temporary ID of the root. Views are valid only during the callback.
 	 */
-	public spawn<const T extends readonly Component[]>(shape: SpawnShape<T>, initialize?: SpawnInitializer<T>): EntityId;
-	/**
-	 * Records a bulk spawn using one component shape and an indexed initializer.
-	 *
-	 * @typeParam T - Ordered tuple of component descriptors.
-	 * @param count - Number of entities to queue.
-	 * @param shape - Shape shared by each entity in the batch.
-	 * @param initialize - Optional callback receiving each row's component views and batch index.
-	 */
+	public spawn<T extends readonly Component[], const S extends readonly SpawnSelection<NoInfer<T>>[]>(
+		prefab: Prefab<T>, selection: S, initialize: SpawnInitializer<S>
+	): EntityId;
+
+	/** Queues a batch from a component list. The callback receives the zero-based row index last. */
 	public spawn<const T extends readonly Component[]>(
-		count: number, shape: SpawnShape<T>, initialize?: BulkSpawnInitializer<T>
+		count: number, components: T, initialize?: BulkSpawnInitializer<T>
 	): void;
+
+	/** Queues the requested number of independent root instances, each with its own related entities. */
+	public spawn(count: number, prefab: Prefab): void;
+
 	/**
-	 * Dispatches the spawn form selected by the caller.
+	 * Queues a batch of prefab instances with per-root overrides.
 	 *
-	 * @throws If a bulk count or shape is invalid.
-	 * @param shapeOrCount - Shape for one entity, a bulk count, or omitted for an empty entity.
-	 * @param shapeOrInitialize - Shape for a bulk spawn or initializer for one entity.
-	 * @param initialize - Optional initializer for the bulk form.
-	 * @returns A temporary ID for one entity, or undefined for the bulk form.
+	 * @param count - Number of roots, excluding their related entities.
+	 * @param prefab - Shared recipe for each instance.
+	 * @param selection - Writable root and related views to expose.
+	 * @param initialize - Called once per root after defaults, with its zero-based index last.
 	 */
+	public spawn<T extends readonly Component[], const S extends readonly SpawnSelection<NoInfer<T>>[]>(
+		count: number, prefab: Prefab<T>, selection: S, initialize: BulkSpawnInitializer<S>
+	): void;
+
 	public spawn(
 		shapeOrCount?: SpawnShape | number,
-		shapeOrInitialize?: SpawnShape | ((...args: any[]) => void),
+		shapeOrInitialize?: SpawnShape | readonly SpawnSelection[] | ((...args: any[]) => void),
+		selectionOrInitialize?: readonly SpawnSelection[] | ((...args: any[]) => void),
 		initialize?: (...args: any[]) => void
 	): EntityId | void {
 		if (typeof shapeOrCount === 'number') {
 			assert(Number.isSafeInteger(shapeOrCount) && shapeOrCount >= 0, 'Invalid spawn count');
 			assert(shapeOrInitialize && typeof shapeOrInitialize !== 'function', 'Bulk spawning requires a shape');
 
-			this.stream.spawnBatch(shapeOrInitialize, shapeOrCount, initialize, true);
+			this.stream.spawnBatch(shapeOrInitialize as SpawnShape, shapeOrCount, selectionOrInitialize, true, initialize);
 			return;
 		}
 
 		if (shapeOrCount) {
-			return this.stream.spawnBatch(shapeOrCount, 1, shapeOrInitialize as ((...args: any[]) => void) | undefined);
+			return this.stream.spawnBatch(shapeOrCount, 1, shapeOrInitialize as readonly SpawnSelection[], false,
+				selectionOrInitialize as (...args: any[]) => void);
 		}
 
 		return this.stream.spawn();

@@ -31,7 +31,7 @@ An application may need to check whether a prop still exists, copy its position,
 | Operation                                   | Use                                                                                                                               |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `registerComponent(component)`              | Register a component. Repeated calls return the component's existing ID.                                                          |
-| `createEntity()`                            | Create an empty entity. Pass a component list or an archetype to set its initial components.                                      |
+| `createEntity()`                            | Create an empty entity. Pass a component list or a prefab to set its initial components.                                      |
 | `exists(entity)`                            | Check whether the entity ID is live.                                                                                              |
 | `hasComponent(entity, component)`           | Check membership for data, tags, or pairs.                                                                                        |
 | `getComponent(entity, component)`           | Get a live view or `null` for a missing entity, missing component, or tag. Pass `true` as the third argument for readonly access. |
@@ -42,6 +42,6 @@ An application may need to check whether a prop still exists, copy its position,
 
 - **Views.** A component view reads directly from the registry's storage, where entities can move when their components change. After structural changes, resolve the view again from the entity ID. Copy field values to save a snapshot.
 - **Identity.** Pass the component itself to preserve TypeScript field inference. Registry-issued component IDs are valid in that registry.
-- **Initialization.** Bulk and single-entity initializers receive writable data views. The [archetype guide](archetypes.md) shows the callback order and lifetime.
+- **Initialization.** Bulk and single-entity initializers receive writable data views. The [prefab guide](prefabs.md) shows the callback order and lifetime.
 
 See [`Registry`](https://ana73l.github.io/dark-star/api/dark-star/entities/classes/registry/) for the full method signatures.

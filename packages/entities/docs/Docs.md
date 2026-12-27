@@ -40,7 +40,7 @@ console.log(position?.x, position?.y); // 12 8
 Three concepts matter when working with the registry:
 
 - **Identity.** An entity ID refers to one live entity in one registry. The ID stays the same when the entity gains or loses components.
-- **Storage.** Entities with the same component set share an archetype table. A component view reads the live data for its row. Copy fields to keep a snapshot.
+- **Storage.** Entities with the same component set share a table. A component view reads the live data for its row. Copy fields to keep a snapshot.
 - **Queries.** A query matches component combinations or relationships. It supports checking a specific ID or iterating matching tables and entities.
 
 ## Explore the library
@@ -50,7 +50,7 @@ Choose the topic that matches the next operation, from defining a prop's compone
 | Topic | Covers |
 | --- | --- |
 | [Components](components.md) | Define fields, tags, and singleton data. |
-| [Archetypes](archetypes.md) | Reuse a component set for individual and bulk creation. |
+| [Prefabs](prefabs.md) | Create entities and their related parts from reusable defaults. |
 | [Registry](registry.md) | Change component membership and manage the lifetime of entities. |
 | [Relationships](relationships.md) | Attach pairs, match targets, and store data on links. |
 | [Queries](queries.md) | Filter entities by component or relationship presence. |

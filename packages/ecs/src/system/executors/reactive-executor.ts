@@ -135,9 +135,9 @@ export class ReactiveExecutor implements Disposable, TableTransitionRecorder {
 	 * Records a single change without creating a one-element batch. The entity
 	 * can move again before delivery, so the queue only retains full IDs.
 	 *
-	 * @param entity - Entity that changed archetypes.
-	 * @param source - Original archetype, absent on spawn.
-	 * @param destination - Resulting archetype, absent on destruction.
+	 * @param entity - Entity that changed tables.
+	 * @param source - Original table, absent on spawn.
+	 * @param destination - Resulting table, absent on destruction.
 	 */
 	public record(entity: EntityId, source?: ReadonlyTable, destination?: ReadonlyTable): void {
 		const matches = this.#matchesFor(source, destination);
@@ -163,7 +163,7 @@ export class ReactiveExecutor implements Disposable, TableTransitionRecorder {
 	 * Records a contiguous group of identical table transitions. A batch that
 	 * matches no enabled systems returns without reading its entity IDs.
 	 *
-	 * @remarks Every row of an archetype has the same relationship pairs. Resolve
+	 * @remarks Every row of a table has the same relationship pairs. Resolve
 	 * the live targets once, then reserve space for exactly the invocations that
 	 * will be queued. Keep entities in registry order and matches in registration
 	 * order so callbacks observe the same sequence as individual transitions.
@@ -171,8 +171,8 @@ export class ReactiveExecutor implements Disposable, TableTransitionRecorder {
 	 * @param ids - Borrowed ID column or registry scratch array.
 	 * @param start - First changed index, inclusive.
 	 * @param end - First index past the changed range.
-	 * @param source - Original archetype, absent on spawn.
-	 * @param destination - Resulting archetype, absent on destruction.
+	 * @param source - Original table, absent on spawn.
+	 * @param destination - Resulting table, absent on destruction.
 	 */
 	public recordBatch(
 		ids: ArrayLike<EntityId>,
@@ -295,7 +295,7 @@ export class ReactiveExecutor implements Disposable, TableTransitionRecorder {
 	/**
 	 * @private
 	 *
-	 * Resolves an archetype transition once, even when no systems match.
+	 * Resolves a table transition once, even when no systems match.
 	 * The absent side of a spawn or destruction uses the reserved table ID.
 	 */
 	#plan(source?: ReadonlyTable, destination?: ReadonlyTable): ReactiveMatch[] {

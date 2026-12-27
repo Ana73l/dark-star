@@ -52,7 +52,7 @@ await world.dispose();
 
 All three tick phases share one schedule. A write conflicts with another read or write of the same data, while two readers can run together. An unrelated sound system in `PostTick` could therefore start alongside `advanceRound` in a world with workers.
 
-The scheduler groups compatible systems into execution stages. Each stage finishes before the next one starts, so independent work can overlap across phase boundaries when it fits in the same stage. The worker executor can also run queries together when it knows they match disjoint tables. If a new archetype makes those queries overlap, it checks their access again and applies the phase order.
+The scheduler groups compatible systems into execution stages. Each stage finishes before the next one starts, so independent work can overlap across phase boundaries when it fits in the same stage. The worker executor can also run queries together when it knows they match disjoint tables. If a new table makes those queries overlap, it checks their access again and applies the phase order.
 
 For dependencies the scheduler cannot see, such as two systems writing to the same external device, use [`system.after()` or `system.before()`](../systems.md#ordering). These dependencies apply even when the systems have no conflicting parameters.
 

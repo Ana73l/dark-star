@@ -82,7 +82,7 @@ export type TableCreatePayload = {
 	 */
 	id: TableId;
 	/**
-	 * Sorted component and pair IDs that comprise the table's archetype.
+	 * Sorted component and pair IDs that comprise the table's component set.
 	 */
 	type: TableType;
 	/**

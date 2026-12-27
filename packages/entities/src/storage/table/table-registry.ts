@@ -232,7 +232,7 @@ export class TableRegistry extends TableComponentIndex implements Disposable {
 	    }
 
 		const pageId = table.pages.length;
-		assert(pageId < TABLE_PAGE_LIMIT, 'Archetype table page limit exceeded');
+		assert(pageId < TABLE_PAGE_LIMIT, 'Table page limit exceeded');
 
 		const page = table.attachPage(pageId, this.#allocateTablePageBuffer(table), this.#trackChanges);
 	    page.inFreeList = true;

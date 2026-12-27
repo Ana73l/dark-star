@@ -208,7 +208,7 @@ export class QueryBuilder<
     }
 
     /**
-     * Returns the three sets used to match archetype tables.
+     * Returns the three sets used to match tables.
      *
      * @returns The required, alternative, and excluded component sets.
      */
@@ -444,7 +444,7 @@ export class QueryBuilder<
 	 * Runs when a matching entity gains a component, including at spawn.
 	 *
 	 * @remarks
-	 * Filters match the resulting archetype. Data components supply a writable
+	 * Filters match the resulting table. Data components supply a writable
 	 * view valid for this invocation. Pairs also supply the target ID after any data.
 	 * Updating an existing component does not count as an addition.
 	 *
@@ -481,7 +481,7 @@ export class QueryBuilder<
 	 * Runs when a matching entity loses a component, including on destruction.
 	 *
 	 * @remarks
-	 * Filters match the original archetype. Removal passes the original entity ID
+	 * Filters match the original table. Removal passes the original entity ID
 	 * and, for a pair, the target ID. The removed data is no longer available.
 	 * Removing a missing component has no effect.
 	 *
@@ -535,7 +535,7 @@ export class QueryBuilder<
 	 *
 	 * Converts a direct relationship condition to a table filter. Graph joins
 	 * depend on other entities, while a structural transition only captures
-	 * the source and destination archetypes of the entity that changed.
+	 * the source and destination tables of the entity that changed.
 	 */
 	#reactive(
 		trigger: ReactiveTrigger,

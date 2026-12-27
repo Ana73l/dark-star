@@ -2,11 +2,13 @@ import { assert, Observable } from '@dark-star/misc';
 
 import { createPair, getIndex, getPairRelationIndex, getPairTargetIndex, isAny, isPair, isWildcard, NIL_ID } from '../id';
 import type { EntityId } from '../id';
-import { archetype, Entity } from '../component';
-import type { Archetype, Component, ComponentData, ComponentId, ComponentWriteData, DataComponent } from '../component';
+import { Entity, isDataComponent } from '../component';
+import type { Component, ComponentData, ComponentId, ComponentWriteData, DataComponent, Prefab } from '../component';
 import { EcsSingleton, isSingletonComponent } from '../component/singleton';
 import { isPairComponent } from '../component/relationship';
 import type { PairComponent } from '../component/relationship';
+import type { SpawnDefinition } from '../component/prefab-layout';
+import { QueryRegistry } from '../query';
 
 import type { ReadonlyTable, Table, TableId } from './table/table';
 import type { TablePage } from './table/table-page';
@@ -21,7 +23,8 @@ import type { TableMap } from './component/component-index';
 import { getComponentEdit, hasComponentEdit } from './component/component-edits';
 import type { ComponentEdits, ComponentEditValue } from './component/component-edits';
 import { PairRegistry } from './component/pair-registry';
-import { QueryRegistry } from '../query';
+import { PrefabPlan } from './prefab-plan';
+import { SpawnSelections, type SpawnSelection } from './spawn-selection';
 import type { BulkSpawnInitializer, SpawnInitializer, SpawnShape } from './spawn-types';
 
 /**
@@ -299,9 +302,10 @@ export interface EntitySpawnBatch {
 	/**
 	 * Ordered component set shared by the spawned entities.
 	 */
-	readonly shape: Archetype;
+	readonly shape: SpawnDefinition;
 	/**
-	 * Component columns in their layout order.
+	 * Component columns in their layout order. An empty array indicates a run of zeroed rows.
+	 * Omit the columns if this source supports only row-by-row reads.
 	 */
 	readonly columns?: readonly (Column<DataComponent> | undefined)[];
 	/**
@@ -316,7 +320,7 @@ export interface EntitySpawnBatch {
 /**
  * @internal
  *
- * Resolved table and component column mapping reused when spawning the same archetype.
+ * Resolved table and component column mapping reused when spawning the same prefab.
  */
 type SpawnPlan = {
 	/**
@@ -344,6 +348,12 @@ type SpawnPlan = {
 	 * Reusable writable component views passed to spawn initializers.
 	 */
 	readonly views: unknown[];
+	/** Pre-resolved default writes for immediate spawns. */
+	readonly defaults?: readonly { column: number; data: ComponentEditValue }[];
+	/** Last explicit selection bound to this plan's reusable argument views. */
+	selection?: readonly number[];
+	/** Table column indices in initializer argument order. */
+	selectedColumns?: readonly number[];
 };
 
 /**
@@ -354,7 +364,7 @@ type SpawnPlan = {
  */
 type EditedSpawn = {
 	readonly batch: EntitySpawnBatch;
-	readonly plan: SpawnPlan;
+	readonly plan?: SpawnPlan;
 };
 
 /**
@@ -565,9 +575,15 @@ export class Registry implements Disposable, RegistryView {
 	/**
 	 * @private
 	 *
-	 * Cached spawn layouts keyed by archetype descriptor identity.
+	 * Cached spawn layouts keyed by spawn descriptor identity.
 	 */
-	#spawnPlans = new WeakMap<Archetype, SpawnPlan>();
+	#spawnPlans = new WeakMap<SpawnDefinition, SpawnPlan>();
+
+	/** @private Prevalidated view order for each reusable descriptor. */
+	readonly #selections = new SpawnSelections();
+
+	/** @private Per-world endpoint IDs and reusable scratch rows for nested prefabs. */
+	#hierarchies = new WeakMap<SpawnDefinition, PrefabPlan>();
 	/**
 	 * @private
 	 *
@@ -844,42 +860,49 @@ export class Registry implements Disposable, RegistryView {
 	 * @throws When a singleton component is added to the wrong entity id.
 	 */
 	public createEntity(components?: readonly (Component | ComponentId)[]): EntityId;
+	/** Creates one entity from a component list. The callback receives data views in list order. */
+	public createEntity<const T extends readonly Component[]>(components: T, initialize?: SpawnInitializer<T>): EntityId;
+
+	/** Creates one complete prefab instance with its declared defaults and returns its root's live ID. */
+	public createEntity(prefab: Prefab): EntityId;
+
 	/**
-	 * Creates one entity with the supplied component shape and optional initial values.
+	 * Initializes the selected views with their defaults and creates the entire instance
+	 * when the callback completes. A failed initializer leaves no partial hierarchy.
 	 *
-	 * @typeParam T - Ordered tuple of component descriptors.
-	 * @param shape - Ordered component descriptors or a reusable archetype.
-	 * @param initialize - Optional initializer called with writable data component views in shape
-	 *   order.
-	 * @returns The live entity ID.
+	 * @param prefab - Reusable recipe with optional nested instances.
+	 * @param selection - Root components and related groups selected with `from()`.
+	 * @param initialize - Synchronous callback receiving writable views in selection order.
+	 * @returns The live ID of the root. Views are valid only during the callback.
 	 */
-	public createEntity<const T extends readonly Component[]>(
-		shape: SpawnShape<T>, initialize?: SpawnInitializer<T>
+	public createEntity<T extends readonly Component[], const S extends readonly SpawnSelection<NoInfer<T>>[]>(
+		prefab: Prefab<T>, selection: S, initialize: SpawnInitializer<S>
 	): EntityId;
-	/**
-	 * Creates a batch of entities in one archetype and initializes each row if requested.
-	 *
-	 * @typeParam T - Ordered tuple of component descriptors.
-	 * @param count - Number of entities to create.
-	 * @param shape - Ordered descriptors or a reusable archetype shared by the batch.
-	 * @param initialize - Optional callback receiving writable component views and a zero-based
-	 *   batch index.
-	 */
+
+	/** Creates a batch from a component list. The callback receives the zero-based row index last. */
 	public createEntity<const T extends readonly Component[]>(
-		count: number, shape: SpawnShape<T>, initialize?: BulkSpawnInitializer<T>
+		count: number, components: T, initialize?: BulkSpawnInitializer<T>
 	): void;
+
+	/** Creates the requested number of independent root instances, each with its own related entities. */
+	public createEntity(count: number, prefab: Prefab): void;
+
 	/**
-	 * Dispatches empty, single-shape, and bulk creation to the registry's storage path.
+	 * Creates a batch of prefab instances with per-root overrides.
 	 *
-	 * @param shapeOrCount - Component shape for one entity, the number of rows for a batch, or
-	 *   omitted for an empty entity.
-	 * @param shapeOrInitialize - Shape for the bulk form or initializer for the single-entity form.
-	 * @param initialize - Initializer for the bulk form.
-	 * @returns A live ID for a single entity, or undefined for the bulk form.
+	 * @param count - Number of roots, excluding their related entities.
+	 * @param prefab - Shared recipe for each instance.
+	 * @param selection - Writable root and related views to expose.
+	 * @param initialize - Called once per root after defaults, with its zero-based index last.
 	 */
+	public createEntity<T extends readonly Component[], const S extends readonly SpawnSelection<NoInfer<T>>[]>(
+		count: number, prefab: Prefab<T>, selection: S, initialize: BulkSpawnInitializer<S>
+	): void;
+
 	public createEntity(
-		shapeOrCount: readonly (Component | ComponentId)[] | Archetype | number = this.#emptyComponents,
-		shapeOrInitialize?: SpawnShape | ((...args: any[]) => void),
+		shapeOrCount: readonly (Component | ComponentId)[] | Prefab | number = this.#emptyComponents,
+		shapeOrInitialize?: SpawnShape | readonly SpawnSelection[] | ((...args: any[]) => void),
+		selectionOrInitialize?: readonly SpawnSelection[] | ((...args: any[]) => void),
 		initialize?: (...args: any[]) => void
 	): EntityId | void {
 		assert(!this.#initializingSpawn, 'Cannot change entity structure from a spawn initializer');
@@ -887,19 +910,23 @@ export class Registry implements Disposable, RegistryView {
 		if (typeof shapeOrCount === 'number') {
 			assert(Number.isSafeInteger(shapeOrCount) && shapeOrCount >= 0, 'Invalid spawn count');
 			assert(shapeOrInitialize && typeof shapeOrInitialize !== 'function', 'Bulk creation requires a shape');
-
-			if (shapeOrCount > 0) {
-				const shape = 'components' in shapeOrInitialize ? shapeOrInitialize : archetype(...shapeOrInitialize);
-				this.#insertSpawns(shape, initialize, shapeOrCount);
+			if ('layout' in shapeOrInitialize) {
+				this.#createPrefab(shapeOrInitialize, selectionOrInitialize, initialize, shapeOrCount);
+			} else if (shapeOrCount > 0) {
+				assert(!initialize && (!selectionOrInitialize || typeof selectionOrInitialize === 'function'),
+					'Expected a component list and an optional initializer');
+				this.#insertSpawns({ components: shapeOrInitialize as readonly Component[] }, selectionOrInitialize, shapeOrCount);
 			}
 
 			return;
 		}
 
-		if ('components' in shapeOrCount || typeof shapeOrInitialize === 'function') {
-			const shape = 'components' in shapeOrCount ? shapeOrCount : archetype(...shapeOrCount as readonly Component[]);
-
-			return this.#insertSpawns(shape, typeof shapeOrInitialize === 'function' ? shapeOrInitialize : undefined);
+		if ('layout' in shapeOrCount) {
+			return this.#createPrefab(shapeOrCount, shapeOrInitialize as readonly SpawnSelection[],
+				selectionOrInitialize as (...args: any[]) => void);
+		}
+		if (typeof shapeOrInitialize === 'function') {
+			return this.#insertSpawns({ components: shapeOrCount as readonly Component[] }, shapeOrInitialize);
 		}
 
 		const components = shapeOrCount;
@@ -1543,6 +1570,7 @@ export class Registry implements Disposable, RegistryView {
 		assert(!this.#initializingSpawn, 'Cannot dispose the registry from a spawn initializer');
 
 		this.#spawnPlans = new WeakMap();
+		this.#hierarchies = new WeakMap();
 		this.#creationIds.length = 0;
 		this.#pageEdits.ids.length = 0;
 		this.#pageEdits.rows.length = 0;
@@ -1685,19 +1713,40 @@ export class Registry implements Disposable, RegistryView {
 	/**
 	 * @private
 	 *
-	 * Resolves an archetype to the table and data columns used by its spawn initializers.
+	 * Resolves the selected writable views once per call, before reserving any IDs.
+	 * Flat and nested recipes share the public single and batch overloads.
+	 */
+	#createPrefab(
+		prefab: Prefab, selection?: readonly SpawnSelection[] | ((...args: any[]) => void),
+		initialize?: (...args: any[]) => void, count?: number
+	): EntityId {
+		const shape = prefab.layout;
+		let indices: readonly number[] | undefined;
+		if (selection || initialize) {
+			assert(Array.isArray(selection) && typeof initialize === 'function',
+				'Prefab initialization requires a selection and callback');
+			indices = this.#selections.resolve(shape, selection);
+		}
+
+		return count === 0 ? NIL_ID : this.#insertSpawns(shape, initialize, count, undefined, indices);
+	}
+
+	/**
+	 * @private
+	 *
+	 * Resolves a spawn definition to the table and data columns used by its spawn initializers.
 	 *
 	 * @param shape - Ordered component set shared by the spawned entities.
-	 * @returns The cached plan for the archetype in this registry.
+	 * @returns The cached plan for the spawn definition in this registry.
 	 */
-	#spawnPlan(shape: Archetype): SpawnPlan {
+	#spawnPlan(shape: SpawnDefinition): SpawnPlan {
 		const cached = this.#spawnPlans.get(shape);
 		if (cached) {
 			return cached;
 		}
 
 		const ids = this.resolveComponentIds(shape.components);
-		assert(new Set(ids).size === ids.length, 'An archetype cannot contain duplicate components');
+		assert(new Set(ids).size === ids.length, 'A spawn definition cannot contain duplicate components');
 
 		const table = this.#tables.getOrCreateTable(ids);
 		let superseded: SpawnPlan['superseded'];
@@ -1714,7 +1763,9 @@ export class Registry implements Disposable, RegistryView {
 			return column;
 		});
 
+		const defaults = shape.defaults?.flatMap((data, i) => data ? [{ column: columns[i], data }] : []);
 		const plan: SpawnPlan = {
+			defaults,
 			table,
 			ids,
 			columns,
@@ -1737,23 +1788,36 @@ export class Registry implements Disposable, RegistryView {
 	 * Creates a run of rows from an initializer or a replayed batch, applying edits to reserved
 	 * spawns where needed.
 	 *
-	 * @param shape - Archetype to instantiate.
+	 * @param shape - Spawn definition to instantiate.
 	 * @param source - Direct initializer or staged spawn batch.
-	 * @param count - Number of entities to insert.
+	 * @param count - Number of root instances to insert.
 	 * @param edits - Optional edits targeting temporary IDs in the batch.
+	 * @param selection - Column offsets in the order requested by a prefab initializer.
 	 * @returns The last live ID placed by the insertion.
 	 */
 	#insertSpawns(
-		shape: Archetype,
+		shape: SpawnDefinition,
 		source?: ((...args: any[]) => void) | EntitySpawnBatch,
 		count?: number,
-		edits?: ReadonlyMap<EntityId, EntityEdit>
+		edits?: ReadonlyMap<EntityId, EntityEdit>,
+		selection?: readonly number[]
 	): EntityId {
 		const initialize = typeof source === 'function' ? source : undefined;
 		const batch = typeof source === 'function' ? undefined : source;
+		if (shape.nodes) {
+			return this.#insertHierarchies(shape, count, batch, edits, initialize, selection);
+		}
+
 		const rows = count ?? 1;
 		let key = edits?.size ? batch?.first : undefined;
 		let plan = batch ? undefined : this.#spawnPlan(shape);
+		if (plan && selection && plan.selection !== selection) {
+			const { columns: mapping } = plan;
+			plan.views.length = 0;
+			plan.selection = selection;
+			plan.selectedColumns = selection.map(index => mapping[index]);
+		}
+
 		let edited: EditedSpawn | undefined;
 		let page: TablePage | undefined;
 		let id: EntityId = NIL_ID;
@@ -1792,6 +1856,14 @@ export class Registry implements Disposable, RegistryView {
 					page = this.#tables.findOrCreateAvailablePage(table);
 				}
 
+				if (!batch && plan.defaults) {
+					const defaults = plan.defaults;
+					for (let j = 0, length = defaults.length; j < length; j++) {
+						const { column, data } = defaults[j];
+						page.columns[column].set(page.count, data!);
+					}
+				}
+
 				if (initialize) {
 					this.#initializeSpawn(plan, page, initialize, count === undefined ? undefined : i);
 				} else if (batch) {
@@ -1800,12 +1872,157 @@ export class Registry implements Disposable, RegistryView {
 
 				this.#placeEntityInPage(id, table, page);
 			} catch (error) {
+				if (!batch && page && !page.full) {
+					this.#zeroSpawnRow(page, page.count);
+				}
 				this.#entities.releaseId(id);
 				throw error;
 			}
 		}
 
 		return id;
+	}
+
+	/**
+	 * @private
+	 *
+	 * Inserts trees from immediate calls or staged command rows. Only the root has a
+	 * temporary ID, so a pending edit can reserve the entire tree until that edit is
+	 * resolved. A cancelled root never leaves orphaned parts behind.
+	 */
+	#insertHierarchies(
+		shape: SpawnDefinition, count: number | undefined, batch?: EntitySpawnBatch,
+		edits?: ReadonlyMap<EntityId, EntityEdit>, initialize?: (...args: any[]) => void, selection?: readonly number[]
+	): EntityId {
+		let plan = this.#hierarchies.get(shape);
+		if (!plan) {
+			plan = new PrefabPlan(this, shape);
+			this.#hierarchies.set(shape, plan);
+		}
+
+		const rows = count ?? 1;
+		let root: EntityId = NIL_ID;
+		let key = edits?.size ? batch?.first : undefined;
+		for (let i = 0; i < rows; i++) {
+			if (key !== undefined) {
+				const tempId = key--;
+				const edit = edits!.get(tempId);
+				if (edit) {
+					this.#reservedIds.set(tempId, this.#entities.acquireId());
+					if (!edit.destroy) {
+						this.#editedSpawns.set(tempId, { batch: batch! });
+					}
+					continue;
+				}
+			}
+
+			let values = batch?.read(i);
+			if (initialize) {
+				this.#initializingSpawn = true;
+				try {
+					values = plan.initialize(selection!, initialize, count === undefined ? undefined : i);
+				} finally {
+					this.#initializingSpawn = false;
+				}
+			}
+			root = this.#placeHierarchy(shape, plan, values);
+		}
+
+		return root;
+	}
+
+	/**
+	 * @private
+	 *
+	 * Places each endpoint directly into its final table. Every link targets an earlier
+	 * live entity in this instance. This allows pair registration without constructing
+	 * transient pair descriptors or moving an entity a second time to attach its links.
+	 * Reactive systems consume the recorded transitions after the entire commit.
+	 */
+	#placeHierarchy(
+		shape: SpawnDefinition, plan: PrefabPlan, values?: readonly ComponentEditValue[],
+		key?: EntityId, attach?: ComponentEdits, detach?: ComponentEdits
+	): EntityId {
+		const { nodes, components, entities } = plan;
+		const root = shape.root!;
+		const reserved = key === undefined ? undefined : this.#reservedIds.get(key);
+		let placed = 0;
+		try {
+			const count = nodes.length;
+			for (; placed < count; placed++) {
+				const node = nodes[placed];
+				const { ids, targets, start } = node;
+				const linkCount = targets.length;
+				for (let i = 0; i < linkCount; i++) {
+					const slot = ids.length - linkCount + i;
+					const target = entities[targets[i]];
+					const pair = createPair(components[start + slot], target);
+					const relation = shape.components[start + slot];
+					if (isDataComponent(relation)) {
+						this.#components.registerPairDataComponent(pair, relation);
+					}
+					this.#tables.ensureComponentEntry(pair);
+					this.#pairs.registerTargetPair(pair, target);
+					ids[slot] = pair;
+				}
+
+				let table = node.table;
+				if (!table) {
+					table = this.#tables.getOrCreateTable(ids);
+					if (linkCount === 0) {
+						node.table = table;
+					}
+				}
+
+				const edits = placed === root ? attach : undefined;
+				if (edits) {
+					table = this.#resolveEditedTable(table, edits, detach ?? this.#emptyComponentEdits);
+				}
+				let page = this.#tables.findOrCreateAvailablePage(table);
+				while (page.full) {
+					page = this.#tables.findOrCreateAvailablePage(table);
+				}
+				const id = placed === root && reserved !== undefined ? reserved : this.#entities.acquireId();
+				try {
+					if (edits) {
+						for (const component of table.type) {
+							this.#assertSingletonTarget(id, component);
+						}
+					}
+					for (let i = 0, length = ids.length; i < length; i++) {
+						const data = values?.[start + i] ?? shape.defaults?.[start + i];
+						if (data && !(edits && hasComponentEdit(edits, ids[i]))) {
+							const column = this.#tables.getComponentColumnIndex(ids[i], table.id);
+							if (column > 0) {
+								page.columns[column].set(page.count, data);
+							}
+						}
+					}
+					if (edits) {
+						this.#writeAttachments(table, page, page.count, edits);
+					}
+					this.#placeEntityInPage(id, table, page);
+					entities[placed] = id;
+				} catch (error) {
+					this.#zeroSpawnRow(page, page.count);
+					if (id !== reserved) {
+						this.#entities.releaseId(id);
+					}
+					throw error;
+				}
+			}
+		} catch (error) {
+			if (key !== undefined && placed > root) {
+				// Destruction below releases the root. The commit must not release its ID again.
+				this.#reservedIds.delete(key);
+			}
+			while (placed > 0) {
+				this.destroyEntity(entities[--placed]);
+			}
+			throw error;
+		}
+
+		return entities[root];
 	}
 
 	/**
@@ -1931,8 +2148,11 @@ export class Registry implements Disposable, RegistryView {
 	 * @param initialize - Callback writing values before the row is made live.
 	 * @param index - Optional batch index supplied after the component views.
 	 */
-	#initializeSpawn(plan: SpawnPlan, page: TablePage, initialize: (...args: any[]) => void, index?: number): void {
-		const { columns, views, superseded } = plan;
+	#initializeSpawn(
+		plan: SpawnPlan, page: TablePage, initialize: (...args: any[]) => void, index?: number
+	): void {
+		const { views, superseded } = plan;
+		const columns = plan.selectedColumns ?? plan.columns;
 		const row = page.count;
 		let arg = 0;
 		this.#initializingSpawn = true;
@@ -1962,11 +2182,10 @@ export class Registry implements Disposable, RegistryView {
 				views[arg++] = index;
 			}
 
-			views.length = arg;
+			if (views.length !== arg) {
+				views.length = arg;
+			}
 			initialize(...views);
-		} catch (error) {
-			this.#zeroSpawnRow(page, row);
-			throw error;
 		} finally {
 			this.#initializingSpawn = false;
 		}
@@ -1987,7 +2206,14 @@ export class Registry implements Disposable, RegistryView {
 		id: EntityId, key: EntityId, spawn: EditedSpawn,
 		attach: ComponentEdits, detach: ComponentEdits = this.#emptyComponentEdits
 	): void {
-		const { batch, plan } = spawn;
+		const batch = spawn.batch;
+		if (batch.shape.nodes) {
+			const plan = this.#hierarchies.get(batch.shape)!;
+			this.#placeHierarchy(batch.shape, plan, batch.read(Number(batch.first - key)), key, attach, detach);
+			return;
+		}
+
+		const plan = spawn.plan!;
 		let source = plan.table;
 		if (this.#invalidatedPairs.size > 0) {
 			for (const pair of plan.table.type) {
@@ -2218,7 +2444,7 @@ export class Registry implements Disposable, RegistryView {
 	/**
 	 * @private
 	 *
-	 * Coalesces consecutive destructions from the same archetype before releasing
+	 * Coalesces consecutive destructions from the same table before releasing
 	 * their IDs. The page compaction order can differ from the original command
 	 * order when a run crosses several tables or revisits an earlier page.
 	 *
@@ -2899,7 +3125,7 @@ export class Registry implements Disposable, RegistryView {
 	 * The caller owns transition delivery for the individual row or its enclosing batch.
 	 *
 	 * @param id - Full entity ID assigned to this row.
-	 * @param table - Destination archetype.
+	 * @param table - Destination table.
 	 * @param page - Page with a free row.
 	 * @returns The new row index in the destination page.
 	 */

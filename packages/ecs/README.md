@@ -49,6 +49,7 @@ await world.tick();
 
 ## Documentation
 
+- [Prefabs](https://ana73l.github.io/dark-star/guides/ecs/prefabs/)
 - [Getting started](https://ana73l.github.io/dark-star/guides/ecs/)
 - [System phases](https://ana73l.github.io/dark-star/guides/ecs/systems/phases/)
 - [Reactive systems](https://ana73l.github.io/dark-star/guides/ecs/systems/reactive/)

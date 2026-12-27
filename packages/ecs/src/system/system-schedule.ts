@@ -364,7 +364,7 @@ export const buildExecutionStages = (
  * @internal
  *
  * Captures the phase topology once for a pooled executor. Only the matching
- * table sets change when new archetypes invalidate the execution stages.
+ * table sets change when new tables invalidate the execution stages.
  *
  * @param systems - Systems in worker registration order.
  * @param phases - Assignments from the world builder.

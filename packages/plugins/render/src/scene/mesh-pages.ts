@@ -347,7 +347,7 @@ export class MeshPages {
 	}
 
 	/**
-	 * A model can occur in several archetypes, as a LOD, or under multiple asset IDs.
+	 * A model can occur in several tables, as a LOD, or under multiple asset IDs.
 	 * Union their fields so a camera change never changes the packed vertex format.
 	 * Revisit page asset sets only when references or model readiness change.
 	 */

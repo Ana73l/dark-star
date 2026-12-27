@@ -80,7 +80,7 @@ const createWorld = async (registry: Registry, pool: MockThreadPool | null, reso
 };
 
 describe('PooledExecutor', () => {
-	it('restores phase ordering when a new archetype makes two queries overlap', async () => {
+	it('restores phase ordering when a new table makes two queries overlap', async () => {
 		using registry = new Registry({ useSharedBuffer: true });
 		const Moving = tag();
 		const Visible = tag();

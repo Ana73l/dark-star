@@ -54,7 +54,7 @@ export class ReactiveBinding {
 	readonly #component: ComponentId;
 	/** @private Relation index shared by all concrete targets of the watched pair. */
 	readonly #relation?: number;
-	/** @private Whether the destination supplies the matching archetype. */
+	/** @private Whether the destination supplies the matching table. */
 	readonly #added: boolean;
 	/** @private Synchronous callback shared by the descriptor's world-local bindings. */
 	readonly #invoke: ReactiveSystem['fn'];
@@ -132,8 +132,8 @@ export class ReactiveBinding {
 	 * Appends the changes for a previously unseen table transition. Matching
 	 * the filter alone cannot trigger a callback if the component was retained.
 	 *
-	 * @param source - Original archetype, absent on spawn.
-	 * @param destination - Resulting archetype, absent on destruction.
+	 * @param source - Original table, absent on spawn.
+	 * @param destination - Resulting table, absent on destruction.
 	 * @param matches - Cached invocations in system registration order.
 	 */
 	public match(source: ReadonlyTable | undefined, destination: ReadonlyTable | undefined, matches: ReactiveMatch[]): void {

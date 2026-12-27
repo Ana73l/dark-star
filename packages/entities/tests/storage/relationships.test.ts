@@ -5,7 +5,6 @@ import {
 	Registry,
 	TABLE_PAGE_BUFFER_SIZE,
 	WILDCARD_ID,
-	archetype,
 	component,
 	createPair,
 	getIndex,
@@ -264,7 +263,7 @@ describe('Exclusive relationships', () => {
 		registry.registerComponent(Item);
 		const a = registry.createEntity();
 		const b = registry.createEntity();
-		const shape = archetype(Owner(b), Mark, Item, Owner(a));
+		const shape = [Owner(b), Mark, Item, Owner(a)] as const;
 		registry.createEntity(3, shape, (discarded, item, owner, index) => {
 			expect(discarded.rank).toBe(0);
 			discarded.rank = 99;
@@ -467,7 +466,7 @@ describe('Relationship page capacity', () => {
 		registry.registerComponent(Owner);
 		registry.registerComponent(Value);
 		const parent = registry.createEntity();
-		const shape = archetype(Owner(parent), Parent(parent), Value);
+		const shape = [Owner(parent), Parent(parent), Value] as const;
 		const first = registry.createEntity(shape);
 		registry.createEntity(4, shape, (owner, value, index) => {
 			owner.rank = index;

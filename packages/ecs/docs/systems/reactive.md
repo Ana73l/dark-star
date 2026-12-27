@@ -61,7 +61,7 @@ The watched component determines when the callback can run. Filters narrow down 
 | Change a field or attach new data to an existing `Health` | No, the component stayed attached. |
 | Attach and detach a previously missing `Health` in one command batch | No, the combined edit leaves it absent. |
 
-An addition checks the **resulting archetype**, while a removal checks the **previous archetype**. If an enemy loses both `Enemy` and `Health` in one edit, `query().with(Enemy).removed(Health, callback)` still matches.
+An addition checks the **resulting component set**, while a removal checks the **previous component set**. If an enemy loses both `Enemy` and `Health` in one edit, `query().with(Enemy).removed(Health, callback)` still matches.
 
 Use `with()`, `withAny()` and `without()` for component and direct pair filters. Graph joins and multi-hop traversal require a separate selector. Page change filters such as `withChanged()` belong to scheduled queries because they track writes between observations.
 

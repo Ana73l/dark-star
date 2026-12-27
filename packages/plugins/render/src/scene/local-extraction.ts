@@ -21,7 +21,7 @@ const MIN_CAPACITY = 16;
 /**
  * Compare the cost of touching changed pages with rebuilding a camera's packed rows.
  *
- * A partial index can omit entire archetypes. Count every uncovered row as a
+ * A partial index can omit entire tables. Count every uncovered row as a
  * candidate, including pages whose membership or mesh padding has changed.
  * Distinct entry and exit thresholds keep small camera movements from repeatedly
  * discarding the incremental slot map.

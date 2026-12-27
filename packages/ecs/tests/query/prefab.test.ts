@@ -1,19 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { Archetype as BaseArchetype } from '@dark-star/entities';
-import { Archetype, Entity, QuerySelector, archetype, component, createWorld, f32, read, system, tag, write } from '@dark-star/ecs';
+import { Prefab as BasePrefab } from '@dark-star/entities';
+import { Prefab, Entity, QuerySelector, prefab, component, createWorld, f32, read, system, tag, write } from '@dark-star/ecs';
 
-describe('Archetype selectors', () => {
+describe('Prefab selectors', () => {
 	it('matches the base shape and all tables with extra components', async () => {
 		const Position = component({ x: f32 });
 		const ProjectileTag = tag();
 		const Effect = tag();
 		const Damage = component({ amount: f32 });
-		const Projectile = archetype(Position, ProjectileTag);
-		const Bullet = Projectile.extend(Damage);
+		const Projectile = prefab().with(Position).with(ProjectileTag);
+		const Bullet = Projectile.with(Damage);
 
-		expect(Bullet).toBeInstanceOf(Archetype);
-		expect(Bullet).toBeInstanceOf(BaseArchetype);
-		expect(Bullet.extend).toBe(Projectile.extend);
+		expect(Bullet).toBeInstanceOf(Prefab);
+		expect(Bullet).toBeInstanceOf(BasePrefab);
+		expect(Bullet.with).toBe(Projectile.with);
 		expect(Bullet.select).toBe(Projectile.select);
 
 		const projectiles = Projectile.select(write(Position));
@@ -44,7 +44,7 @@ describe('Archetype selectors', () => {
 		try {
 			const { registry } = world;
 			const projectile = registry.createEntity(Projectile);
-			const bullet = registry.createEntity(Bullet, (position, damage) => {
+			const bullet = registry.createEntity(Bullet, [Position, Damage], (position, damage) => {
 				position.x = 10;
 				damage.amount = 2;
 			});

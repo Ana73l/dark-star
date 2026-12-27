@@ -1,11 +1,11 @@
 {
     "name": "@dark-star/entities",
     "version": "0.0.1",
-    "description": "High-performance entity/component storage with archetypes, queries, and table/page layout.",
+    "description": "High-performance entity/component storage with prefabs, queries, and table/page layout.",
     "author": "ana73l",
     "keywords": [
         "entities",
-        "archetype",
+        "prefab",
         "storage",
         "soa",
         "aos",

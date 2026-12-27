@@ -7,7 +7,7 @@ import { BattlefieldMeshes } from '../scene/battlefield-meshes.singleton';
 
 import { applyGoalDamage } from './apply-goal-damage.system';
 import { WaveConfig } from './wave-config.component';
-import { ENEMY_HEALTH, EnemyShape } from './enemy';
+import { ENEMY_HEALTH, EnemyPrefab, enemyFields } from './enemy';
 import { CAMPAIGN_LANES, ENEMY_SPEED, getPath, PATH_COUNT } from './path-data';
 import { NEXT_WAVE_DELAY, WAVES } from './waves';
 
@@ -69,8 +69,8 @@ export const spawnWave = system(
 		if (!stress) {
 			config.remaining -= count;
 		}
-		commands.spawn(count, EnemyShape, (
-			position, rotation, velocity, speed, health, armor, reward, path, progress, waypoint, mesh, index
+		commands.spawn(count, EnemyPrefab, enemyFields, (
+			position, rotation, speed, health, reward, path, progress, waypoint, mesh, index
 		) => {
 			const offset = (first + index) % lanes;
 			const lane = stress ? offset : PATH_COUNT + Math.floor((CAMPAIGN_LANES - lanes) / 2) + offset;
@@ -83,10 +83,8 @@ export const spawnWave = system(
 			rotation.y = to.rotation.y;
 			rotation.z = to.rotation.z;
 			rotation.w = to.rotation.w;
-			velocity.x = velocity.y = velocity.z = 0;
 			speed.value = moveSpeed;
 			health.current = health.max = maxHealth;
-			armor.value = 0;
 			reward.value = stress ? 2 : 9;
 			path.value = lane;
 			progress.value = 0;

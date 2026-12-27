@@ -1,12 +1,12 @@
 import { assert } from '@dark-star/misc';
 import {
-	archetype, buildColumnLayout, calculatePageBufferSize, createColumn,
+	buildColumnLayout, calculatePageBufferSize, createColumn,
 	isAoSComponent, isDataComponent, isEntityComponent, isPairComponent, NIL_ID, SoAColumn
 } from '@dark-star/entities';
-import type { Archetype, Column, Component, DataComponent, EntityId } from '@dark-star/entities';
+import type { Column, DataComponent, EntityId, SpawnDefinition } from '@dark-star/entities';
 import type { ComponentEditValue, EntitySpawnBatch } from '@dark-star/entities/internal';
 
-import { COMPONENT_BYTES, decodeComponent, encodeComponent } from './component-packet';
+import { decodeDefinition, definitionBytes, encodeDefinition } from './spawn-packet';
 import { MAX_COMMAND_BYTES, type ComponentResolver } from './command-types';
 
 /**
@@ -14,9 +14,30 @@ import { MAX_COMMAND_BYTES, type ComponentResolver } from './command-types';
  *
  * Initializes one staged entity through writable component views.
  *
- * @param args - Views in shape order, followed by the index for bulk initialization.
+ * @param args - Views in the requested order, followed by the index for bulk initialization.
  */
 type Initializer = (...args: any[]) => void;
+
+/**
+ * @internal
+ *
+ * Broadcasts scalar defaults across a contiguous range in native typed-array code.
+ * Fixed-width strings need the column encoder to handle padding and truncation.
+ */
+const fillDefaults = (column: SoAColumn<any>, data: NonNullable<ComponentEditValue>, start: number, end: number): void => {
+	for (const name in column.component.schema) {
+		const value = data[name];
+		if (typeof value === 'string') {
+			for (let row = start; row < end; row++) {
+				column.set(row, data);
+			}
+			return;
+		}
+		if (value !== undefined) {
+			column.arrays[name].fill(value as never, start, end);
+		}
+	}
+};
 
 /**
  * @internal
@@ -70,9 +91,9 @@ export class SpawnLayout {
 	 *
 	 * @param shape - Shape described by the layout.
 	 */
-	constructor(shape: Archetype) {
+	constructor(shape: SpawnDefinition) {
 		let stride = 0;
-		for (let i = 0; i < shape.components.length; i++) {
+		for (let i = 0, count = shape.components.length; i < count; i++) {
 			const component = shape.components[i];
 			const data = isPairComponent(component) ? component.dataComponent : component;
 			if (!isDataComponent(data) || isEntityComponent(data)) {
@@ -143,6 +164,14 @@ export class SpawnLayout {
  */
 export class SpawnBatch implements EntitySpawnBatch {
 	/**
+	 * @private
+	 *
+	 * A batch without defaults or an initializer still supports bulk placement.
+	 * Passing zero columns lets the registry publish a page of zeroed rows at once.
+	 */
+	static readonly #emptyColumns: readonly [] = [];
+
+	/**
 	 * First member or position of the active range.
 	 */
 	public first = -1n;
@@ -155,7 +184,7 @@ export class SpawnBatch implements EntitySpawnBatch {
 	 *
 	 * Ordered component set shared by the spawned entities.
 	 */
-	#shape?: Archetype;
+	#shape?: SpawnDefinition;
 	/**
 	 * @private
 	 *
@@ -184,9 +213,9 @@ export class SpawnBatch implements EntitySpawnBatch {
 	/**
 	 * Exposes the common shape of all rows in this batch.
 	 *
-	 * @returns The archetype shared by the rows.
+	 * @returns The spawn definition shared by the rows.
 	 */
-	public get shape(): Archetype {
+	public get shape(): SpawnDefinition {
 		return this.#shape!;
 	}
 
@@ -211,20 +240,20 @@ export class SpawnBatch implements EntitySpawnBatch {
 	/**
 	 * Exposes the staged columns aligned with the shape's components.
 	 *
-	 * @returns The initialized columns, or undefined for a batch without initializer data.
+	 * @returns Initialized columns, or an empty list when the destination rows already have the required zero values.
 	 */
-	public get columns(): readonly (Column<DataComponent> | undefined)[] | undefined {
-		return this.byteLength > 0 ? this.#storage?.columns : undefined;
+	public get columns(): readonly (Column<DataComponent> | undefined)[] {
+		return this.byteLength > 0 ? this.#storage!.columns : SpawnBatch.#emptyColumns;
 	}
 
 	/**
 	 * Prepares a batch for reuse with a new shape and temporary ID range.
 	 *
-	 * @param shape - Archetype used for all rows.
+	 * @param shape - Spawn definition used for all rows.
 	 * @param first - First temporary ID in the range.
 	 * @param layout - Optional staging layout for initialized rows.
 	 */
-	public reset(shape: Archetype, first: EntityId, layout?: SpawnLayout): void {
+	public reset(shape: SpawnDefinition, first: EntityId, layout?: SpawnLayout): void {
 		this.#shape = shape;
 		this.first = first;
 		this.#layout = layout;
@@ -237,24 +266,53 @@ export class SpawnBatch implements EntitySpawnBatch {
 	 * @param count - Number of rows to append.
 	 * @param initialize - Optional callback that writes to row views.
 	 * @param bulk - Whether the initializer receives the zero-based batch index.
+	 * @param selection - Prevalidated view offsets, or all writable columns for a component list.
 	 */
-	public append(count: number, initialize?: Initializer, bulk = false): void {
+	public append(count: number, initialize?: Initializer, bulk = false, selection?: readonly number[]): void {
 		const layout = this.#layout;
-		if (!layout || !initialize) {
+		if (!layout) {
 			this.count += count;
 			return;
 		}
 
 		const { columns } = this.#ensureCapacity(this.count + count, layout);
-		for (const index of layout.indices) {
-			columns[index]!.clear(this.count, count);
+		const defaults = this.shape.defaults;
+		const end = this.count + count;
+		for (let i = 0, length = layout.indices.length; i < length; i++) {
+			const index = layout.indices[i];
+			const column = columns[index]!;
+			if (count === 1) {
+				column.zero(this.count);
+			} else {
+				column.clear(this.count, count);
+			}
+			const data = defaults?.[index];
+			if (data) {
+				if (column instanceof SoAColumn && count > 1) {
+					fillDefaults(column, data, this.count, end);
+				} else {
+					for (let row = this.count; row < end; row++) {
+						column.set(row, data);
+					}
+				}
+			}
 		}
 
+		if (!initialize) {
+			this.count = end;
+			return;
+		}
+
+		const indices = selection ?? layout.indices;
+		const size = indices.length;
+		const arity = bulk ? size + 1 : size;
+		if (this.#args.length !== arity) {
+			this.#args.length = arity;
+		}
 		for (let i = 0; i < count; i++) {
-			this.#bind(this.count, layout);
-			this.#args.length = layout.indices.length;
+			this.#bind(this.count, indices);
 			if (bulk) {
-				this.#args.push(i);
+				this.#args[size] = i;
 			}
 			initialize(...this.#args);
 			this.count++;
@@ -273,7 +331,7 @@ export class SpawnBatch implements EntitySpawnBatch {
 			return;
 		}
 
-		this.#bind(index, layout);
+		this.#bind(index, layout.indices);
 		return this.#values;
 	}
 
@@ -283,7 +341,7 @@ export class SpawnBatch implements EntitySpawnBatch {
 	 * @returns Size of this batch's payload in bytes.
 	 */
 	public get packetBytes(): number {
-		return 4 + this.shape.components.length * COMPONENT_BYTES + this.byteLength;
+		return definitionBytes(this.shape) + this.byteLength;
 	}
 
 	/**
@@ -295,12 +353,7 @@ export class SpawnBatch implements EntitySpawnBatch {
 	 * @param resolver - Component registry used to encode shape IDs.
 	 */
 	public encode(view: DataView, bytes: Uint8Array, offset: number, resolver: ComponentResolver): void {
-		view.setUint32(offset, this.byteLength, true);
-		offset += 4;
-		for (const component of this.shape.components) {
-			encodeComponent(view, offset, component, resolver);
-			offset += COMPONENT_BYTES;
-		}
+		offset = encodeDefinition(view, offset, this.shape, this.byteLength, resolver);
 
 		if (this.byteLength > 0) {
 			const storage = this.#storage!;
@@ -322,19 +375,7 @@ export class SpawnBatch implements EntitySpawnBatch {
 	 * @param resolver - Registry used to resolve the transmitted component IDs.
 	 */
 	public decode(view: DataView, offset: number, count: number, componentCount: number, resolver: ComponentResolver): void {
-		const dataStart = offset + 4 + componentCount * COMPONENT_BYTES;
-		assert(dataStart <= view.byteLength, 'Worker spawn shape is truncated');
-
-		const length = view.getUint32(offset, true);
-		assert(length <= view.byteLength - dataStart, 'Worker spawn data is truncated');
-
-		const components: Component[] = [];
-		offset += 4;
-		for (let i = 0; i < componentCount; i++, offset += COMPONENT_BYTES) {
-			components.push(decodeComponent(view, offset, resolver));
-		}
-
-		const shape = archetype(...components);
+		const { shape, length, dataStart } = decodeDefinition(view, offset, componentCount, resolver);
 		const layout = length > 0 ? new SpawnLayout(shape) : undefined;
 		assert((layout?.stride ?? 0) * count === length, 'Worker spawn data does not match its layout');
 
@@ -402,12 +443,11 @@ export class SpawnBatch implements EntitySpawnBatch {
 	 * Binds initializer arguments to one row of staged columns.
 	 *
 	 * @param row - Row to write.
-	 * @param layout - Column layout for the argument order.
+	 * @param indices - Selected columns in callback order.
 	 */
-	#bind(row: number, layout: SpawnLayout): void {
+	#bind(row: number, indices: readonly number[]): void {
 		const { columns } = this.#storage!;
-		const { indices } = layout;
-		for (let i = 0; i < indices.length; i++) {
+		for (let i = 0, count = indices.length; i < count; i++) {
 			const index = indices[i];
 			const column = columns[index]!;
 			const value = this.#values[index];

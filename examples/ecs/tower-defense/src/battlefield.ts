@@ -1,11 +1,11 @@
-import { archetype, read } from '@dark-star/ecs';
+import { prefab, read } from '@dark-star/ecs';
 import type { World } from '@dark-star/ecs';
 import { ActiveCamera, CameraUp, Mesh, OrbitCamera3, PerspectiveCamera3, Tint } from '@dark-star/graphics';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 
 import { BuildPad } from './building/build-pad.tag';
 import { createTower } from './building/tower';
-import { ENEMY_HEALTH, EnemyShape } from './enemy-ai/enemy';
+import { ENEMY_HEALTH, EnemyPrefab, enemyFields } from './enemy-ai/enemy';
 import { FIRST_WAVE_DELAY } from './enemy-ai/waves';
 import {
 	AVERAGE_PATH_LENGTH,
@@ -28,9 +28,20 @@ export const INITIAL_ENEMY_COUNT = 200_000;
 const FORMATION_SIZE = 16;
 const FORMATION_GAP = 2;
 
-const BuildPadShape = archetype(BuildPad, Position3, Mesh);
-const TerrainShape = archetype(Position3, Mesh);
-const CameraShape = archetype(ActiveCamera, CameraControls, OrbitCamera3, PerspectiveCamera3, Position3, Rotation3);
+const TerrainPrefab = prefab()
+	.with(Position3)
+	.with(Mesh);
+
+const BuildPadPrefab = TerrainPrefab.with(BuildPad);
+const padFields = [Position3, Mesh] as const;
+
+const CameraPrefab = prefab()
+	.with(ActiveCamera)
+	.with(CameraControls)
+	.with(OrbitCamera3, { upAxis: CameraUp.Y })
+	.with(PerspectiveCamera3, { near: 1, far: 16_000, fovY: 2 * Math.PI / 7 })
+	.with(Position3)
+	.with(Rotation3, { w: 1 });
 
 /**
  * Sets a spawn rate for the population and the average time an enemy spends on the map.
@@ -55,16 +66,10 @@ export const createWaveConfig = (enemyCount = 0) => ({
  */
 export const populateTerrainAndCamera = (world: World, stress: boolean): void => {
 	const meshes = read(BattlefieldMeshes).resolve(world);
-	world.registry.createEntity(TerrainShape, (position, mesh) => {
-		position.x = position.y = position.z = 0;
+	world.registry.createEntity(TerrainPrefab, [Mesh], mesh => {
 		mesh.asset = meshes.terrain;
 	});
-	world.registry.createEntity(CameraShape, (controls, orbit, perspective, _position, rotation) => {
-		orbit.upAxis = CameraUp.Y;
-		rotation.w = 1;
-		perspective.far = 16_000;
-		perspective.near = 1;
-		perspective.fovY = 2 * Math.PI / 7;
+	world.registry.createEntity(CameraPrefab, [CameraControls, OrbitCamera3], (controls, orbit) => {
 		new Camera(orbit, controls).focusSector(CAMPAIGN_SECTOR, stress);
 	});
 	if (!stress) {
@@ -94,7 +99,7 @@ const populateDefenses = (world: World): void => {
 					if (slot === 2 && (side === 1 || index % 2 === 0)) {
 						createTower(world, x, DEFENSE_HEIGHT, z, side === 1 ? 0 : Math.PI);
 					} else {
-						registry.createEntity(BuildPadShape, (position, mesh) => {
+						registry.createEntity(BuildPadPrefab, padFields, (position, mesh) => {
 							position.x = x;
 							position.y = DEFENSE_HEIGHT;
 							position.z = z;
@@ -124,8 +129,9 @@ export const populateBattlefield = (world: World, enemyCount: number): void => {
 	// Stagger neighboring lanes and leave extra space between groups of vehicles.
 	world.registry.createEntity(
 		enemyCount,
-		EnemyShape,
-		(position, rotation, velocity, speed, health, armor, reward, path, progress, waypoint, mesh, index) => {
+		EnemyPrefab,
+		enemyFields,
+		(position, rotation, speed, health, reward, path, progress, waypoint, mesh, index) => {
 			const lane = index % PATH_COUNT;
 			const { waypoints, distances, length } = getPath(lane);
 			const laneCount = Math.ceil((enemyCount - lane) / PATH_COUNT);
@@ -150,10 +156,8 @@ export const populateBattlefield = (world: World, enemyCount: number): void => {
 			rotation.y = to.rotation.y;
 			rotation.z = to.rotation.z;
 			rotation.w = to.rotation.w;
-			velocity.x = velocity.y = velocity.z = 0;
 			speed.value = ENEMY_SPEED;
 			health.current = health.max = ENEMY_HEALTH;
-			armor.value = 0;
 			reward.value = 2;
 			path.value = lane;
 			progress.value = segmentIndex / (waypoints.length - 1);

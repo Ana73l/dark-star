@@ -1,7 +1,8 @@
 import { assert } from '@dark-star/misc';
-import { archetype, createPair, isPairComponent } from '@dark-star/entities';
+import { createPair, isPairComponent, SpawnSelections } from '@dark-star/entities';
 import type {
-	Archetype, Component, ComponentId, ComponentWriteData, EntityId, PairComponent, Registry, SpawnShape, TableTransitionRecorder
+	Component, ComponentId, ComponentWriteData, EntityId, PairComponent, Registry,
+	SpawnDefinition, SpawnSelection, SpawnShape, TableTransitionRecorder
 } from '@dark-star/entities';
 
 import { CommandPayloadCodec, NO_PAYLOAD } from './command-payloads';
@@ -163,7 +164,10 @@ export class CommandStream {
 	 *
 	 * Cached initializer column layouts by reusable spawn shape.
 	 */
-	readonly #spawnLayouts = new WeakMap<Archetype, SpawnLayout>();
+	readonly #spawnLayouts = new WeakMap<SpawnDefinition, SpawnLayout>();
+
+	/** @private Prevalidated component offsets for the last selection on each recipe. */
+	readonly #selections = new SpawnSelections();
 	/**
 	 * @private
 	 *
@@ -268,28 +272,55 @@ export class CommandStream {
 	/**
 	 * Records one or more spawns, capturing initializer data in reusable column storage.
 	 *
-	 * @param shape - Archetype or component list shared by the batch.
+	 * @param shape - Prefab or component list shared by the batch.
+	 * @param selection - Selected prefab views or a positional initializer for an array spawn.
 	 * @param count - Number of rows to append.
 	 * @param initialize - Optional callback writing data to each staged row.
 	 * @param bulk - Whether to supply the row's batch index to the initializer.
 	 * @returns The first temporary ID reserved for the batch.
 	 */
-	public spawnBatch(shape: SpawnShape, count: number, initialize?: (...args: any[]) => void, bulk = false): EntityId {
+	public spawnBatch(
+		shape: SpawnShape, count: number, selection?: readonly SpawnSelection[] | ((...args: any[]) => void),
+		bulk = false, initialize?: (...args: any[]) => void
+	): EntityId {
 		this.#assertWritable();
 		const first = this.#nextTempId;
 		if (count === 0) {
 			return first;
 		}
 
-		const descriptor = 'components' in shape ? shape : archetype(...shape);
+		let descriptor: SpawnDefinition;
+		let indices: readonly number[] | undefined;
+		if ('layout' in shape) {
+			descriptor = shape.layout;
+			if (selection || initialize) {
+				assert(Array.isArray(selection) && typeof initialize === 'function',
+					'Prefab initialization requires a selection and callback');
+				indices = this.#selections.resolve(descriptor, selection);
+			}
+		} else {
+			assert(!initialize && (!selection || typeof selection === 'function'),
+				'Expected a component list and an optional initializer');
+			assert(new Set(shape).size === shape.length, 'A spawn cannot contain duplicate components');
+			descriptor = { components: shape.slice() };
+			initialize = selection;
+		}
+		const staged = initialize !== undefined || descriptor.defaults !== undefined;
 		const lastIndex = this.length - 1;
 		const last = this.#types[lastIndex] === CommandType.SpawnBatch
 			? this.#data[lastIndex] as SpawnBatch
 			: undefined;
-		const reuse = last?.shape === descriptor && last.initialized === (initialize !== undefined)
+		const reuse = last?.shape === descriptor && last.initialized === staged
 			&& last.first - BigInt(last.count) === first;
+		// Adjacent uninitialized rows only reserve IDs. No staging, callbacks or lock are needed.
+		if (reuse && !staged) {
+			last.count += count;
+			this.#nextTempId -= BigInt(count);
+			return first;
+		}
+
 		let layout: SpawnLayout | undefined;
-		if (!reuse && initialize) {
+		if (!reuse && staged) {
 			layout = this.#spawnLayouts.get(descriptor);
 			if (!layout) {
 				layout = new SpawnLayout(descriptor);
@@ -305,7 +336,7 @@ export class CommandStream {
 		const start = batch.count;
 		this.#locked = true;
 		try {
-			batch.append(count, initialize, bulk);
+			batch.append(count, initialize, bulk, indices);
 		} finally {
 			this.#locked = false;
 			this.#nextTempId -= BigInt(batch.count - start);

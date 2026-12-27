@@ -91,7 +91,7 @@ console.log(registry.hasComponent(mechanic, Repairing(engine))); // false
 
 In `PartOf(vehicle)`, the engine is the **source** that holds the pair and the vehicle is its **target**. Destroying the engine by itself also destroys the piston, while the vehicle survives. Detaching the engine or moving it to a new vehicle leaves the engine and piston intact.
 
-The registry follows incoming links marked with `.destroyWithTarget()` through the entire hierarchy. It visits each affected archetype once, so a cycle or several paths to the same part cannot destroy it twice. The 64-candidate limit applies only to cycle checks when attaching links.
+The registry follows incoming links marked with `.destroyWithTarget()` through the entire hierarchy. It visits each affected table once, so a cycle or several paths to the same part cannot destroy it twice. The 64-candidate limit applies only to cycle checks when attaching links.
 
 If a relationship accepts multiple targets, destroying **any** of them destroys the source. Use `.exclusive()` for a single owner. Pass `.destroyWithTarget(false)` before registration to restore the default behavior. The `destroysWithTarget` property reports the descriptor's current setting.
 

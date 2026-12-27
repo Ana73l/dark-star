@@ -5,7 +5,7 @@ import {
 	ComponentRegistry,
 	ENTITY_INDEX_SLOTS_PER_PAGE,
 	Registry,
-	archetype,
+	prefab,
 	component,
 	createPair,
 	getIndex,
@@ -287,12 +287,12 @@ describe('Command buffers', () => {
 		}
 
 		const commands = new MainCommandBuffer(registry);
-		const shape = archetype(Position, Marker, Name);
-		const id = commands.spawn(shape, (position, name) => {
+		const shape = prefab().with(Position).with(Marker).with(Name);
+		const id = commands.spawn(shape, [Position, Name], (position, name) => {
 			position.x = 9;
 			name.value = 'staged';
 		});
-		const removed = commands.spawn(shape, (position, name) => {
+		const removed = commands.spawn(shape, [Position, Name], (position, name) => {
 			position.x = 99;
 			name.value = 'removed';
 		});
@@ -328,9 +328,9 @@ describe('Command buffers', () => {
 
 		const local = new MainCommandBuffer(registry);
 		const worker = new WorkerCommandBuffer(components);
-		const shape = archetype(Marker, Position);
+		const shape = prefab().with(Marker).with(Position);
 		local.spawn([Position], value => { value.x = -1; });
-		worker.spawn(2_100, shape, (value, i) => {
+		worker.spawn(2_100, shape, [Position], (value, i) => {
 			value.x = i;
 			value.y = 7;
 		});
@@ -340,7 +340,7 @@ describe('Command buffers', () => {
 		local.ingest(packet);
 		new Uint8Array(packet[0]).fill(0);
 
-		const id = worker.spawn(shape, value => { value.x = -2; });
+		const id = worker.spawn(shape, [Position], value => { value.x = -2; });
 		worker.detach(id, Marker);
 		local.ingest(worker.drain(true));
 		local.apply();
@@ -369,7 +369,7 @@ describe('Command buffers', () => {
 		const pair = Relation(target);
 		const worker = new WorkerCommandBuffer(components);
 		const main = new MainCommandBuffer(registry);
-		worker.spawn(archetype(pair), relation => { relation.value = 17; });
+		worker.spawn([pair], relation => { relation.value = 17; });
 		main.ingest(worker.drain());
 		main.apply();
 
@@ -391,7 +391,7 @@ describe('Command buffers', () => {
 			components.register(type, registry.registerComponent(type));
 		}
 
-		const shape = archetype(Trail, Marker, Position);
+		const shape = prefab().with(Trail).with(Marker).with(Position);
 		const seed = registry.createEntity(shape);
 		const table = registry.getEntityTable(seed)!;
 		const size = table.pageCapacity + 5;
@@ -399,12 +399,12 @@ describe('Command buffers', () => {
 		const worker = source === 'worker' ? new WorkerCommandBuffer(components) : undefined;
 		const commands = worker ?? main;
 
-		commands.spawn(2, shape, (trail, position, index) => {
+		commands.spawn(2, shape, [Trail, Position], (trail, position, index) => {
 			trail.name = 'first';
 			trail.owner = 41n + BigInt(index);
 			position.x = index + 1;
 		});
-		commands.spawn(size, shape, (trail, position, index) => {
+		commands.spawn(size, shape, [Trail, Position], (trail, position, index) => {
 			trail.name = 'long-name';
 			trail.owner = 100n + BigInt(index);
 			position.x = index + 3;
@@ -442,16 +442,16 @@ describe('Command buffers', () => {
 		const Position = component({ x: f32, y: f32 });
 		registry.registerComponent(Position);
 		const commands = new MainCommandBuffer(registry);
-		const shape = archetype(Position);
+		const shape = prefab().with(Position);
 
-		expect(() => commands.spawn(3, shape, (position, i) => {
+		expect(() => commands.spawn(3, shape, [Position], (position, i) => {
 			position.x = i;
 			position.y = 8;
 			if (i === 1) {
 				throw new Error('initializer failed');
 			}
 		})).toThrow('initializer failed');
-		commands.spawn(shape, position => { position.x = 4; });
+		commands.spawn(shape, [Position], position => { position.x = 4; });
 		commands.apply();
 
 		const id = findFirstEntityWith(registry, Position)!;
@@ -559,7 +559,7 @@ describe('Command buffers', () => {
 		expect(() => stream.flush(registry)).toThrowError();
 	});
 
-	it('applies multiple edits through one transition to the final archetype', () => {
+	it('applies multiple edits through one transition to the final table', () => {
 		const registry = new Registry();
 		const Position = component({ x: f32, y: f32 });
 		const Added = component({ value: f32 });
@@ -592,7 +592,7 @@ describe('Command buffers', () => {
 		expect(registry.hasComponent(neighbor, Removed)).toBe(true);
 	});
 
-	it('places a deferred spawn directly into its final archetype', () => {
+	it('places a deferred spawn directly into its final table', () => {
 		const registry = new Registry();
 		const Position = component({ x: f32 });
 		const Marker = tag();

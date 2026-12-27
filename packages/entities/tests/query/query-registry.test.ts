@@ -7,7 +7,7 @@ import { Observable } from '@dark-star/misc';
 import { QueryRegistry, Registry, component, tag } from '@dark-star/entities';
 
 describe('QueryRegistry', () => {
-	it('matches combined filters consistently for existing and newly created archetypes', () => {
+	it('matches combined filters consistently for existing and newly created tables', () => {
 		using registry = new Registry();
 		const Position = tag();
 		const Visible = tag();

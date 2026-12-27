@@ -33,7 +33,7 @@ type Boundary = {
  * @param systems - Systems in one schedule, in world registration order.
  * @param phases - World-local assignments. Missing entries belong to Tick.
  * @param conflicts - Conservative test before matching tables are known.
- * @returns Candidate edges to reuse across changes to the set of archetypes.
+ * @returns Candidate edges to reuse across changes to the set of tables.
  * @throws If a phase depends on itself, directly or through other groups.
  */
 export const compilePhaseEdges = (

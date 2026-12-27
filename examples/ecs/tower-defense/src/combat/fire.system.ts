@@ -1,4 +1,4 @@
-import { EntityCommands, NIL_ID, Time, archetype, query, read, write } from '@dark-star/ecs';
+import { EntityCommands, NIL_ID, Time, prefab, query, read, write } from '@dark-star/ecs';
 import { Mesh } from '@dark-star/graphics';
 import { Velocity3 } from '@dark-star/kinematics3';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
@@ -18,15 +18,16 @@ import { FireRate } from './fire-rate.component';
 import { Target } from './target.component';
 import { Turret } from './turret.component';
 
-const ProjectileShape = archetype(
-	Projectile,
-	Position3,
-	Velocity3,
-	Damage,
-	Lifetime,
-	Mesh,
-	Rotation3
-);
+const ProjectilePrefab = prefab()
+	.with(Projectile)
+	.with(Position3)
+	.with(Velocity3)
+	.with(Damage)
+	.with(Lifetime)
+	.with(Mesh)
+	.with(Rotation3);
+
+const projectileFields = [Position3, Velocity3, Damage, Lifetime, Mesh] as const;
 const angleDifference = (desired: number, current: number): number =>
 	Math.atan2(Math.sin(desired - current), Math.cos(desired - current));
 
@@ -92,7 +93,8 @@ export const fire = query()
 					const dy = Math.sin(pitch);
 					const dz = Math.cos(yaw) * horizontal;
 					commands.spawn(
-						ProjectileShape,
+						ProjectilePrefab,
+						projectileFields,
 						(position, velocity, damage, lifetime, mesh) => {
 							position.x = positions.x[row] + dx * MUZZLE_LENGTH;
 							position.y = positions.y[row] + dy * MUZZLE_LENGTH;

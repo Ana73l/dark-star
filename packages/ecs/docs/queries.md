@@ -78,7 +78,7 @@ const move = movement.system((rows) => {
 
 ## Access a specific page
 
-An application that already knows which ECS pages it needs can retrieve their selected component columns through `getPage()`. This is useful for spatial indexes, visibility queries, simulation regions, and other algorithms that produce page selections. Table IDs identify archetype tables within a world, and page IDs identify storage pages within a table. An entity's physical row index addresses every component column in that page.
+An application that already knows which ECS pages it needs can retrieve their selected component columns through `getPage()`. This is useful for spatial indexes, visibility queries, simulation regions, and other algorithms that produce page selections. Table IDs identify tables within a world, and page IDs identify storage pages within a table. An entity's physical row index addresses every component column in that page.
 
 ```ts
 const batch = rows.getPage(tableId, pageId);
@@ -205,17 +205,19 @@ const invalidateTiles = query()
 
 The first run can find changed pages, while the unchanged filter needs a previous run for comparison. Visiting a page with write access can mark it as changed even if the callback leaves its values alone. Adds and removals can also change a page's revision. The result includes every matching row on that page, so compare individual values when the application needs to know which entity changed.
 
-## Select from an archetype
+## Select from a prefab
 
-A minimap can reuse the [archetype](archetypes.md#select-entities-with-an-archetype) that spawns checkpoints. `Checkpoint.select()` matches entities with both `Position` and `CheckpointTag`, including checkpoints that carry additional components. Use `.query()` to start with the same requirements and add filters before selecting fields.
+A minimap can reuse the [prefab](prefabs.md#query-a-prefab) that spawns checkpoints. `Checkpoint.select()` matches entities with both `Position` and `CheckpointTag`, including checkpoints that carry additional components. Use `.query()` to start with the same requirements and add filters before selecting fields.
 
 ```js
-import { archetype, component, f32, read, tag } from '@dark-star/ecs';
+import { component, f32, prefab, read, tag } from '@dark-star/ecs';
 
 const Position = component({ x: f32, y: f32 });
 const CheckpointTag = tag();
 const Hidden = tag();
-const Checkpoint = archetype(Position, CheckpointTag);
+const Checkpoint = prefab()
+	.with(Position)
+	.with(CheckpointTag);
 
 const checkpointPositions = Checkpoint.select(read(Position));
 const visibleCheckpointPositions = Checkpoint

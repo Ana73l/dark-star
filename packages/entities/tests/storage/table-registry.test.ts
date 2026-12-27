@@ -44,7 +44,7 @@ describe('TableRegistry', () => {
 		expect(registry.getComponent(last, Position)?.x).toBe(3);
 
 		table.freePageIds.length = 0;
-		expect(() => registry.createEntity([Position])).toThrow('Archetype table page limit exceeded');
+		expect(() => registry.createEntity([Position])).toThrow('Table page limit exceeded');
 		expect(table.pages.length).toBe(TABLE_PAGE_LIMIT);
 	});
 
@@ -74,7 +74,7 @@ describe('TableRegistry', () => {
 		expect(tableA).toBe(tableB);
 	});
 
-	it('keeps distinct archetypes and lookups correct inside a fingerprint collision bucket', async () => {
+	it('keeps distinct tables and lookups correct inside a fingerprint collision bucket', async () => {
 		const misc = await import('@dark-star/misc');
 		const seed = vi.spyOn(misc, 'seedForId').mockReturnValue(1n);
 		const { components, registry } = createRegistry();

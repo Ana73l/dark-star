@@ -7,7 +7,7 @@ import { SpatialStatic } from '../spatial-static.component';
 import { QuerySpatialPage, QuerySpatialPages, type BindPage, type BoundsProjection } from './query-spatial-pages';
 import type { SpatialSource } from './spatial-source';
 
-/** @internal Column indices shared by pages in a shape's archetype. */
+/** @internal Column indices shared by pages in a table. */
 export interface ShapeColumns {
 	position: number;
 	box: number;

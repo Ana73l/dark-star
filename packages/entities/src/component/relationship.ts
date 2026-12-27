@@ -28,6 +28,20 @@ import type {
 import { component } from './component-factory';
 import type { AoSComponent } from './component-aos';
 import type { SoAComponent } from './component-soa';
+import { RelationshipDirection } from './prefab-layout';
+
+/**
+ * An explicitly directed relationship used by a prefab to create another entity.
+ * Obtain it through a relationship's `incoming()` or `outgoing()` method.
+ *
+ * @typeParam R - Relationship determining the pair's data and cleanup rules.
+ */
+export interface DirectedRelationship<R extends Component = Component> {
+	/** Descriptor to register with the world. */
+	readonly relationship: R & Pick<RelationshipDescriptor, 'isExclusive'>;
+	/** @internal Endpoint that holds the pair in the compiled layout. */
+	readonly direction: RelationshipDirection;
+}
 
 /**
  * Target type allowed for pair components.
@@ -204,6 +218,22 @@ type ExtendedStorage<S extends ComponentStorageType> =
  */
 export interface RelationshipDescriptor<T extends Schema = Schema, S extends ComponentStorageType = ComponentStorageType>
 	extends Component<T, S> {
+	/**
+	 * Describes a link from each new related entity to the containing prefab's entity.
+	 * For example, `Tower.with(ChildOf.incoming(), Turret)` puts the pair on the turret.
+	 *
+	 * @returns A reusable direction without changing this relationship's settings.
+	 */
+	incoming(): DirectedRelationship<RelationshipDescriptor<T, S>>;
+
+	/**
+	 * Describes a link from the containing prefab's entity to a new related entity.
+	 * For example, `Knight.with(EquippedWith.outgoing(), Sword)` puts the pair on the knight.
+	 *
+	 * @returns A reusable direction without changing this relationship's settings.
+	 */
+	outgoing(): DirectedRelationship<RelationshipDescriptor<T, S>>;
+
 	/** Whether attaching a new target replaces the source's previous target. */
 	readonly isExclusive: boolean;
 	/** Whether the registry checks new links for cycles. */
@@ -730,6 +760,8 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
 	let name: string | undefined;
 	let displayName: string | undefined;
 	let description: string | undefined;
+	let incoming: DirectedRelationship<RelationshipComponent<T, S>> | undefined;
+	let outgoing: DirectedRelationship<RelationshipComponent<T, S>> | undefined;
 	let isExclusive = false;
 	let isAcyclic = false;
 	let destroysWithTarget = false;
@@ -777,6 +809,14 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
 		isAcyclic: { get: () => isAcyclic },
 		destroysWithTarget: { get: () => destroysWithTarget },
 		maxPageCapacity: { get: () => maxPageCapacity }
+	});
+
+	relationshipComponent.incoming = () => incoming ??= Object.freeze({
+		relationship: relationshipComponent, direction: RelationshipDirection.Incoming
+	});
+
+	relationshipComponent.outgoing = () => outgoing ??= Object.freeze({
+		relationship: relationshipComponent, direction: RelationshipDirection.Outgoing
 	});
 
 	relationshipComponent.exclusive = (enabled = true) => {

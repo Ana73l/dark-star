@@ -88,7 +88,7 @@ export class QuerySelector<
 	/**
 	 * @private
 	 *
-	 * Revision filters evaluated after matching a table's archetype.
+	 * Revision filters evaluated after matching a table's component set.
 	 */
 	readonly #changes: ChangeTerms;
 	/**
@@ -102,7 +102,7 @@ export class QuerySelector<
      * Validates the selection and records the query layout and read/write sets.
      *
      * @throws If the selection is empty or includes an invalid component or access mode.
-     * @param filter - Archetype filters used to find matching tables.
+     * @param filter - Component filters used to find matching tables.
      * @param accessors - Component selections in result order.
      * @param relationships - Optional relationship terms for matching row ranges.
      * @param changes - Page revision conditions, which default to empty groups.

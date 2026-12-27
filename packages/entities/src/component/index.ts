@@ -3,7 +3,7 @@ export * from './component-aos';
 export * from './component-soa';
 export * from './component-tag';
 export * from './component-factory';
-export * from './archetype';
+export * from './prefab';
 export * from './entity-component';
 export * from './relationship';
 export * from './singleton';

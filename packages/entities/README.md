@@ -58,6 +58,7 @@ console.log(registry.exists(turret), registry.exists(barrel)); // false false
 
 ## Documentation
 
+- [Prefabs](https://ana73l.github.io/dark-star/guides/entities/prefabs/)
 - [Entity storage guide](https://ana73l.github.io/dark-star/guides/entities/)
 - [Relationships](https://ana73l.github.io/dark-star/guides/entities/relationships/)
 - [API Reference](https://ana73l.github.io/dark-star/api/dark-star/entities/)

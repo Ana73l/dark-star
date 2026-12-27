@@ -3,13 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { string8, uint32 } from '@dark-star/schema';
 
 import {
-	Archetype,
+	Prefab,
 	EcsSingleton,
 	NIL_ID,
 	Registry,
 	WILDCARD_ID,
 	ANY_ID,
-	archetype,
+	prefab,
 	component,
 	createId,
 	getGeneration,
@@ -97,12 +97,12 @@ describe('Registry integration', () => {
 		expect(registry.getComponent(moved, Added)?.value).toBe(7);
 	});
 
-	it('resolves an extended archetype per registry and initializes in declaration order', () => {
+	it('resolves an immutable prefab per registry and initializes selected components', () => {
 		const Position = component({ x: uint32 });
 		const Marker = tag();
 		const Health = component({ value: uint32 }).asAoS();
-		const Base = archetype(Position, Marker);
-		const Shape = Base.extend(Health);
+		const Base = prefab().with(Position).with(Marker);
+		const Shape = Base.with(Health);
 		const first = new Registry();
 		const second = new Registry();
 		for (const component of [Health, Marker, Position]) {
@@ -112,15 +112,15 @@ describe('Registry integration', () => {
 			second.registerComponent(component);
 		}
 
-		expect(Shape).toBeInstanceOf(Archetype);
-		expect(Shape.extend).toBe(Base.extend);
+		expect(Shape).toBeInstanceOf(Prefab);
+		expect(Shape.with).toBe(Base.with);
 		expect(Object.isFrozen(Shape)).toBe(true);
 		expect(Object.isFrozen(Shape.components)).toBe(true);
 		expect(Base.components).toEqual([Position, Marker]);
-		expect(() => Shape.extend(Position)).toThrow('duplicate components');
+		expect(() => Shape.with(Position)).toThrow('duplicate components');
 
 		for (const registry of [first, second]) {
-			const id = registry.createEntity(Shape, (position, health) => {
+			const id = registry.createEntity(Shape, [Position, Health], (position, health) => {
 				position.x = 17;
 				health.value = 42;
 			});
@@ -141,18 +141,18 @@ describe('Registry integration', () => {
 		const registry = new Registry();
 		const Data = component({ x: uint32, y: uint32 });
 		registry.registerComponent(Data);
-		const Shape = archetype(Data);
+		const Shape = prefab().with(Data);
 		const seed = registry.createEntity(Shape);
 		const table = registry.getEntityTable(seed)!;
 
-		registry.createEntity(table.pageCapacity, Shape, (value, i) => {
+		registry.createEntity(table.pageCapacity, Shape, [Data], (value, i) => {
 			value.x = i + 1;
 		});
 
 		expect(table.pages.map(page => page.count)).toEqual([table.pageCapacity, 1]);
 		const lastPage = table.pages[1];
 		expect(registry.getComponent(lastPage.entities[0], Data)?.x).toBe(table.pageCapacity);
-		expect(() => registry.createEntity(Shape, value => {
+		expect(() => registry.createEntity(Shape, [Data], value => {
 			value.y = 27;
 			throw new Error('initializer failed');
 		})).toThrow('initializer failed');
@@ -424,19 +424,19 @@ describe('Registry integration', () => {
 			registry.registerComponent(descriptor);
 		}
 
-		const shape = archetype(Position, Health);
-		const first = registry.createEntity(shape, (position, health) => {
+		const shape = prefab().with(Position).with(Health);
+		const first = registry.createEntity(shape, [Position, Health], (position, health) => {
 			position.x = 1;
 			health.value = 2;
 		});
 		const source = registry.getEntityTable(first)!;
-		registry.createEntity(source.pageCapacity + 2, shape, (position, health, index) => {
+		registry.createEntity(source.pageCapacity + 2, shape, [Position, Health], (position, health, index) => {
 			position.x = index + 2;
 			health.value = position.x * 2;
 		});
 		const pages = source.pages.slice();
 		const ids = pages.flatMap((page) => [...page.entities.subarray(0, page.count)]);
-		const existing = registry.createEntity(shape.extend(Name), (_position, _health, name) => {
+		const existing = registry.createEntity(shape.with(Name), [Name], name => {
 			name.text = 'existing';
 		});
 		const destination = registry.getEntityTable(existing)!;

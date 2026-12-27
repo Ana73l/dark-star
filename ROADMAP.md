@@ -2,7 +2,8 @@
 
 ## Planned for `@dark-star/ecs` v0.1
 
-- [ ] **Prefabs and entity cloning** — Spawn entities from reusable component defaults and copy an existing entity into a new one with its own ID. Define which values can be overridden and how cloning handles relationships and entity references.
+- [x] **[Prefabs](packages/ecs/docs/prefabs.md)** — Create individual entities or whole hierarchies with reusable defaults and per-instance overrides.
+- [ ] **Entity cloning** — Copy a live entity into a new one with its own ID. Define which values can be overridden and how cloning handles relationships and entity references.
 - [x] **Relationship deletion policies** — Incoming links detach by default. [`.destroyWithTarget()`](packages/ecs/docs/relationships.md#destroy-parts-with-their-owner) cascades destruction through owned entities for both direct registry calls and deferred commands.
 
 ## Open for discussion

@@ -126,7 +126,7 @@ To keep a turret when demolishing its tower, detach `PartOf(tower)` or attach `P
 
 ## Size pages for small groups
 
-Each distinct target contributes to the [archetype](archetypes.md) of its sources. If every vehicle has two or three seats, a table for the seats of one vehicle may leave most of a standard 16 KiB page empty.
+The target ID is part of a pair, so two otherwise identical entities pointing to different targets occupy separate tables. This also applies to parts created from a [prefab](prefabs.md#spawn-related-entities). If every vehicle has two or three seats, a table for the seats of one vehicle may leave most of a standard 16 KiB page empty.
 
 ```js
 import { relationship } from '@dark-star/ecs';

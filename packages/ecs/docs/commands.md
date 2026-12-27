@@ -11,31 +11,35 @@ Use the operation that matches the change. Spawning establishes a new entity and
 | Operation | Use it to |
 | --- | --- |
 | `spawn()` | Queue an entity with no components. |
-| `spawn(shape, initialize?)` | Create one entity from a component list or archetype. |
-| `spawn(count, shape, initialize?)` | Create many entities with the same shape. |
+| `spawn(components, initialize?)` | Create one entity and optionally initialize its data in list order. |
+| `spawn(prefab)` | Create a root and any related entities with their declared defaults. |
+| `spawn(prefab, selection, initialize)` | Override selected values on the root or its related entities. |
+| `spawn(count, ...)` | Repeat any of these component list or prefab calls, passing the index last to the initializer. |
 | `attach(entityId, component, data?)` | Add a data component, tag, or relationship. |
 | `detach(entityId, component)` | Remove a component while keeping the entity. |
 | `destroy(entityId)` | Remove an entity and its components. |
 
 ## Initialized spawns
 
-A burst can create three projectiles with the same [archetype](archetypes.md) and a different lifetime for each one. Pass a count and use the zero-based initializer index to set the lifetime for each queued spawn.
+A burst can create three projectiles with the same [prefab](prefabs.md) and a different lifetime for each one. Pass a count and use the zero-based initializer index to set the lifetime for each queued spawn.
 
 ```js
-import { EntityCommands, archetype, component, system, tag, u32 } from '@dark-star/ecs';
+import { EntityCommands, component, prefab, system, tag, u32 } from '@dark-star/ecs';
 
 const Lifetime = component({ ticks: u32 });
 const ProjectileTag = tag();
-const Projectile = archetype(Lifetime, ProjectileTag);
+const Projectile = prefab()
+	.with(Lifetime)
+	.with(ProjectileTag);
 
 const fire = system([EntityCommands], (commands) => {
-	commands.spawn(3, Projectile, (lifetime, index) => {
+	commands.spawn(3, Projectile, [Lifetime], (lifetime, index) => {
 		lifetime.ticks = index + 1;
 	});
 });
 ```
 
-The initializer runs synchronously on the calling thread and receives writable views in component order, omitting tags and `Entity`. Keep those views inside the initializer. If a later initializer throws during a batch, the rows that already finished remain queued.
+The initializer runs synchronously on the calling thread. Prefab initializers receive writable views in selection order. For a component list, the views follow list order, skipping tags and `Entity`. Keep those views inside the initializer. If a later initializer throws during a batch, the rows that already finished remain queued.
 
 ## Use a temporary ID
 
@@ -85,7 +89,7 @@ For a data component, `attach(id, Component, data)` accepts initial fields. If t
 
 ## Destroy entities
 
-A projectile's lifetime system can count down to zero and queue `destroy(id)` as soon as it expires. Select the ID and writable lifetime from the `Projectile` archetype defined in [Initialized spawns](#initialized-spawns).
+A projectile's lifetime system can count down to zero and queue `destroy(id)` as soon as it expires. Select the ID and writable lifetime from the `Projectile` prefab defined in [Initialized spawns](#initialized-spawns).
 
 ```js
 import { Entity, write } from '@dark-star/ecs';

@@ -221,7 +221,7 @@ export class QuerySpatialPages<TBounds> implements SpatialPages<TBounds> {
 				for (const page of table.pages) {
 					const count = page?.count;
 					if (page && count) {
-						// Structural changes can leave empty intermediate archetypes.
+						// Structural changes can leave empty intermediate tables.
 						bind ??= this.#binding(table);
 						if (!bind) {
 							break;

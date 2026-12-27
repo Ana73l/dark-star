@@ -44,4 +44,4 @@ The result uses the same count and column tuple as batch iteration, respects the
 
 Use `selector.system(callback)` to make a selector the system's primary input. A primary query that supports splitting can use `.parallel()` to distribute its batches across threads. Pass additional selectors alongside it when the system needs more data, such as a read-only query that finds neighbors of each entity in the primary query. See [Query systems](../../systems.md#query-systems).
 
-When entities are spawned from an archetype, call `.select()` on that archetype to query for its component set. See [Archetypes](../../archetypes.md).
+Call `.select()` on a [prefab](../../prefabs.md#query-a-prefab) to match its root components, including entities created independently with those same components.

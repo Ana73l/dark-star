@@ -2,7 +2,7 @@ import {
 	Entity,
 	EntityCommands,
 	Time,
-	archetype,
+	prefab,
 	query,
 	read,
 	system,
@@ -17,7 +17,13 @@ import { ProjectileHit } from '../projectiles/projectile-hit.event';
 import { BattlefieldMeshes } from './battlefield-meshes.singleton';
 import { Impact } from './impact.component';
 
-const ImpactShape = archetype(Position3, Impact, Mesh, Rotation3);
+const ImpactPrefab = prefab()
+	.with(Position3)
+	.with(Impact, { seconds: 0.2 })
+	.with(Mesh)
+	.with(Rotation3);
+
+const impactFields = [Position3, Mesh] as const;
 
 export const showImpacts = system(
 	[write(ProjectileHit), EntityCommands, read(BattlefieldMeshes)],
@@ -27,12 +33,11 @@ export const showImpacts = system(
 		}
 
 		hits.each(({ x, y, z }) => {
-			commands.spawn(ImpactShape, (position, impact, mesh) => {
+			commands.spawn(ImpactPrefab, impactFields, (position, mesh) => {
 				position.x = x;
 				position.y = y + 0.5;
 				position.z = z;
-				impact.seconds = 0.2;
-				mesh.asset = meshes.impact;
+					mesh.asset = meshes.impact;
 			});
 		});
 		hits.clear();
