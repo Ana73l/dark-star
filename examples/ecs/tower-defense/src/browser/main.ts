@@ -1,24 +1,14 @@
-import { Entity, World, assert, query, read, write } from '@dark-star/ecs';
+import { Entity, Startup, assert, query, read, system, write } from '@dark-star/ecs';
 import { RenderBackend } from '@dark-star/render';
 
-import {
-	createWaveConfig,
-	INITIAL_ENEMY_COUNT,
-	populateBattlefield,
-	populateTerrainAndCamera
-} from '../battlefield';
+import { INITIAL_ENEMY_COUNT } from '../battlefield';
 import { createShowcase } from '../bootstrap';
 import { Enemy } from '../combat/enemy.tag';
-import { BaseHealth } from '../core/base-health.component';
-import { MatchPhase, MatchState } from '../core/match-state.component';
-import { Gold } from '../economy/gold.component';
-import { WaveConfig } from '../enemy-ai/wave-config.component';
-import { loadBattlefieldMeshes } from '../scene/battlefield-assets';
 import { BattlefieldMeshes } from '../scene/battlefield-meshes.singleton';
 
 import { startFrameLoop } from './frame-loop';
-import { bindHud, getHudControls } from './hud';
-import { connectHudInput } from './input';
+import { bindHud, createHudUpdate, getHudControls } from './hud';
+import { BrowserControls, createHudInput } from './input';
 
 const enemies = query().with(Enemy).select(Entity);
 
@@ -33,10 +23,6 @@ export const startShowcase = async (): Promise<void> => {
 	const stress = url.searchParams.get('mode') === 'stress';
 	const enemyCount = Number(url.searchParams.get('enemies') ?? INITIAL_ENEMY_COUNT);
 	backendChoice.value = backendName;
-	backendChoice.addEventListener('change', () => {
-		url.searchParams.set('renderer', backendChoice.value);
-		location.href = url.href;
-	});
 	const alternate = new URL(url);
 	if (stress) {
 		alternate.searchParams.delete('mode');
@@ -58,58 +44,51 @@ export const startShowcase = async (): Promise<void> => {
 		);
 		const backend = backendName === 'webgpu' ? RenderBackend.WebGPU : RenderBackend.WebGL2;
 		const backendLabel = backend === RenderBackend.WebGPU ? 'WebGPU' : 'WebGL2';
-		const { builder, renderer } = createShowcase({ canvas, backend, profile });
-		const world = await builder.build();
-		try {
-			await loadBattlefieldMeshes(world, stress);
-			await world.execute(
-				[World, write(WaveConfig), write(MatchState), write(BaseHealth), write(Gold)],
-				(world, wave, match, base, gold) => {
-					populateTerrainAndCamera(world, stress);
-					if (stress) {
-						Object.assign(wave, createWaveConfig(enemyCount));
-						match.phase = MatchPhase.Stress;
-						base.current = base.max = 200_000;
-						gold.value = 1200;
-						populateBattlefield(world, enemyCount);
-					}
-				}
-			);
-		} catch (error) {
-			await world.dispose();
-			throw error;
-		}
+		const { builder, renderer, seedBattlefield } = createShowcase({
+			canvas, backend, profile, stressEnemies: stress ? enemyCount : 0
+		});
+		const attachControls = system([write(BrowserControls)], (input) => {
+			const { signal } = input.session;
+			backendChoice.addEventListener('change', () => {
+				url.searchParams.set('renderer', backendChoice.value);
+				location.href = url.href;
+			}, { signal });
+
+			input.hud = controls;
+			bindHud(controls, stress, signal);
+
+			input.resize = new ResizeObserver(() => {
+				const width = canvas.clientWidth;
+				const height = canvas.clientHeight;
+				const ratio = Math.min(window.devicePixelRatio, 1.5, 1920 / width, 1080 / height);
+				canvas.width = Math.max(1, Math.round(width * ratio));
+				canvas.height = Math.max(1, Math.round(height * ratio));
+			});
+			input.resize.observe(canvas);
+		})
+			.after(seedBattlefield);
+
+		const attachInput = createHudInput(controls)
+			.after(attachControls);
+		const paintHud = createHudUpdate()
+			.after(attachControls);
+		const world = await builder
+			.registerSystem(attachControls, Startup)
+			.registerSystem(attachInput, Startup)
+			.registerSystem(paintHud, Startup)
+			.build();
+
+		const { signal } = world.resources.get(BrowserControls).session;
 		const output = renderer.stats(world);
 		const meshes = read(BattlefieldMeshes).resolve(world);
 		const activeEnemies = enemies.resolve(world);
-		const hud = bindHud(world, controls, stress);
-		const disconnectHudInput = connectHudInput(world, controls, hud.selectedTower);
-		const resize = new ResizeObserver(() => {
-			const width = canvas.clientWidth;
-			const height = canvas.clientHeight;
-			const ratio = Math.min(window.devicePixelRatio, 1.5, 1920 / width, 1080 / height);
-			canvas.width = Math.max(1, Math.round(width * ratio));
-			canvas.height = Math.max(1, Math.round(height * ratio));
-		});
-		resize.observe(canvas);
-
-		const session = new AbortController();
-		const { signal } = session;
 		let reportStart = 0;
 		let frames = 0;
 		let simulation = 0;
 		let submission = 0;
-		const stop = (): void => {
-			if (!signal.aborted) {
-				session.abort();
-				resize.disconnect();
-				disconnectHudInput();
-				void world.dispose();
-			}
-		};
 		window.addEventListener('pagehide', (event) => {
 			if (!event.persisted) {
-				stop();
+				void world.dispose();
 			}
 		}, { signal });
 
@@ -127,7 +106,6 @@ export const startShowcase = async (): Promise<void> => {
 				simulation += performance.now() - tickStart - output.cpuMilliseconds;
 				submission += output.cpuMilliseconds;
 				frames++;
-				hud.update();
 				if (now - reportStart >= 350) {
 					let enemyCount = 0;
 					for (const [count] of activeEnemies) {
@@ -147,13 +125,12 @@ export const startShowcase = async (): Promise<void> => {
 					frames = simulation = submission = 0;
 				}
 			} catch (error) {
-				stop();
+				await world.dispose();
 				status.textContent = error instanceof Error ? error.message : String(error);
 			}
 		};
 
 		status.textContent = stress ? 'Stress test running' : 'Prepare the defenses';
-		hud.update();
 		startFrameLoop(frame, signal);
 	} catch (error) {
 		status.textContent = error instanceof Error ? error.message : String(error);

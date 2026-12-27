@@ -55,9 +55,45 @@ By default, sources can link to several targets and cycles are allowed. Each met
 | --- | --- |
 | `exclusive(enabled = true)` | Keeps one target per source for this relationship. Many sources can share a target. |
 | `acyclic(enabled = true)` | Rejects self-links, direct reverse links and detected longer cycles through this relationship. |
+| `destroyWithTarget(enabled = true)` | Destroys the source when any of its targets for this relationship is destroyed. By default, only the link is removed. |
 | `pageCapacity(rows)` | Limits how many sources with the same component set and target fit on one page. Pass a positive safe integer. |
 
 Cycle checks follow up to 64 candidates per new link and skip unrelated relationship types. A long or branching path can exceed that budget. Applications that require proof of acyclicity should validate the complete graph. Reading or iterating existing links adds no cycle checks.
+
+## Destroy parts with their owner
+
+An engine belongs to a vehicle, while a mechanic works on the engine. When the vehicle is destroyed, the engine and its pistons should disappear with it. The mechanic should survive and lose the repair assignment.
+
+```js
+import { Registry, relationship } from '@dark-star/entities';
+
+const PartOf = relationship()
+	.exclusive()
+	.acyclic()
+	.destroyWithTarget();
+
+const Repairing = relationship();
+const registry = new Registry();
+registry.registerComponent(PartOf);
+registry.registerComponent(Repairing);
+
+const vehicle = registry.createEntity();
+const engine = registry.createEntity([PartOf(vehicle)]);
+const piston = registry.createEntity([PartOf(engine)]);
+const mechanic = registry.createEntity([Repairing(engine)]);
+
+registry.destroyEntity(vehicle);
+
+console.log(registry.exists(engine), registry.exists(piston)); // false false
+console.log(registry.exists(mechanic)); // true
+console.log(registry.hasComponent(mechanic, Repairing(engine))); // false
+```
+
+In `PartOf(vehicle)`, the engine is the **source** that holds the pair and the vehicle is its **target**. Destroying the engine by itself also destroys the piston, while the vehicle survives. Detaching the engine or moving it to a new vehicle leaves the engine and piston intact.
+
+The registry follows incoming links marked with `.destroyWithTarget()` through the entire hierarchy. It visits each affected archetype once, so a cycle or several paths to the same part cannot destroy it twice. The 64-candidate limit applies only to cycle checks when attaching links.
+
+If a relationship accepts multiple targets, destroying **any** of them destroys the source. Use `.exclusive()` for a single owner. Pass `.destroyWithTarget(false)` before registration to restore the default behavior. The `destroysWithTarget` property reports the descriptor's current setting.
 
 ## Allocate smaller pages
 
@@ -102,10 +138,11 @@ An exclusive relationship can also carry data. Attaching the same pair with new 
 
 ## Match and remove links
 
-When a source stops referring to a target, detach that exact pair. If the target is destroyed, the registry finds and removes its incoming links.
+When a source stops referring to a target, call `registry.detachComponent(source, pair)` with the exact pair. Both entities survive even when the relationship uses `.destroyWithTarget()`.
 
-- **Registration.** Register the relationship. Pass a target ID or registered component to create a pair.
-- **Removal.** Detach a specific pair with `detachComponent(source, pair)`. Destroying a target removes its incoming pairs while keeping the former source entities live.
+Keep the full target ID when saving a reference. A packed pair ID stores only the target index, so it cannot distinguish a destroyed entity from a new occupant of the same slot. Construct the pair from the full ID when attaching it so the registry can check the generation.
+
+The registry tracks references stored as relationship pairs. An entity ID stored in a `u64` field remains unchanged when that entity is destroyed.
 
 See [Relationship queries](queries.md#relationship-queries) for exact targets, wildcards, and traversal.
 

@@ -7,9 +7,10 @@ import { AnimationClips, ClipLibrary } from './animation-clips.resource';
  * Starts newly selected sprite and model clips on the simulation clock.
  *
  * @remarks
- * `Render()` registers this system automatically. Chain `.before(updateAnimations)`
- * on systems that select clips and `.after(updateAnimations)` on systems that
- * inspect playback. Transitions run outside camera culling, preserving the
+ * `Render()` registers this system in `RenderPhase` under `PostTick`. Select
+ * clips in `Tick`. To inspect the updated playback during the same frame,
+ * register the reader in `RenderPhase` and chain `.after(updateAnimations)`.
+ * Transitions run outside camera culling, preserving the
  * time spent offscreen. Each entity has one animation target. If both a
  * sprite and mesh are present, the sprite takes precedence.
  *

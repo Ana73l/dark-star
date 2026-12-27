@@ -108,5 +108,3 @@ const campaignPaths = Array.from({ length: CAMPAIGN_LANES }, (_, lane) => {
 export const getRoad = (sector: number): readonly PathWaypoint[] => ROADS[sector];
 export const getPath = (pathId: number): EnemyPath =>
 	pathId < PATH_COUNT ? PATHS[pathId] : campaignPaths[pathId - PATH_COUNT];
-
-export const getPathLength = (pathId: number): number => getPath(pathId)?.waypoints.length ?? 0;

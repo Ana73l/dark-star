@@ -1,3 +1,4 @@
 import { relationship } from '@dark-star/ecs';
 
-export const ChildOf = relationship();
+export const ChildOf = relationship()
+	.destroyWithTarget();

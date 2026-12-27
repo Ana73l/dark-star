@@ -7,9 +7,10 @@ import { Slow } from './slow.component';
 import { tickStatus } from './tick-status.system';
 
 export const StatusPlugin = plugin((worldBuilder) => {
-	worldBuilder.registerComponent(Slow);
-	worldBuilder.registerComponent(Poison);
-	worldBuilder.registerComponent(Burn);
-	worldBuilder.registerSystem(applyStatus);
-	worldBuilder.registerSystem(tickStatus);
+	worldBuilder
+		.registerComponent(Slow)
+		.registerComponent(Poison)
+		.registerComponent(Burn)
+		.registerSystem(applyStatus)
+		.registerSystem(tickStatus);
 });

@@ -2,7 +2,7 @@
 
 A **reactive system** runs when an entity gains or loses a component. For example, a player should start with full health when it spawns. Running that initialization every tick would undo any damage the player takes. A reactive system can initialize health once, when the world first attaches the component.
 
-Finish a [query](../queries.md) with `added()` or `removed()` and register the resulting `ReactiveSystem` with [`registerSystem()`](../world.md#configure-the-builder). The world runs the callback on the main thread when it commits [commands](../commands.md), including commands from workers and startup callbacks.
+Finish a [query](../queries.md) with `added()` or `removed()` and register the resulting `ReactiveSystem` with [`registerSystem()`](../world.md#configure-the-builder). The world runs the callback on the main thread when it commits [commands](../commands.md), including commands from workers and [startup systems](../world.md#startup-systems).
 
 ## Initialize an added component
 
@@ -47,6 +47,8 @@ Removal passes the original ID, including its generation. By the time the callba
 
 Destroying an entity removes its components. Disposing the entire world skips reactive callbacks, so use [world cleanup](../world.md#cleanup) for resources that must be released at shutdown.
 
+When a [relationship uses `.destroyWithTarget()`](../relationships.md#destroy-parts-with-their-owner), destroying its target also triggers removals for each owned entity. Each removed pair supplies the original target ID. Treat it as an identifier for the old link and check that the target still exists before reading its components.
+
 ## Match a structural change
 
 The watched component determines when the callback can run. Filters narrow down which entities qualify. For `query().with(Player).added(Health, callback)`, the order in which the components become present matters.
@@ -88,6 +90,8 @@ const recordDeparture = query()
 ```
 
 A wildcard matches each changed pair separately. Replacing an [exclusive target](../relationships.md#keep-one-target-per-entity) removes the old link and adds a new one. Checking the station before deleting the arrival keeps the new record intact regardless of which handler runs first.
+
+If a station disappears during the same commit, callbacks depend on which edit the registry applies first. Destroying the station first skips the pending link, so neither callback runs for it. If the ship docks first, cleanup removes the link before callbacks run. Only `removed()` runs, with the station's original ID.
 
 | Watched component | `added()` arguments | `removed()` arguments |
 | --- | --- | --- |

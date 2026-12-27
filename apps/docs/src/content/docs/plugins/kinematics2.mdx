@@ -64,7 +64,7 @@ Updates entities with both `Velocity2` and `Acceleration2` by adding `accelerati
 | [`Acceleration2`](#acceleration2) | Read (`read`) | `x`, `y` |
 | [`Time`](/dark-star/guides/ecs/world/#time) singleton | Read (`read`) | `deltaSeconds` |
 
-The system can process query batches in parallel when workers are available and skips updates when `deltaSeconds` is zero. Order a system that sets acceleration before `applyAcceleration2` to use the new values in the same tick.
+The system runs in [`Tick`](/dark-star/guides/ecs/systems/phases/), can process query batches in parallel and skips updates when `deltaSeconds` is zero. Order a system that sets acceleration before `applyAcceleration2` to use the new values in the same tick.
 
 ### `integrateVelocity2`
 
@@ -76,7 +76,7 @@ Moves entities with both `Position2` and `Velocity2` by adding `velocity × delt
 | [`Velocity2`](#velocity2) | Read (`read`) | `x`, `y` |
 | [`Time`](/dark-star/guides/ecs/world/#time) singleton | Read (`read`) | `deltaSeconds` |
 
-The system can process query batches in parallel when workers are available and skips updates when `deltaSeconds` is zero. Order systems that need the updated positions, such as a spatial index rebuild, after `integrateVelocity2`.
+The system runs in `Tick`, can process query batches in parallel and skips updates when `deltaSeconds` is zero. Order systems that need the updated positions, such as a spatial index rebuild, after `integrateVelocity2`.
 
 ## API reference
 

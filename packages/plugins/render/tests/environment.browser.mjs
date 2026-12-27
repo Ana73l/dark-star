@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, Entity, EntityCommands, query, write } from '@dark-star/ecs';
+import { createWorld, Entity, EntityCommands, query, Startup, system, write } from '@dark-star/ecs';
 import { Aabb3, Box3, Geometry3, Sphere3 } from '@dark-star/geometry3';
 import {
 	ActiveCamera, AmbientHorizon3, AmbientLight3, CameraViewport, Environment3, EnvironmentVolume3,
@@ -21,43 +21,45 @@ const backend = new URL(location.href).searchParams.get('backend');
 const renderer = Render({ canvas, backend: RenderBackend[backend] });
 let panel;
 
+const setupScene = system([write(Assets), EntityCommands], async (assets, commands) => {
+	const ids = await assets.preload({
+		panel: mesh().add(quad({ width: 3, height: 3 }), material()).build()
+	});
+	panel = ids.panel;
+	commands.spawn([Mesh, Position3], (part) => {
+		part.asset = panel;
+	});
+	const camera = [ActiveCamera, Position3, Rotation3, OrthographicCamera3, CameraViewport];
+	commands.spawn(camera, (p, q, lens, viewport) => {
+		p.z = 4;
+		q.w = 1;
+		lens.height = 2;
+		lens.near = 0.1;
+		lens.far = 10;
+		viewport.width = 0.5;
+		viewport.height = 1;
+	});
+	commands.spawn([...camera, AmbientLight3, Light3, Fog3], (p, q, lens, viewport, light, fog) => {
+		p.z = 4;
+		q.w = 1;
+		lens.height = 2;
+		lens.near = 0.1;
+		lens.far = 10;
+		viewport.x = 0.5;
+		viewport.width = 0.5;
+		viewport.height = 1;
+		light.g = light.intensity = 1;
+		fog.mode = FogMode.Disabled;
+	});
+});
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms3)
 	.addPlugin(Geometry3)
 	.addPlugin(Graphics)
 	.addPlugin(renderer)
-	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
-		const ids = await assets.preload({
-			panel: mesh().add(quad({ width: 3, height: 3 }), material()).build()
-		});
-		panel = ids.panel;
-		commands.spawn([Mesh, Position3], (part) => {
-			part.asset = panel;
-		});
-		const camera = [ActiveCamera, Position3, Rotation3, OrthographicCamera3, CameraViewport];
-		commands.spawn(camera, (p, q, lens, viewport) => {
-			p.z = 4;
-			q.w = 1;
-			lens.height = 2;
-			lens.near = 0.1;
-			lens.far = 10;
-			viewport.width = 0.5;
-			viewport.height = 1;
-		});
-		commands.spawn([...camera, AmbientLight3, Light3, Fog3], (p, q, lens, viewport, light, fog) => {
-			p.z = 4;
-			q.w = 1;
-			lens.height = 2;
-			lens.near = 0.1;
-			lens.far = 10;
-			viewport.x = 0.5;
-			viewport.width = 0.5;
-			viewport.height = 1;
-			light.g = light.intensity = 1;
-			fog.mode = FogMode.Disabled;
-		});
-	})
+	.registerSystem(setupScene, Startup)
 	.build();
 
 const stats = renderer.stats(world);

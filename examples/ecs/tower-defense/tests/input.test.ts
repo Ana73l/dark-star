@@ -1,14 +1,32 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { read, system } from '@dark-star/ecs';
+import { Startup, assert, read, system, write } from '@dark-star/ecs';
 
 import createGame from '../src/bootstrap';
-import { applyBrowserInput, connectHudInput } from '../src/browser/input';
+import { applyBrowserInput, BrowserControls, createHudInput } from '../src/browser/input';
 import { selectPlacement } from '../src/building/select-placement.system';
 import { MatchState } from '../src/core/match-state.component';
+import { ControlsPhase } from '../src/phases';
 import { CameraAction, CameraInput } from '../src/scene/camera-input.event';
 import { controlCamera } from '../src/scene/camera.system';
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('releases browser bindings if startup fails before the frame loop starts', async () => {
+	const abort = vi.fn();
+	const disconnect = vi.fn();
+	const failStartup = system([write(BrowserControls)], (input) => {
+		input.session.signal.addEventListener('abort', abort);
+		input.resize = { disconnect, observe: vi.fn(), unobserve: vi.fn() };
+		assert(false, 'Failed to attach controls');
+	});
+
+	const builder = createGame()
+		.useThreads(1)
+		.registerSystem(failStartup, Startup);
+	await expect(builder.build()).rejects.toThrow('Failed to attach controls');
+	expect(abort).toHaveBeenCalledOnce();
+	expect(disconnect).toHaveBeenCalledOnce();
+});
 
 it('maps plugin input and HUD commands in capture order and clears interrupted gestures', async () => {
 	class Canvas extends EventTarget {
@@ -37,9 +55,14 @@ it('maps plugin input and HUD commands in capture order and clears interrupted g
 	})
 		.after(applyBrowserInput)
 		.before(selectPlacement, controlCamera);
-	await using world = await createGame().useThreads(1).registerSystem(observe).build();
 	const controls = { canvas, pause, sector, build: new EventTarget(), upgrade: new EventTarget(), overview: new EventTarget() };
-	const disconnect = connectHudInput(world, controls as unknown as Parameters<typeof connectHudInput>[1], () => 0n);
+	const attachInput = createHudInput(controls as unknown as Parameters<typeof createHudInput>[0]);
+	const world = await createGame()
+		.useThreads(1)
+		.registerSystem(attachInput, Startup)
+		.registerSystem(observe, ControlsPhase)
+		.build();
+	const input = world.resources.get(BrowserControls);
 	const dispatch = (type: string, properties: object = {}) => {
 		canvas.dispatchEvent(Object.assign(new Event(type), { clientX: 100, clientY: 100, button: 0 }, properties));
 	};
@@ -80,6 +103,10 @@ it('maps plugin input and HUD commands in capture order and clears interrupted g
 		await world.tick();
 		expect(frames[5]).toEqual([]);
 	} finally {
-		disconnect();
+		await world.dispose();
 	}
+
+	expect(input.session.signal.aborted).toBe(true);
+	pause.dispatchEvent(new Event('click'));
+	expect(input.pauseRequests).toBe(0);
 });

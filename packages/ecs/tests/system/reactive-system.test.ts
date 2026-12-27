@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import {
-	Entity, EntityCommands, SystemLocal, SystemState, Time, WILDCARD_ID, World,
+	Entity, EntityCommands, Startup, SystemLocal, SystemState, Time, WILDCARD_ID, World,
 	component, createWorld, entityLookup, event, f32, getGeneration, getIndex,
 	query, read, relationship, resource, singleton, system, tag, u32, write
 } from '@dark-star/ecs';
@@ -34,16 +34,18 @@ describe('Reactive systems', () => {
 		expect(initialize.meta({ description: undefined }).description).toBeUndefined();
 		expect(() => initialize.meta({ name: ' ' })).toThrow();
 
+		const spawnPlayers = system([EntityCommands], (commands) => {
+			commands.spawn(3, [Health], (health, index) => {
+				health.value = index;
+			});
+		});
+
 		await using world = await createWorld()
 			.registerComponent(Health)
 			.registerSystem(initialize)
 			.registerSystem(observe)
 			.registerSystem(initialize)
-			.onStartup([EntityCommands], (commands) => {
-				commands.spawn(3, [Health], (health, index) => {
-					health.value = index;
-				});
-			})
+			.registerSystem(spawnPlayers, Startup)
 			.build();
 
 		expect(calls).toEqual([3, 4, 5]);
@@ -287,6 +289,63 @@ describe('Reactive systems', () => {
 		expect(removed.mock.calls).toEqual([[source, first], [source, second], [source, next]]);
 	});
 
+	it('ignores a reparent to a destroyed target and delivers the next live generation', async () => {
+		const Parent = relationship({ rank: u32 }).exclusive().acyclic();
+		const added = vi.fn();
+		const removed = vi.fn();
+		await using world = await createWorld()
+			.registerComponent(Parent)
+			.registerSystem(query().added(Parent(WILDCARD_ID), (id, link, target) => {
+				added(id, link.rank, target);
+			}))
+			.registerSystem(query().removed(Parent(WILDCARD_ID), removed))
+			.build();
+
+		const original = world.registry.createEntity();
+		const target = world.registry.createEntity();
+		const child = world.registry.createEntity([Parent(original)], (link) => {
+			link.rank = 7;
+		});
+		world.commands.destroy(target);
+		world.commands.attach(child, Parent(target), { rank: 11 });
+		await world.tick();
+
+		expect(added).not.toHaveBeenCalled();
+		expect(removed).not.toHaveBeenCalled();
+		expect(world.registry.getComponent(child, Parent(original))?.rank).toBe(7);
+		const replacement = world.registry.createEntity();
+		expect(getIndex(replacement)).toBe(getIndex(target));
+		expect(world.registry.hasComponent(child, Parent(replacement))).toBe(false);
+
+		world.commands.attach(child, Parent(replacement), { rank: 13 });
+		await world.tick();
+		expect(added.mock.calls).toEqual([[child, 13, replacement]]);
+		expect(removed.mock.calls).toEqual([[child, original]]);
+	});
+
+	it('cleans up a link attached before target destruction without delivering a stale addition', async () => {
+		const Follows = relationship();
+		const added = vi.fn();
+		const removed = vi.fn();
+		await using world = await createWorld()
+			.registerComponent(Follows)
+			.registerSystem(query().added(Follows(WILDCARD_ID), added))
+			.registerSystem(query().removed(Follows(WILDCARD_ID), removed))
+			.build();
+
+		const target = world.registry.createEntity();
+		const source = world.registry.createEntity();
+		world.commands.attach(source, Follows(target));
+		world.commands.destroy(target);
+		await world.tick();
+
+		expect(added).not.toHaveBeenCalled();
+		expect(removed.mock.calls).toEqual([[source, target]]);
+		const replacement = world.registry.createEntity();
+		expect(getIndex(replacement)).toBe(getIndex(target));
+		expect(world.registry.hasComponent(source, Follows(replacement))).toBe(false);
+	});
+
 	it('matches every new tag pair, with a separate callback for a fixed target', async () => {
 		const Owner = tag();
 		const Other = tag();
@@ -489,6 +548,126 @@ describe('Reactive systems', () => {
 		}
 	});
 
+	it('reports owned descendants before parents and detaches surviving references to their original IDs', async () => {
+		const PartOf = relationship({ slot: u32 }).destroyWithTarget().pageCapacity(2);
+		const Repairing = relationship();
+		const Active = tag();
+		const parts = vi.fn();
+		const repairs = vi.fn();
+		const removals = vi.fn();
+		const removePart = query()
+			.with(Active)
+			.removed(PartOf(WILDCARD_ID), parts);
+		await using world = await createWorld()
+			.registerComponent(PartOf)
+			.registerComponent(Repairing)
+			.registerComponent(Active)
+			.registerSystem(removePart)
+			.registerSystem(query().removed(Repairing(WILDCARD_ID), repairs))
+			.registerSystem(query().removed(Active, removals))
+			.build();
+
+		for (let round = 0; round < 2; round++) {
+			const vehicle = world.registry.createEntity([Active]);
+			const engine = world.registry.createEntity([Active, PartOf(vehicle)]);
+			const pistons = Array.from({ length: 5 }, () => world.registry.createEntity([Active, PartOf(engine)]));
+			const mechanic = world.registry.createEntity([Repairing(engine)]);
+			world.commands.destroy(vehicle);
+			world.commands.destroy(engine);
+			world.commands.destroy(pistons[0]);
+			await world.tick();
+
+			expect(parts.mock.calls).toHaveLength(pistons.length + 1);
+			expect(parts.mock.calls).toEqual(expect.arrayContaining(pistons.map((id) => [id, engine])));
+			expect(parts.mock.calls.at(-1)).toEqual([engine, vehicle]);
+			expect(repairs.mock.calls).toEqual([[mechanic, engine]]);
+			expect(removals.mock.calls).toHaveLength(pistons.length + 2);
+			expect(removals.mock.calls).toEqual(expect.arrayContaining(pistons.map((id) => [id])));
+			expect(removals.mock.calls.slice(-2)).toEqual([[engine], [vehicle]]);
+			expect(world.registry.exists(mechanic)).toBe(true);
+			parts.mockClear();
+			repairs.mockClear();
+			removals.mockClear();
+		}
+	});
+
+	it('captures both sides of a cycle and matches the original archetype of a doubly linked source', async () => {
+		const PartOf = relationship().destroyWithTarget();
+		const Tracks = relationship();
+		const removed = vi.fn();
+		const tracked = vi.fn();
+		const trackRemoval = query()
+			.with(Tracks(WILDCARD_ID))
+			.removed(PartOf(WILDCARD_ID), tracked);
+		await using world = await createWorld()
+			.registerComponent(PartOf)
+			.registerComponent(Tracks)
+			.registerSystem(query().removed(PartOf(WILDCARD_ID), removed))
+			.registerSystem(trackRemoval)
+			.build();
+
+		const a = world.registry.createEntity();
+		const b = world.registry.createEntity([PartOf(a), Tracks(a)]);
+		world.registry.attachComponent(a, PartOf(b));
+		world.commands.destroy(a);
+		await world.tick();
+
+		expect(removed.mock.calls).toHaveLength(2);
+		expect(removed.mock.calls).toEqual(expect.arrayContaining([[a, b], [b, a]]));
+		expect(tracked.mock.calls).toEqual([[b, a]]);
+	});
+
+	it('uses the owner at destruction and ignores later edits to dead sources and links to dead descendants', async () => {
+		const PartOf = relationship().exclusive().destroyWithTarget();
+		const Active = tag();
+		const added = vi.fn();
+		await using world = await createWorld()
+			.registerComponent(PartOf)
+			.registerComponent(Active)
+			.registerSystem(query().added(PartOf(WILDCARD_ID), added))
+			.build();
+
+		const root = world.registry.createEntity();
+		const other = world.registry.createEntity();
+		const moved = world.registry.createEntity([PartOf(root)]);
+		const doomed = world.registry.createEntity([PartOf(root)]);
+		const survivor = world.registry.createEntity([PartOf(other)]);
+		world.commands.attach(moved, PartOf(other));
+		world.commands.destroy(root);
+		world.commands.attach(doomed, PartOf(other));
+		world.commands.attach(survivor, PartOf(doomed));
+		world.commands.attach(survivor, Active);
+		await world.tick();
+
+		expect(added.mock.calls).toEqual([[moved, other]]);
+		expect(world.registry.exists(doomed)).toBe(false);
+		expect(world.registry.hasComponent(survivor, PartOf(other))).toBe(true);
+		expect(world.registry.hasComponent(survivor, Active)).toBe(true);
+	});
+
+	it('removes each owned entity once when grouped commands also destroy its siblings explicitly', async () => {
+		const PartOf = relationship().destroyWithTarget();
+		const removed = vi.fn();
+		await using world = await createWorld()
+			.registerComponent(PartOf)
+			.registerSystem(query().removed(PartOf(WILDCARD_ID), removed))
+			.build();
+
+		const parent = world.registry.createEntity();
+		const children = Array.from({ length: 1_100 }, () => world.registry.createEntity([PartOf(parent)]));
+		world.commands.destroy(children[0]);
+		world.commands.destroy(parent);
+		for (const child of children) {
+			world.commands.destroy(child);
+		}
+		await world.tick();
+
+		expect(removed.mock.calls).toHaveLength(children.length);
+		expect(new Set(removed.mock.calls.map(([id]) => id))).toEqual(new Set(children));
+		expect(removed.mock.calls.every(([, target]) => target === parent)).toBe(true);
+		expect(children.every((id) => !world.registry.exists(id))).toBe(true);
+	});
+
 	it('rejects change-detection filters, asynchronous handlers and nested commits', async () => {
 		const Health = component({ value: u32 });
 		expect(() => query().withChanged(Health).added(Health, () => {})).toThrow('change-detection');
@@ -570,17 +749,21 @@ describe('Reactive systems', () => {
 		const Ready = tag();
 		const notify = vi.fn();
 		const handler = query().added(Ready, notify);
+		const spawnWhileDisabled = system([World], (world) => {
+			world.systems.disable(handler);
+			world.commands.spawn([Ready]);
+		});
+		const spawnWhileEnabled = system([World], (world) => {
+			world.systems.enable(handler);
+			world.commands.spawn([Ready]);
+		})
+			.after(spawnWhileDisabled);
+
 		await using world = await createWorld()
 			.registerComponent(Ready)
 			.registerSystem(handler)
-			.onStartup([World], (world) => {
-				world.systems.disable(handler);
-				world.commands.spawn([Ready]);
-			})
-			.onStartup([World], (world) => {
-				world.systems.enable(handler);
-				world.commands.spawn([Ready]);
-			})
+			.registerSystem(spawnWhileDisabled, Startup)
+			.registerSystem(spawnWhileEnabled, Startup)
 			.build();
 
 		expect(notify).toHaveBeenCalledOnce();

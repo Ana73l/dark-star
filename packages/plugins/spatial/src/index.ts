@@ -12,6 +12,7 @@ export * from './index-sources/spatial-source';
 export { withSpatialPages } from './index-sources/query-spatial-pages';
 export * from './spatial-maintenance';
 export * from './spatial-index';
+export * from './spatial.phase';
 
 export * from './spatial2/bounds2';
 export * from './spatial2/ray2';

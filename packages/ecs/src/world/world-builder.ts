@@ -6,8 +6,9 @@ import type { Plugin } from '../plugin';
 import type { ResourceDescriptor } from '../resource';
 import type { ResourceFactoryOverride } from '../resource/resource-store';
 import type { ExecutorClass, System } from '../system';
+import { Phase, PhaseSchedule, Startup, Tick } from '../system/phase';
 import { ReactiveSystem } from '../system/reactive-system';
-import type { ParametersOf, SystemFunction, ValidSystemParameters } from '../system/system';
+import type { ParametersOf } from '../system/system';
 import type { SystemParameters } from '../system/system-parameter';
 import type { Thread } from '../threads';
 import { WorkerWorld } from '../worker/worker-world';
@@ -16,8 +17,6 @@ import { MainWorld } from './main-world';
 import type { WorldOptions } from './main-world';
 import { Time } from './time.singleton';
 import type { World, WorldContext } from './world';
-import { bindWorldCallback } from './world-callback';
-import type { WorldHook } from './world-callback';
 
 /**
  * Collects descriptors and builds the world that executes them.
@@ -39,12 +38,13 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
      * Initial singleton field values to apply after component registration.
      */
     readonly #singletons = new Map<SingletonComponent<any>, ComponentWriteData<SingletonComponent<any>>>();
-    /**
-     * @private
-     *
-     * Systems in their world registration order.
-     */
-    readonly #systems = new Set<System>();
+	/**
+	 * @private
+	 *
+	 * A descriptor can belong to a different phase in each builder. Insertion
+	 * order determines tick indices independently of lifecycle registrations.
+	 */
+	readonly #systems = new Map<System, Phase>();
 	/**
 	 * @private
 	 *
@@ -88,12 +88,6 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
      * Dedicated thread descriptors selected for the world.
      */
     readonly #threads = new Set<Thread>();
-    /**
-     * @private
-     *
-     * One-off startup callbacks in their registration order.
-     */
-    readonly #startup: WorldHook[] = [];
     /**
      * @private
      *
@@ -169,7 +163,7 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
      * Runs a plugin's setup immediately, once per builder.
      *
      * @remarks Setup can install other plugins through this same builder.
-     *   Register asynchronous initialization with {@link onStartup}.
+     *   Register asynchronous initialization in {@link Startup}.
      *   If setup throws, start with a new builder.
      * @param plugin - Descriptor created with `plugin()`.
      * @returns This builder after the plugin runs.
@@ -190,7 +184,7 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
             if (isPromiseLike(result)) {
                 // Consume a possible rejection after reporting the invalid setup.
                 void Promise.resolve(result).catch(() => undefined);
-                assert(false, 'Plugin setup must be synchronous. Use onStartup() for asynchronous initialization.');
+				assert(false, 'Plugin setup must be synchronous. Register an asynchronous system in Startup.');
             }
         } catch (error) {
             this.#pluginSetupFailed = true;
@@ -276,20 +270,39 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
     }
 
 	/**
-	 * Registers a scheduled or reactive system once per world.
+	 * Registers a system for a world operation or a structural transition.
 	 *
-	 * @remarks Scheduled systems run during ticks. Reactive systems handle
-	 * matching additions and removals during commits on the main thread,
-	 * including commands recorded during startup.
+	 * @remarks
+	 * Ordinary systems default to {@link Tick}. Reactive systems handle matching
+	 * additions and removals during commits, including startup commands.
 	 *
 	 * @param system - Descriptor whose parameters are resolved at build time.
 	 * @returns This builder for chaining.
 	 */
-	public registerSystem(system: System | ReactiveSystem): this {
+	public registerSystem(system: System | ReactiveSystem): this;
+	/**
+	 * Assigns a system to a built-in or nested phase in this builder.
+	 *
+	 * @remarks
+	 * The builder discovers parent phases and their ordering links automatically.
+	 * Repeating the same registration is harmless. A system can belong to one
+	 * phase per builder, including the one-shot Startup and Dispose schedules.
+	 *
+	 * @param system - Descriptor to execute in this phase.
+	 * @param phase - Group for this registration. Defaults to {@link Tick}.
+	 * @returns This builder for chaining.
+	 */
+	public registerSystem(system: System, phase?: Phase): this;
+	public registerSystem(system: System | ReactiveSystem, phase?: Phase): this {
 		if (system instanceof ReactiveSystem) {
+			assert(phase === undefined, 'Reactive systems run during commits and cannot have a phase');
 			(this.#reactiveSystems ??= new Set()).add(system);
 		} else {
-			this.#systems.add(system);
+			phase ??= Tick;
+			assert(phase instanceof Phase, 'Expected a system phase');
+			const previous = this.#systems.get(system);
+			assert(!previous || previous === phase, 'System already registered in another phase');
+			this.#systems.set(system, phase);
 		}
 
 		return this;
@@ -317,49 +330,59 @@ export class WorldBuilder<TWorld extends WorldContext = World> {
         return this;
     }
 
-    /**
-     * Registers a callback to run once on main for each world built from this builder.
-     *
-     * @remarks Callbacks run in registration order after resources and singletons are
-     *   initialized. Deferred entity changes are applied between startup callbacks and
-     *   included in the initial worker snapshot.
-     * @typeParam TDependencies - Ordered system parameter tuple for the callback.
-     * @param dependencies - Descriptors resolved in the initialized main world.
-     * @param callback - Setup operation receiving the resolved dependencies.
-     * @returns This builder for chaining.
-     */
-    public onStartup<const TDependencies extends SystemParameters>(
-        dependencies: ValidSystemParameters<TDependencies>,
-        callback: SystemFunction<TDependencies>
-    ): this {
-        this.#startup.push(bindWorldCallback<TDependencies, void | Promise<void>>(dependencies, callback));
+	/**
+	 * Builds a snapshot of the registrations. Only recurring systems receive
+	 * worker indices, so one-shot systems never shift the worker's dispatch IDs.
+	 *
+	 * @returns A promise for the initialized world.
+	 * @throws If a dependency would reverse the world lifecycle.
+	 */
+	public async build(): Promise<TWorld> {
+		assert(!this.#pluginSetupFailed, 'Cannot build a world after plugin setup failed');
+		const systems: System[] = [];
+		const startup: System[] = [];
+		const dispose: System[] = [];
+		let phases: Map<System, Phase> | undefined;
+		for (const [descriptor, phase] of this.#systems) {
+			for (const earlier of descriptor.afterSystems) {
+				const source = this.#systems.get(earlier);
+				assert(!source || source.schedule <= phase.schedule, 'System dependency reverses the world lifecycle');
+			}
+			for (const later of descriptor.beforeSystems) {
+				const target = this.#systems.get(later);
+				assert(!target || target.schedule >= phase.schedule, 'System dependency reverses the world lifecycle');
+			}
 
-        return this;
-    }
+			if (phase !== Tick) {
+				(phases ??= new Map()).set(descriptor, phase);
+			}
+			if (phase.schedule === PhaseSchedule.Startup) {
+				startup.push(descriptor);
+			} else if (phase.schedule === PhaseSchedule.Dispose) {
+				dispose.push(descriptor);
+			} else {
+				systems.push(descriptor);
+			}
+		}
 
-    /**
-     * Builds the world from a snapshot of the collected registrations.
-     *
-     * @returns A promise for the initialized world.
-     */
-    public async build(): Promise<TWorld> {
-        assert(!this.#pluginSetupFailed, 'Cannot build a world after plugin setup failed');
-        return this.#create({
-            threadCount: this.#threadCount,
-            bootstrapPath: this.#bootstrapPath,
-            executor: this.#executor,
-            components: [...this.#components],
-            singletons: new Map(this.#singletons).set(Time, { deltaSeconds: 0, elapsedSeconds: 0, tick: 0 }),
-			systems: [...this.#systems],
+		return this.#create({
+			threadCount: this.#threadCount,
+			bootstrapPath: this.#bootstrapPath,
+			executor: this.#executor,
+			components: [...this.#components],
+			singletons: new Map(this.#singletons).set(Time, { deltaSeconds: 0, elapsedSeconds: 0, tick: 0 }),
+			systems,
+			phases,
+			startup,
+			dispose,
 			reactiveSystems: this.#reactiveSystems && [...this.#reactiveSystems],
-            plugins: [...this.#plugins],
-            events: [...this.#events],
-            resources: [...this.#resources],
-            resourceFactories: new Map(this.#resourceFactories),
-            threads: [...this.#threads],
-            startup: [...this.#startup]
-        });
-    }
+			plugins: [...this.#plugins],
+			events: [...this.#events],
+			resources: [...this.#resources],
+			resourceFactories: new Map(this.#resourceFactories),
+			threads: [...this.#threads]
+		});
+	}
 }
 
 /**

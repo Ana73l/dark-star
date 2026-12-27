@@ -19,11 +19,11 @@ Install both packages in a new project.
 
 ## Usage
 
-Pass `AssetsPlugin` to `addPlugin()` before building the world. In this example, `Briefings` registers a text loader, and `GameAssetIds` holds the IDs for a level. The startup callbacks load the briefing and read it from the store.
+Pass `AssetsPlugin` to `addPlugin()` before building the world. In this example, `Briefings` registers a text loader, and `GameAssetIds` holds the IDs for a level. The startup systems load the briefing and read it from the store.
 
 ```js
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, read, resource, write } from '@dark-star/ecs';
+import { Startup, system, createWorld, read, resource, write } from '@dark-star/ecs';
 
 const Briefings = resource(
 	[Assets],
@@ -46,16 +46,21 @@ const GameAssetIds = resource([Assets], (assets) =>
 	assets.register({ levels: { arena: '/assets/arena.txt' } })
 );
 
+const loadLevels = system([write(Assets), read(GameAssetIds)], async (assets, ids) => {
+	await assets.preload(ids.levels);
+});
+
+const showBriefing = system([read(Briefings), read(GameAssetIds)], (briefings, ids) => {
+	console.log(briefings.get(ids.levels.arena));
+})
+	.after(loadLevels);
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.registerResource(Briefings)
 	.registerResource(GameAssetIds)
-	.onStartup([write(Assets), read(GameAssetIds)], (assets, ids) =>
-		assets.preload(ids.levels)
-	)
-	.onStartup([read(Briefings), read(GameAssetIds)], (briefings, ids) => {
-		console.log(briefings.get(ids.levels.arena));
-	})
+	.registerSystem(loadLevels, Startup)
+	.registerSystem(showBriefing, Startup)
 	.build();
 ```
 
@@ -74,7 +79,7 @@ The main world owns the manager, loader registry, and decoded values. ECS worker
 
 ### Loader resources
 
-Plugins can contribute loaders from resource factories that depend on `Assets`. The world runs all resource factories before their `init()` hooks. Use `onStartup()` to preload assets that depend on a renderer or another resource initialized by those hooks. [Resource initialization](/dark-star/guides/ecs/resources/#initialize-a-resource-asynchronously)
+Plugins can contribute loaders from resource factories that depend on `Assets`. The world runs all resource factories before their `init()` hooks. Use a [`Startup` system](/dark-star/guides/ecs/systems/phases/) to preload assets that depend on a renderer or another resource initialized by those hooks. [Resource initialization](/dark-star/guides/ecs/resources/#initialize-a-resource-asynchronously)
 
 Return the typed store from the factory when systems need to read decoded values. In the example, `Briefings` exposes the store and declares a conflict with writes to `Assets`, which can change its values. [Renderer integrations](/dark-star/guides/assets/renderers/)
 

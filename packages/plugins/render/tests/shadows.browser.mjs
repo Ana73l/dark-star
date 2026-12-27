@@ -59,7 +59,7 @@ const cutout = {
 
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, Entity, EntityCommands, query, write } from '@dark-star/ecs';
+import { createWorld, Entity, EntityCommands, query, Startup, system, write } from '@dark-star/ecs';
 import {
 	ActiveCamera, CameraViewport, DirectionalLight3, Graphics, Hidden, Light3, LightShadow3,
 	Mesh, OrthographicCamera3, PointLight3, ShadowCaster3, ShadowReceiver3, SpotLight3,
@@ -88,73 +88,75 @@ const patch = (size) => geometry({
 	indices: Uint16Array.of(0, 1, 2, 0, 2, 3)
 });
 
+const setupScene = system([write(Assets), EntityCommands], async (assets, commands) => {
+	const ids = await assets.preload({
+		cutout: '/cutout.gltf',
+		panel: mesh().add(quad({ width: 2, height: 2 }), material()).build(),
+		blocker: mesh().add(quad({ width: 0.7, height: 0.7 }), material()).build(),
+		normals: mesh()
+			.add(patch(1).translate(-0.5, 0, 0), surface)
+			.add(patch(0.001), surface)
+			.add(patch(0).translate(0.5, 0, 0), surface)
+			.build()
+	});
+	panel = ids.panel;
+	commands.spawn([Mesh, Position3, ShadowReceiver3], (part) => {
+		part.asset = panel;
+	});
+	commands.spawn([Mesh, Position3], (part, position) => {
+		part.asset = panel;
+		position.x = 6;
+	});
+	commands.spawn([Mesh, Position3], (part, position) => {
+		part.asset = ids.normals;
+		position.x = 6;
+		position.y = 0.65;
+		position.z = 0.1;
+	});
+	// Both blockers are entirely outside their camera's frustum.
+	commands.spawn([Mesh, Position3, ShadowCaster3, SpatialStatic], (part, p) => {
+		part.asset = ids.cutout;
+		p.x = 2;
+		p.y = -0.65;
+		p.z = 2;
+	});
+	for (const x of [0, 6]) {
+		commands.spawn([Mesh, Position3, ShadowCaster3], (part, p) => {
+			part.asset = ids.blocker;
+			p.x = x + 2;
+			p.z = 2;
+		});
+		commands.spawn([ActiveCamera, Position3, Rotation3, OrthographicCamera3, CameraViewport],
+			(p, q, lens, viewport) => {
+				p.x = x;
+				p.z = 4;
+				q.w = 1;
+				lens.height = 2;
+				lens.near = 0.1;
+				lens.far = 10;
+				viewport.x = x ? 0.5 : 0;
+				viewport.width = 0.5;
+				viewport.height = 1;
+			}
+		);
+	}
+	commands.spawn([DirectionalLight3, Light3, Rotation3, LightShadow3], (l, q, shadow) => {
+		l.r = l.g = l.b = 1;
+		l.intensity = 4;
+		q.y = Math.sin(Math.PI / 8);
+		q.w = Math.cos(Math.PI / 8);
+		shadow.mapSize = 512;
+		shadow.depthBias = 0.0005;
+	});
+});
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms3)
 	.addPlugin(Graphics)
 	.registerComponent(SpatialStatic)
 	.addPlugin(renderer)
-	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
-		const ids = await assets.preload({
-			cutout: '/cutout.gltf',
-			panel: mesh().add(quad({ width: 2, height: 2 }), material()).build(),
-			blocker: mesh().add(quad({ width: 0.7, height: 0.7 }), material()).build(),
-			normals: mesh()
-				.add(patch(1).translate(-0.5, 0, 0), surface)
-				.add(patch(0.001), surface)
-				.add(patch(0).translate(0.5, 0, 0), surface)
-				.build()
-		});
-		panel = ids.panel;
-		commands.spawn([Mesh, Position3, ShadowReceiver3], (part) => {
-			part.asset = panel;
-		});
-		commands.spawn([Mesh, Position3], (part, position) => {
-			part.asset = panel;
-			position.x = 6;
-		});
-		commands.spawn([Mesh, Position3], (part, position) => {
-			part.asset = ids.normals;
-			position.x = 6;
-			position.y = 0.65;
-			position.z = 0.1;
-		});
-		// Both blockers are entirely outside their camera's frustum.
-		commands.spawn([Mesh, Position3, ShadowCaster3, SpatialStatic], (part, p) => {
-			part.asset = ids.cutout;
-			p.x = 2;
-			p.y = -0.65;
-			p.z = 2;
-		});
-		for (const x of [0, 6]) {
-			commands.spawn([Mesh, Position3, ShadowCaster3], (part, p) => {
-				part.asset = ids.blocker;
-				p.x = x + 2;
-				p.z = 2;
-			});
-			commands.spawn([ActiveCamera, Position3, Rotation3, OrthographicCamera3, CameraViewport],
-				(p, q, lens, viewport) => {
-					p.x = x;
-					p.z = 4;
-					q.w = 1;
-					lens.height = 2;
-					lens.near = 0.1;
-					lens.far = 10;
-					viewport.x = x ? 0.5 : 0;
-					viewport.width = 0.5;
-					viewport.height = 1;
-				}
-			);
-		}
-		commands.spawn([DirectionalLight3, Light3, Rotation3, LightShadow3], (l, q, shadow) => {
-			l.r = l.g = l.b = 1;
-			l.intensity = 4;
-			q.y = Math.sin(Math.PI / 8);
-			q.w = Math.cos(Math.PI / 8);
-			shadow.mapSize = 512;
-			shadow.depthBias = 0.0005;
-		});
-	})
+	.registerSystem(setupScene, Startup)
 	.build();
 
 const stats = renderer.stats(world);

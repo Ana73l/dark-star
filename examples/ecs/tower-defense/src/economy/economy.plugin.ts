@@ -5,5 +5,8 @@ import { Reward } from './reward.component';
 import { grantReward } from './grant-reward.system';
 
 export const EconomyPlugin = plugin((builder) => {
-	builder.registerComponent(Gold).registerComponent(Reward).registerSystem(grantReward);
+	builder
+		.registerComponent(Gold)
+		.registerComponent(Reward)
+		.registerSystem(grantReward);
 });

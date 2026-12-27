@@ -390,9 +390,9 @@ export class CommandStream {
 			return;
 		}
 
-		this.#collectDiffs(registry);
 		this.#locked = true;
 		try {
+			this.#collectDiffs(registry);
 			registry.applyEdits(this.#spawned, this.#diffs, transitions);
 		} finally {
 			this.#locked = false;
@@ -584,33 +584,35 @@ export class CommandStream {
 
 				assert(type === CommandType.Attach || type === CommandType.Detach, 'Invalid worker command type');
 
-				let componentId = view.getBigInt64(offset + COMMAND_COMPONENT_OFFSET, LITTLE_ENDIAN);
+				const componentId = view.getBigInt64(offset + COMMAND_COMPONENT_OFFSET, LITTLE_ENDIAN);
 				let component: Component | null;
 				if (componentId < 0n) {
 					const start = Number(-componentId);
 					assert(start >= expected && start + COMPONENT_BYTES <= view.byteLength, 'Invalid worker pair offset');
 					component = decodeComponent(view, start, resolver);
-					componentId = resolver.resolveComponentId(component);
+					// Validate the packet now, but retain the target generation until commit.
+					resolver.resolveComponentId(component);
 				} else {
 					component = resolver.getComponentById(componentId);
 				}
 				assert(component, 'Command component id is not registered');
+				const reference = componentId < 0n ? component : componentId;
 
 				if (type === CommandType.Detach) {
-					this.detach(entityId, componentId);
+					this.detach(entityId, reference);
 					continue;
 				}
 
 				const address = view.getInt32(offset + COMMAND_PAYLOAD_OFFSET, LITTLE_ENDIAN);
 				if (address === NO_PAYLOAD) {
-					this.attach(entityId, componentId);
+					this.attach(entityId, reference);
 					continue;
 				}
 
 				const layout = this.#payloads.layout(component);
 				assert(layout, 'Worker command payload requires a data component');
 
-				this.attach(entityId, componentId, this.#payloads.read(layout, payloadPages, address));
+				this.attach(entityId, reference, this.#payloads.read(layout, payloadPages, address));
 			}
 		} catch (error) {
 			this.#types.length = length;
@@ -737,9 +739,7 @@ export class CommandStream {
 			}
 
 			let id: ComponentId;
-			if (typeof component === 'bigint') {
-				id = component;
-			} else if (encodePairs && isPairComponent(component)) {
+			if (encodePairs && typeof component !== 'bigint' && isPairComponent(component)) {
 				const relation = resolver.resolveComponentId(component.relation);
 				const target = resolver.resolveComponentId(component.target);
 				id = createPair(relation, target);

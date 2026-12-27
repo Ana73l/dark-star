@@ -6,13 +6,14 @@ A **world** is an independent instance of the ECS. It stores entities and their 
 
 ## Configure the builder
 
-Before a match begins, the builder needs the component definitions, gameplay systems, and shared services the match will use. Register a singleton with its initial value and use a [plugin](plugins.md) when a feature brings several registrations and startup callbacks.
+Before a match begins, the builder needs the component definitions, gameplay systems, and shared services the match will use. Register a singleton with its initial value and use a [plugin](plugins.md) when a feature brings several registrations and startup systems.
 
 | Builder method | Use |
 | --- | --- |
 | `registerComponent(Component)` | Make an entity component, tag, or relationship available to the world. |
 | `registerComponent(Singleton, initialValue)` | Set the starting value of a singleton. |
 | `registerSystem(system)` | Schedule a system for ticks or register a [reactive system](systems/reactive.md) for component changes. |
+| `registerSystem(system, phase)` | Assign a system to a [phase](systems/phases.md) for startup, ticks, or cleanup. |
 | `registerResource(Resource)` | Create a resource when the world builds. |
 | `registerEvent(Event)` | Make an event stream available to producers and readers. |
 | `registerThread(Thread)` | Make a dedicated worker available to main-thread systems. |
@@ -38,61 +39,9 @@ Every world registers these singletons automatically during `.build()`.
 
 A map can start with one entity and accept placement requests once the simulation is running. The plugin registers positions and spawns the first entity during startup. Application code places a second entity through `world.execute()` and reads positions and the clock through declared parameters.
 
-<!-- language-tabs -->
-
-#### JavaScript
-
 ```js
-import { EntityCommands, component, createWorld, f32, plugin, query, read, singleton, system, u32, write } from '@dark-star/ecs';
-
-const Clock = singleton({ tick: u32 });
-const Position = component({ x: f32 });
-const advanceClock = system([write(Clock)], (clock) => {
-	clock.tick++;
-});
-const positions = query()
-	.with(Position)
-	.select(read(Position));
-
-const mapPlugin = plugin((builder) => {
-	builder
-		.registerComponent(Position)
-		.onStartup([EntityCommands], (commands) => {
-			commands.spawn([Position], (position) => {
-				position.x = 20;
-			});
-		});
-});
-
-const world = await createWorld()
-	.registerComponent(Clock, { tick: 0 })
-	.registerSystem(advanceClock)
-	.addPlugin(mapPlugin)
-	.build();
-
-await world.tick(1 / 60);
-
-await world.execute([EntityCommands], (commands) => {
-	commands.spawn([Position], (position) => {
-		position.x = 24;
-	});
-});
-
-await world.execute([read(Clock), positions], (clock, rows) => {
-	console.log(clock.tick); // 1
-	for (const [count, position] of rows) {
-		for (let row = 0; row < count; row++) {
-			console.log(position.x[row]); // 20, then 24
-		}
-	}
-});
-```
-
-#### TypeScript
-
-```ts
 import {
-	EntityCommands, component, createWorld, f32, plugin, query, read,
+	EntityCommands, Startup, component, createWorld, f32, plugin, query, read,
 	singleton, system, u32, write
 } from '@dark-star/ecs';
 
@@ -105,14 +54,16 @@ const positions = query()
 	.with(Position)
 	.select(read(Position));
 
+const seedMap = system([EntityCommands], (commands) => {
+	commands.spawn([Position], (position) => {
+		position.x = 20;
+	});
+});
+
 const mapPlugin = plugin((builder) => {
 	builder
 		.registerComponent(Position)
-		.onStartup([EntityCommands], (commands) => {
-			commands.spawn([Position], (position) => {
-				position.x = 20;
-			});
-		});
+		.registerSystem(seedMap, Startup);
 });
 
 const world = await createWorld()
@@ -139,8 +90,6 @@ await world.execute([read(Clock), positions], (clock, rows) => {
 });
 ```
 
-<!-- /language-tabs -->
-
 ## Ticks and application actions
 
 The frame loop advances the simulation, while input handlers may need to request a single change between ticks. The world serializes both kinds of work so a callback can resolve its parameters and finish before another operation uses the same state.
@@ -150,14 +99,14 @@ The frame loop advances the simulation, while input handlers may need to request
 
 Await `world.execute()` from application code outside a running system or another world callback, because the queued operation waits for current work to finish. A failed tick rejects its promise and prevents future ticks and command commits on the failed world.
 
-## Startup callbacks
+## Startup systems
 
-An arena can spawn its first wave before any gameplay systems run. Register that work with `onStartup(parameters, callback)`, which runs once on the main thread during `.build()` after singletons and resources are available.
+To spawn the first wave before gameplay begins, register a system with `.registerSystem(spawnWave, Startup)`. The [`Startup` phase](systems/phases.md#run-setup-and-cleanup-once) runs once on the main thread after singletons and resources are available.
 
-Startup callbacks run in registration order. The ECS applies each callback's queued commands before starting the next callback. Use two callbacks to create a parent and its children.
+The world applies the commands queued by each startup system before running the next one. For example, when a child needs a live parent ID, order the second system with `.after(spawnParent)`.
 
-1. Spawn the parent in the first callback.
-2. Pass a selector for the parent to the second callback and read its live ID.
+1. Spawn the parent in the first system.
+2. Pass a selector for the parent to the second system and read its live ID.
 3. Spawn the children and attach links to the parent using its live ID. See [Relationships](relationships.md#attach-and-remove-a-link).
 
 Workers receive the resulting world state when they start.
@@ -174,7 +123,7 @@ world.systems.resume(advanceClock);
 
 Use `disable()` and `enable()` when a game mode should deactivate a system and restart its timing when it returns. Disabling resets the timing counters, while pausing saves their progress for when the system resumes.
 
-Reactive systems also support `disable()` and `enable()`. A disabled system skips matching changes, so enabling it only affects future changes. The timing controls `pause()` and `resume()` apply to scheduled systems.
+Reactive systems also support `disable()` and `enable()`. A disabled system skips matching changes, so enabling it only affects future changes. The timing controls `pause()` and `resume()` apply to recurring systems.
 
 ## Build a world with workers
 
@@ -246,6 +195,6 @@ See [Multithreading](threading.md) for how the scheduler distributes work and th
 
 ## Cleanup
 
-Closing a match or editor preview can leave a tick or an application callback in progress. Await `world.dispose()` so accepted work finishes before the world releases its resources, storage, and workers. Use `world.onDispose(parameters, callback)` for application cleanup that needs access to those services during shutdown. It returns a function that removes the callback before shutdown reaches it.
+Closing a match or editor preview can leave a tick or an application callback in progress. Await `world.dispose()` so accepted work finishes before the world releases its resources, storage, and workers. Register cleanup systems with `.registerSystem(saveMatch, Dispose)` while configuring the builder. For cleanup added after the world is built, use `world.onDispose(parameters, callback)`. It returns a function that removes the callback before shutdown reaches it.
 
 See [`WorldBuilder`](https://ana73l.github.io/dark-star/api/dark-star/ecs/classes/worldbuilder/) and [`World`](https://ana73l.github.io/dark-star/api/dark-star/ecs/interfaces/world/) in the API Reference.

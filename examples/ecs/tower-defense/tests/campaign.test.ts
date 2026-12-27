@@ -1,15 +1,15 @@
-import { Entity, NIL_ID, query, read, World, write } from '@dark-star/ecs';
+import { Entity, NIL_ID, query, read, write } from '@dark-star/ecs';
 import { Point3 } from '@dark-star/geometry3';
 import { Acceleration3, Velocity3 } from '@dark-star/kinematics3';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 import { expect, it } from 'vitest';
 
-import { populateBattlefield } from '../src/battlefield';
-import createGame from '../src/bootstrap';
+import createGame, { createShowcase } from '../src/bootstrap';
 import { BuildGrid } from '../src/building/build-grid';
 import { BuildRequested } from '../src/building/build-requested.event';
 import { SelectedTower } from '../src/building/selected-tower.component';
 import { createTower, MUZZLE_LENGTH, TURRET_HEIGHT } from '../src/building/tower';
+import { TowerBase } from '../src/building/tower-base.tag';
 import { TowerLevel } from '../src/building/tower-level.component';
 import { UpgradeRequested } from '../src/building/upgrade-requested.event';
 import { PROJECTILE_SPEED } from '../src/combat/aim.system';
@@ -21,10 +21,13 @@ import { Health } from '../src/combat/health.component';
 import { Range } from '../src/combat/range.component';
 import { Target } from '../src/combat/target.component';
 import { Turret } from '../src/combat/turret.component';
+import { BaseHealth } from '../src/core/base-health.component';
 import { MatchPhase, MatchState } from '../src/core/match-state.component';
 import { PauseRequested } from '../src/core/pause-requested.event';
 import { Gold } from '../src/economy/gold.component';
+import { Reward } from '../src/economy/reward.component';
 import { PathId } from '../src/enemy-ai/path-id.component';
+import { ReachedGoal } from '../src/enemy-ai/reached-goal.tag';
 import { WaveConfig } from '../src/enemy-ai/wave-config.component';
 import { WaypointIndex } from '../src/enemy-ai/waypoint-index.component';
 import { getPath, getRoad, LANES_PER_ROAD } from '../src/enemy-ai/path-data';
@@ -32,27 +35,30 @@ import { NEXT_WAVE_DELAY } from '../src/enemy-ai/waves';
 import { MoveSpeed } from '../src/movement/move-speed.component';
 import { Lifetime } from '../src/projectiles/lifetime.component';
 import { Projectile } from '../src/projectiles/projectile.tag';
+import { BattlefieldMeshes } from '../src/scene/battlefield-meshes.singleton';
 import { Impact } from '../src/scene/impact.component';
 import { cellCenter } from '../src/terrain/campaign-terrain';
 import { DEFENSE_HEIGHT } from '../src/terrain/defense-terrain';
 
 const STEP = 1 / 64;
 
-it('seeds stress enemies from main after the world is built', async () => {
-	const world = await createGame().useThreads(1).build();
-	try {
-		const enemies = query().with(Enemy).select(Entity).resolve(world);
-		expect([...enemies]).toHaveLength(0);
-		await world.execute([World], (world) => populateBattlefield(world, 32));
-		expect([...enemies].reduce((total, [count]) => total + count, 0)).toBe(32);
+it('seeds the stress preset and its world-local models before the first tick', async () => {
+	const { builder } = createShowcase({ stressEnemies: 32 });
+	await using world = await builder.useThreads(1).build();
+	const enemies = query().with(Enemy).select(Entity).resolve(world);
+	const meshes = read(BattlefieldMeshes).resolve(world);
+	expect(read(MatchState).resolve(world).phase).toBe(MatchPhase.Stress);
+	expect(read(Gold).resolve(world).value).toBe(1200);
+	expect(read(BaseHealth).resolve(world).current).toBe(200_000);
+	expect(read(WaveConfig).resolve(world).spawnRate).toBeGreaterThan(0);
+	expect(meshes.pad).toBeGreaterThan(0);
+	expect(meshes.buildGrid).toBe(0);
+	expect([...enemies].reduce((total, [count]) => total + count, 0)).toBe(32);
 
-		await world.tick(STEP);
-		const [, ids] = [...enemies][0];
-		const { x, y, z } = world.registry.getComponent(ids[0], Position3)!;
-		expect(world.resources.get(EnemyIndex).nearest(x, y, z, 0)).toBe(ids[0]);
-	} finally {
-		await world.dispose();
-	}
+	await world.tick(STEP);
+	const [, ids] = [...enemies][0];
+	const { x, y, z } = world.registry.getComponent(ids[0], Position3)!;
+	expect(world.resources.get(EnemyIndex).nearest(x, y, z, 0)).toBe(ids[0]);
 });
 
 it('keeps both outer lanes at the road elevation as a stress sector climbs', () => {
@@ -93,6 +99,38 @@ it('uses the world tick delta for the wave countdown and respects pause', async 
 	}
 });
 
+it('destroys only the turret owned by the demolished tower base', async () => {
+	await using world = await createGame().useThreads(1).build();
+	const turret = createTower(world, 28, 10, -40, 0);
+	const bases = query().with(TowerBase).select(Entity).resolve(world);
+	const [, ids] = [...bases][0];
+	const base = ids[0];
+	const other = createTower(world, 54, 7, -16, 0);
+
+	world.commands.destroy(base);
+	await world.tick(STEP);
+
+	expect(world.registry.exists(turret)).toBe(false);
+	expect(world.registry.exists(other)).toBe(true);
+});
+
+it('updates the turret when its base moves after several stationary ticks', async () => {
+	await using world = await createGame().useThreads(1).build();
+	const tower = createTower(world, 28, 10, -40, 0);
+	const bases = query().with(TowerBase).select(Entity).resolve(world);
+	const [, ids] = [...bases][0];
+	const base = ids[0];
+	await world.tick(STEP);
+	await world.tick(STEP);
+
+	world.registry.setComponent(base, Position3, { x: 54, y: 7, z: -16 });
+	await world.tick(STEP);
+	const position = world.registry.getComponent(tower, Position3)!;
+	expect(position.x).toBe(54);
+	expect(position.y).toBeCloseTo(7 + TURRET_HEIGHT);
+	expect(position.z).toBe(-16);
+});
+
 it('aims and resolves hits using the same updated enemy position after crossing cells', async () => {
 	const world = await createGame().useThreads(1).build();
 	try {
@@ -116,6 +154,62 @@ it('aims and resolves hits using the same updated enemy position after crossing 
 	} finally {
 		await world.dispose();
 	}
+});
+
+it('marks arrivals at the last waypoint and charges the base exactly once on the next tick', async () => {
+	await using world = await createGame().useThreads(1).build();
+	const { registry } = world;
+	const base = read(BaseHealth).resolve(world);
+	const initialHealth = base.current;
+	write(WaveConfig).resolve(world).countdown = 0;
+	await world.tick(STEP);
+	const enemies = query().with(Enemy).select(Entity).resolve(world);
+	const [, ids] = [...enemies][0];
+	const enemy = ids[0];
+	const { waypoints } = getPath(registry.getComponent(enemy, PathId)!.value);
+	const last = waypoints.length - 1;
+	const { x, y, z } = waypoints[last];
+	registry.setComponent(enemy, WaypointIndex, { value: last });
+	registry.setComponent(enemy, Position3, { x, y, z });
+
+	await world.tick(STEP);
+	expect(registry.hasComponent(enemy, ReachedGoal)).toBe(true);
+	expect(registry.getComponent(enemy, Velocity3)!.x).toBe(0);
+	expect(base.current).toBe(initialHealth);
+
+	await world.tick(STEP);
+	expect(registry.getComponent(enemy, Health)).toBeNull();
+	expect(base.current).toBe(initialHealth - 1);
+	await world.tick(STEP);
+	expect(base.current).toBe(initialHealth - 1);
+});
+
+it('resolves a lethal hit at the gate before base damage, rewards and impact cleanup', async () => {
+	await using world = await createGame().useThreads(1).build();
+	const { registry } = world;
+	const position = { x: 100, y: 0, z: -100 };
+	const enemy = registry.createEntity([Enemy, Point3, Position3, Health, Reward, ReachedGoal]);
+	registry.setComponent(enemy, Position3, position);
+	registry.setComponent(enemy, Health, { current: 1, max: 1 });
+	registry.setComponent(enemy, Reward, { value: 9 });
+	const shot = registry.createEntity([Projectile, Position3, Damage, Lifetime]);
+	registry.setComponent(shot, Position3, position);
+	registry.setComponent(shot, Damage, { value: 1 });
+	registry.setComponent(shot, Lifetime, { seconds: 1 });
+
+	const base = read(BaseHealth).resolve(world);
+	const gold = read(Gold).resolve(world);
+	const initialGold = gold.value;
+	await world.tick(STEP);
+	expect(registry.getComponent(enemy, Health)).toBeNull();
+	expect(base.current).toBe(base.max);
+	expect(gold.value).toBe(initialGold + 9);
+	const impacts = query().with(Impact).select(Entity).resolve(world);
+	expect([...impacts][0][0]).toBe(1);
+
+	await world.tick(STEP);
+	expect(gold.value).toBe(initialGold + 9);
+	expect([...impacts][0][0]).toBe(1);
 });
 
 it('fires along the barrel toward a lower target and raises the impact above the hit', async () => {

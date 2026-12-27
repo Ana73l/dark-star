@@ -25,6 +25,7 @@ export const showImpacts = system(
 		if (hits.count === 0) {
 			return;
 		}
+
 		hits.each(({ x, y, z }) => {
 			commands.spawn(ImpactShape, (position, impact, mesh) => {
 				position.x = x;
@@ -37,8 +38,8 @@ export const showImpacts = system(
 		hits.clear();
 	}
 )
-	.forceOnMainThread()
-	.after(applyDamage);
+	.after(applyDamage)
+	.forceOnMainThread();
 
 export const expireImpacts = query()
 	.with(Impact)

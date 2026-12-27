@@ -43,7 +43,7 @@ const world = await createWorld()
 
 Attach `Point3`, `Box3` or `Sphere3` alongside `Position3`. The index derives world bounds during collection, including optional scale and box rotation. For explicit world bounds, attach `Aabb3` from `@dark-star/geometry3`. It takes precedence over local shapes. In 2D, use `Point2`, `Box2` or `Circle2` with `Position2`, or supply `Aabb2` directly.
 
-Order movement and shape updates before `SpatialIndex3.prepare` and query systems after `SpatialIndex3.rebuild` to read the current tick's results.
+Both dimensions maintain their indexes in `SpatialPhase`, a child of `Tick`. Movement in `Tick` has no implicit order relative to index maintenance. Order movement and shape updates before `SpatialIndex3.prepare` and query systems after `SpatialIndex3.rebuild` to read the current tick's results.
 
 ### PackedGrid3
 

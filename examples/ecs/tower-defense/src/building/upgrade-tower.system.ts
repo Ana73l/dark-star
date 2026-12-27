@@ -10,6 +10,7 @@ import { Gold } from '../economy/gold.component';
 import { toLinear } from '../scene/color';
 
 import { BuildResult, Purchase } from './build-result.component';
+import { placeTower } from './place-tower.system';
 import { SelectedTower } from './selected-tower.component';
 import { TowerLevel } from './tower-level.component';
 import { TOWER_LEVELS } from './tower-levels';
@@ -48,4 +49,5 @@ export const upgradeTower = system(
 		});
 		requests.clear();
 	}
-);
+)
+	.after(placeTower);

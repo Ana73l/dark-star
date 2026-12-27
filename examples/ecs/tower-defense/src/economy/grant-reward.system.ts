@@ -15,4 +15,6 @@ export const grantReward = system([write(Gold), write(EnemyKilled)], (gold, kill
 	});
 	gold.value += reward;
 	killed.clear();
-}).after(applyDamage);
+})
+	.after(applyDamage)
+	.forceOnMainThread();

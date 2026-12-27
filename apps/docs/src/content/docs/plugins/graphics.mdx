@@ -80,7 +80,7 @@ The first row of `/characters.png` contains two 32 by 48 pixel characters. At 32
 
 ```js
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, write } from '@dark-star/ecs';
+import { Startup, system, createWorld, EntityCommands, write } from '@dark-star/ecs';
 import {
 	ActiveCamera, Graphics, OrthographicCamera2, Sprite2, spriteSheet
 } from '@dark-star/graphics';
@@ -99,27 +99,29 @@ const characters = spriteSheet('/characters.png', {
 	pivot: { x: 0.5, y: 1 }
 });
 
+const setupScene = system([write(Assets), EntityCommands], async (assets, commands) => {
+	const { scout, guard } = await assets.preload({
+		scout: characters.frame(0, 0),
+		guard: characters.frame(1, 0)
+	});
+
+	commands.spawn([ActiveCamera, OrthographicCamera2, Position2], (camera) => {
+		camera.height = 5;
+	});
+
+	commands.spawn(2, [Sprite2, Position2], (sprite, position, index) => {
+		sprite.asset = index === 0 ? scout : guard;
+		position.x = index === 0 ? -1 : 1;
+		position.y = -0.75;
+	});
+});
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms2)
 	.addPlugin(Graphics)
 	.addPlugin(Render({ canvas }))
-	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
-		const { scout, guard } = await assets.preload({
-			scout: characters.frame(0, 0),
-			guard: characters.frame(1, 0)
-		});
-
-		commands.spawn([ActiveCamera, OrthographicCamera2, Position2], (camera) => {
-			camera.height = 5;
-		});
-
-		commands.spawn(2, [Sprite2, Position2], (sprite, position, index) => {
-			sprite.asset = index === 0 ? scout : guard;
-			position.x = index === 0 ? -1 : 1;
-			position.y = -0.75;
-		});
-	})
+	.registerSystem(setupScene, Startup)
 	.build();
 
 await world.tick();
@@ -151,7 +153,7 @@ Each clip plays consecutive frames from left to right. Rows and columns start at
 
 ```ts
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, write } from '@dark-star/ecs';
+import { Startup, system, createWorld, EntityCommands, write } from '@dark-star/ecs';
 import {
 	ActiveCamera, Animation, Graphics, OrthographicCamera2, Sprite2, spriteSheet
 } from '@dark-star/graphics';
@@ -174,25 +176,27 @@ canvas.height = 320;
 document.body.append(canvas);
 
 const renderer = Render({ canvas });
+const setupScene = system([write(Assets), EntityCommands], async (assets, commands) => {
+	const ids = await assets.preload({ knight });
+
+	commands.spawn([ActiveCamera, OrthographicCamera2, Position2], (camera) => {
+		camera.height = 5;
+	});
+
+	commands.spawn([Sprite2, Animation, Position2], (sprite, animation) => {
+		sprite.asset = ids.knight.asset;
+		animation.clip = ids.knight.clips.walk;
+		animation.speed = 1;
+		animation.loop = true;
+	});
+});
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms2)
 	.addPlugin(Graphics)
 	.addPlugin(renderer)
-	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
-		const ids = await assets.preload({ knight });
-
-		commands.spawn([ActiveCamera, OrthographicCamera2, Position2], (camera) => {
-			camera.height = 5;
-		});
-
-		commands.spawn([Sprite2, Animation, Position2], (sprite, animation) => {
-			sprite.asset = ids.knight.asset;
-			animation.clip = ids.knight.clips.walk;
-			animation.speed = 1;
-			animation.loop = true;
-		});
-	})
+	.registerSystem(setupScene, Startup)
 	.build();
 
 let previous = 0;
@@ -210,7 +214,7 @@ The walking cycle takes two thirds of a simulation second. Switching `Animation.
 
 ### Playback and system order
 
-`Render()` registers `updateAnimations` automatically. Import it from `@dark-star/render` and chain `.before(updateAnimations)` on systems that choose clips so the new action starts in the same tick.
+`Render()` registers its systems in `RenderPhase`, a child of [`PostTick`](/dark-star/guides/ecs/systems/phases/). When gameplay writes `Animation.clip` in `Tick`, `updateAnimations` sees the selection before the renderer draws the frame. To read the updated playback immediately, register the reader in `RenderPhase` and chain `.after(updateAnimations)` on it.
 
 | Access | Data |
 | --- | --- |
@@ -332,7 +336,7 @@ The native `@dark-star/render` plugin draws both procedural meshes and imported 
 
 ```js
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, write } from '@dark-star/ecs';
+import { Startup, system, createWorld, EntityCommands, write } from '@dark-star/ecs';
 import { ActiveCamera, Graphics, Mesh, OrbitCamera3, PerspectiveCamera3, mesh, unlit } from '@dark-star/graphics';
 import { Render } from '@dark-star/render';
 import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
@@ -345,29 +349,31 @@ const enemy = mesh()
 	.box({ width: 2, height: 1, depth: 1 }, paint)
 	.build();
 
+const setupScene = system([write(Assets), EntityCommands], async (assets, commands) => {
+	const ids = await assets.preload({ enemy });
+
+	commands.spawn(
+		[ActiveCamera, OrbitCamera3, PerspectiveCamera3, Position3, Rotation3],
+		(orbit, camera) => {
+			orbit.distance = 5;
+			orbit.pitch = Math.PI / 6;
+			camera.fovY = Math.PI / 3;
+			camera.near = 0.1;
+			camera.far = 100;
+		}
+	);
+
+	commands.spawn([Mesh, Position3], (part) => {
+		part.asset = ids.enemy;
+	});
+});
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms3)
 	.addPlugin(Graphics)
 	.addPlugin(Render({ canvas }))
-	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
-		const ids = await assets.preload({ enemy });
-
-		commands.spawn(
-			[ActiveCamera, OrbitCamera3, PerspectiveCamera3, Position3, Rotation3],
-			(orbit, camera) => {
-				orbit.distance = 5;
-				orbit.pitch = Math.PI / 6;
-				camera.fovY = Math.PI / 3;
-				camera.near = 0.1;
-				camera.far = 100;
-			}
-		);
-
-		commands.spawn([Mesh, Position3], (part) => {
-			part.asset = ids.enemy;
-		});
-	})
+	.registerSystem(setupScene, Startup)
 	.build();
 
 let previous = performance.now();
@@ -594,12 +600,11 @@ Both controllers use radians. Positive yaw turns around the world up axis by the
 
 `OrbitCamera3` looks toward `(targetX, targetY, targetZ)`. Move this point to pan, increase `pitch` to raise the camera, or reduce `distance` to move closer. Keep the distance nonnegative. For an orthographic camera, change `OrthographicCamera3.height` to zoom because its apparent scale stays constant with distance.
 
-For a rotating preview of the [mesh](#drawing-a-mesh), register `turntable` with the world. It adjusts the yaw before `updateCameras` calculates the camera pose for the frame.
+For a rotating preview of the [mesh](#drawing-a-mesh), register `turntable` in the default `Tick` phase. It adjusts the yaw before `updateCameras` calculates the camera pose in `RenderPhase`.
 
 ```js
 import { query, read, Time, write } from '@dark-star/ecs';
 import { ActiveCamera, OrbitCamera3 } from '@dark-star/graphics';
-import { updateCameras } from '@dark-star/render';
 
 const turntable = query()
 	.with(ActiveCamera, OrbitCamera3)
@@ -610,8 +615,7 @@ const turntable = query()
 				orbit.yaw[row] += time.deltaSeconds * 0.5;
 			}
 		}
-	})
-	.before(updateCameras);
+	});
 ```
 
 #### Follow an entity
@@ -626,7 +630,7 @@ If the entity disappears or loses `Position3`, the orbit keeps its last target p
 
 #### Read the camera pose
 
-Order systems that change camera controls or move a tracked entity with `.before(updateCameras)`. A system that needs the new pose in the same frame can chain `.after(updateCameras).before(renderer.prepare)`, where `renderer` is the plugin returned by `Render()`.
+Systems in `Tick` can read the previous camera pose and update controls or follow targets. To face a billboard toward the camera after it moves, import `RenderPhase` and `updateCameras` from `@dark-star/render`. Register the billboard system with `builder.registerSystem(faceCamera, RenderPhase)` and chain `.after(updateCameras).before(renderer.prepare)` on its descriptor. This places it between the camera update and the renderer's snapshot for the frame.
 
 For picking, `CameraProjection3` from `@dark-star/render` converts between world positions and coordinates within one viewport. Call `set(position, rotation, lens, aspect)` with the camera's transform, projection component and viewport width divided by height. The center is `(0, 0)` and the top-right corner is `(1, 1)`.
 

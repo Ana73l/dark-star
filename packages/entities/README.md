@@ -33,7 +33,31 @@ const position = registry.getComponent(entityId, Position);
 console.log(position?.x, position?.y); // 12 8
 ```
 
+## Relationship ownership
+
+By default, destroying a target removes the links to it and keeps the source entities alive. Use `.destroyWithTarget()` for parts that should disappear with their owner.
+
+```js
+import { Registry, relationship } from '@dark-star/entities';
+
+const PartOf = relationship()
+	.exclusive()
+	.acyclic()
+	.destroyWithTarget();
+
+const registry = new Registry();
+registry.registerComponent(PartOf);
+
+const tower = registry.createEntity();
+const turret = registry.createEntity([PartOf(tower)]);
+const barrel = registry.createEntity([PartOf(turret)]);
+
+registry.destroyEntity(tower);
+console.log(registry.exists(turret), registry.exists(barrel)); // false false
+```
+
 ## Documentation
 
 - [Entity storage guide](https://ana73l.github.io/dark-star/guides/entities/)
+- [Relationships](https://ana73l.github.io/dark-star/guides/entities/relationships/)
 - [API Reference](https://ana73l.github.io/dark-star/api/dark-star/entities/)

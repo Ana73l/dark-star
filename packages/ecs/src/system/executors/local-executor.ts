@@ -3,6 +3,7 @@ import { isPromiseLike } from '@dark-star/misc';
 import type { World } from '../../world/world';
 import type { WorldSync } from '../../world/world-sync';
 
+import type { Phase } from '../phase';
 import type { System } from '../system';
 import { Executor } from './executor';
 import { buildExecutionOrder } from '../system-schedule';
@@ -31,10 +32,11 @@ export class LocalExecutor extends Executor {
 	 *
 	 * @param world - World whose registry and services resolve this operation.
 	 * @param systems - Systems in their world registration order.
+	 * @param phases - Phase assignments used to order conflicting systems.
 	 */
-	constructor(world: World, systems: Iterable<System>) {
+	constructor(world: World, systems: Iterable<System>, phases?: ReadonlyMap<System, Phase>) {
 		super(world, systems);
-		this.#order = buildExecutionOrder(this.systemList);
+		this.#order = buildExecutionOrder(this.systemList, phases);
 		this.#sync = world.sync;
 	}
 

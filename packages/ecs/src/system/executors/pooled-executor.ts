@@ -10,8 +10,9 @@ import type { PagePredicate } from '../../query/page-changes';
 import type { World } from '../../world/world';
 import { PooledWorldSync } from '../../world/world-sync';
 
+import type { Phase } from '../phase';
 import type { System } from '../system';
-import { buildExecutionStages } from '../system-schedule';
+import { createStageBuilder } from '../system-schedule';
 import { Executor } from './executor';
 import { JobQueue, JobQueueControlIndex, JobQueueStateFlags, RESOURCE_PARTITION_JOB, WHOLE_SYSTEM_JOB } from './parallel/job-queue';
 import type { ShardBatch } from './parallel/shard-buffer';
@@ -112,6 +113,13 @@ export class PooledExecutor extends Executor {
 	/**
 	 * @private
 	 *
+	 * Reuses the compiled phase dependencies when matching query tables change.
+	 */
+	readonly #buildStages: ReturnType<typeof createStageBuilder>;
+
+	/**
+	 * @private
+	 *
 	 * Ordered groups of systems eligible to execute together.
 	 */
 	#stages: number[][];
@@ -198,11 +206,13 @@ export class PooledExecutor extends Executor {
 	 *
 	 * @param world - World whose registry and services resolve this operation.
 	 * @param systems - Systems in their world registration order.
+	 * @param phases - Assignments used to compile the tick's dependency graph.
 	 */
-	constructor(world: World, systems: Iterable<System>) {
+	constructor(world: World, systems: Iterable<System>, phases?: ReadonlyMap<System, Phase>) {
 		assert(world.threads.ecs, 'PooledExecutor requires ecs thread pool');
 		assert(world.sync instanceof PooledWorldSync, 'PooledExecutor requires pooled world synchronization');
 		super(world, systems);
+		this.#buildStages = createStageBuilder(this.systemList, phases);
 		this.#stages = [];
 		this.#sync = world.sync;
 		this.#pool = world.threads.ecs;
@@ -822,7 +832,7 @@ export class PooledExecutor extends Executor {
 	 */
 	#rebuildStages(): void {
 		const tableSets = this.#collectTableSets();
-		this.#stages = buildExecutionStages(this.systemList, { tableSets });
+		this.#stages = this.#buildStages(tableSets);
 		for (let i = 0; i < this.#scheduleQueries.length; i++) {
 			this.#scheduleVersions[i] = this.#scheduleQueries[i].tableEpoch;
 		}

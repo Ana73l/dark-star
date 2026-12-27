@@ -1,4 +1,4 @@
-import { plugin } from '@dark-star/ecs';
+import { Tick, plugin } from '@dark-star/ecs';
 
 import { Acceleration3 } from './acceleration3.component';
 import { applyAcceleration3 } from './apply-acceleration3.system';
@@ -11,14 +11,15 @@ import { Velocity3 } from './velocity3.component';
  * @remarks
  * Add `Transforms3` or register `Position3` directly to supply the position
  * component. This plugin registers {@link Velocity3} and {@link Acceleration3}
- * and applies acceleration before integrating position on each tick.
+ * and runs both systems in {@link Tick}, applying acceleration before
+ * integrating position.
  */
 export const Kinematics3 = plugin((builder) => {
 	builder
 		.registerComponent(Velocity3)
 		.registerComponent(Acceleration3)
-		.registerSystem(applyAcceleration3)
-		.registerSystem(integrateVelocity3);
+		.registerSystem(applyAcceleration3, Tick)
+		.registerSystem(integrateVelocity3, Tick);
 }).meta({
 	name: '@dark-star/kinematics3/Kinematics3',
 	displayName: '3D Kinematics',

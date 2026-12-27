@@ -6,6 +6,7 @@ import { Position3, Rotation3 } from '@dark-star/transforms3';
 
 import { MatchPhase, MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
+import { updatePause } from '../core/update-pause.system';
 import { CameraAction, CameraInput } from '../scene/camera-input.event';
 import { isOverview, pointAtElevation } from '../scene/camera';
 import { CameraControls } from '../scene/camera-controls.component';
@@ -143,4 +144,5 @@ export const selectPlacement = query()
 			});
 		}
 	)
-	.forceOnMainThread();
+	.forceOnMainThread()
+	.after(updatePause);

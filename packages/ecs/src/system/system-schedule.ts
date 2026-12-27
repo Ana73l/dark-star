@@ -7,6 +7,9 @@ import { QuerySelector } from '../query/query-selector';
 import { ResourceDescriptor } from '../resource';
 import { resourceAccess } from '../resource/resource-partition';
 import { isComponentAccess } from './component-access';
+import type { Phase } from './phase';
+import { compilePhaseEdges } from './phase-order';
+import type { PhaseEdge } from './phase-order';
 import type { System } from './system';
 import { isSystemParameter } from './system-parameter';
 
@@ -219,9 +222,15 @@ const systemsConflict = (
  *
  * @throws If the system count exceeds the graph's index capacity.
  * @param systems - Systems in their world registration order.
+ * @param phaseEdges - Ordered pairs whose parameters can conflict.
+ * @param tableSets - Current query matches for the pooled schedule.
  * @returns The graph used for topological ordering.
  */
-const buildGraph = (systems: readonly System[]): Graph => {
+const buildGraph = (
+	systems: readonly System[],
+	phaseEdges?: readonly PhaseEdge[],
+	tableSets?: StageBuildOptions['tableSets']
+): Graph => {
 	const count = systems.length;
 	assert(count < MAX_SYSTEM_COUNT, 'System count exceeds Uint16 index capacity');
 	const indexBySystem = new Map<System, number>();
@@ -258,6 +267,20 @@ const buildGraph = (systems: readonly System[]): Graph => {
 		}
 	}
 
+	if (phaseEdges) {
+		for (const [from, to] of phaseEdges) {
+			const earlier = systems[from];
+			const later = systems[to];
+			if (earlier.beforeSystems.has(later) || later.afterSystems.has(earlier)) {
+				continue;
+			}
+			if (!tableSets || systemsConflict(earlier, later, from, to, tableSets)) {
+				edges[from].push(to);
+				indegrees[to]++;
+			}
+		}
+	}
+
 	return { nodes: systems, edges, indegrees };
 };
 
@@ -266,10 +289,21 @@ const buildGraph = (systems: readonly System[]): Graph => {
  *
  * @throws If the graph contains a dependency cycle.
  * @param systems - Systems in their world registration order.
+ * @param phases - Optional phase assignments for this schedule.
  * @returns System indices in dependency order.
  */
-export const buildExecutionOrder = (systems: readonly System[]): number[] => {
-	const { nodes, edges, indegrees } = buildGraph(systems);
+export const buildExecutionOrder = (
+	systems: readonly System[],
+	phases?: ReadonlyMap<System, Phase>
+): number[] => orderSystems(buildGraph(systems, compilePhaseEdges(systems, phases, systemsConflict)));
+
+/**
+ * @internal
+ *
+ * Consumes the graph's indegrees in dependency order. A remaining node after
+ * the ready queue drains indicates a cycle, even if its query currently has no rows.
+ */
+const orderSystems = ({ nodes, edges, indegrees }: Graph): number[] => {
 	const ready: number[] = [];
 	const ordered: number[] = [];
 
@@ -305,6 +339,8 @@ export const buildExecutionOrder = (systems: readonly System[]): number[] => {
  * Optional scope information for disjoint query conflict checks.
  */
 export type StageBuildOptions = {
+	/** World-local phase membership, keyed by registered descriptor. */
+	phases?: ReadonlyMap<System, Phase>;
 	/**
 	 * Known matching table IDs per system. A null entry requires conservative conflict handling.
 	 */
@@ -316,19 +352,42 @@ export type StageBuildOptions = {
  *
  * @throws If the graph contains a dependency cycle.
  * @param systems - Systems in their world registration order.
- * @param options - Optional matching table sets for query conflicts.
+ * @param options - Phase assignments and matching table sets for query conflicts.
  * @returns Stages containing system registration indices.
  */
 export const buildExecutionStages = (
 	systems: readonly System[],
 	options: StageBuildOptions = {}
-): number[][] => {
-	const { nodes, edges, indegrees } = buildGraph(systems);
+): number[][] => createStageBuilder(systems, options.phases)(options.tableSets);
+
+/**
+ * @internal
+ *
+ * Captures the phase topology once for a pooled executor. Only the matching
+ * table sets change when new archetypes invalidate the execution stages.
+ *
+ * @param systems - Systems in worker registration order.
+ * @param phases - Assignments from the world builder.
+ * @returns A stage compiler that accepts the current table snapshot.
+ */
+export const createStageBuilder = (systems: readonly System[], phases?: ReadonlyMap<System, Phase>) => {
+	const phaseEdges = compilePhaseEdges(systems, phases, systemsConflict);
+	// A new table can activate an edge that is dormant at startup. Validate the
+	// combined graph once so a conflicting explicit dependency fails at build time.
+	if (phaseEdges?.length && systems.some(system => system.beforeSystems.size || system.afterSystems.size)) {
+		orderSystems(buildGraph(systems, phaseEdges));
+	}
+
+	return (tableSets?: StageBuildOptions['tableSets']): number[][] =>
+		groupStages(buildGraph(systems, phaseEdges, tableSets), tableSets);
+};
+
+/** @internal Consumes one dependency graph, grouping ready systems by compatible access. */
+const groupStages = ({ nodes, edges, indegrees }: Graph, tableSets?: StageBuildOptions['tableSets']): number[][] => {
 	const ready: number[] = [];
 	const batches: number[][] = [];
 	const total = nodes.length;
 	let scheduledCount = 0;
-	const tableSets = options.tableSets;
 
 	for (let i = 0; i < indegrees.length; i++) {
 		if (indegrees[i] === 0) {

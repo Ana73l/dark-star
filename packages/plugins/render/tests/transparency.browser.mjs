@@ -130,7 +130,7 @@ const blue = Buffer.from(
 
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, query, read, resource, write } from '@dark-star/ecs';
+import { createWorld, EntityCommands, query, read, resource, Startup, system, write } from '@dark-star/ecs';
 import { ActiveCamera, Graphics, Mesh, OrthographicCamera3 } from '@dark-star/graphics';
 import { Position3, Rotation3, Scale3, Transforms3 } from '@dark-star/transforms3';
 
@@ -256,23 +256,25 @@ if (backend === 'WebGPU') {
 }
 
 try {
+	const setupScene = system([write(Assets), read(Ids), EntityCommands], async (assets, ids, commands) => {
+		await assets.preload(ids);
+		commands.spawn([ActiveCamera, Position3, Rotation3, OrthographicCamera3], (position, rotation, camera) => {
+			position.z = 4;
+			rotation.w = 1;
+			camera.height = 2;
+			camera.near = 0.1;
+			camera.far = 20;
+		});
+		commands.spawn([Mesh, Position3, Rotation3, Scale3], (mesh) => { mesh.asset = ids.nearFirst; });
+	});
+
 	const world = await createWorld()
 		.addPlugin(AssetsPlugin)
 		.addPlugin(Transforms3)
 		.addPlugin(Graphics)
 		.addPlugin(Render({ canvas, backend: RenderBackend[backend] }))
 		.registerResource(Ids)
-		.onStartup([write(Assets), read(Ids), EntityCommands], async (assets, ids, commands) => {
-			await assets.preload(ids);
-			commands.spawn([ActiveCamera, Position3, Rotation3, OrthographicCamera3], (position, rotation, camera) => {
-				position.z = 4;
-				rotation.w = 1;
-				camera.height = 2;
-				camera.near = 0.1;
-				camera.far = 20;
-			});
-			commands.spawn([Mesh, Position3, Rotation3, Scale3], (mesh) => { mesh.asset = ids.nearFirst; });
-		})
+		.registerSystem(setupScene, Startup)
 		.build();
 
 	let previousOrder = false;

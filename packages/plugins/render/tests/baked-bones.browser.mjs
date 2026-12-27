@@ -79,7 +79,7 @@ const fixture = {
 
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, query, read, write } from '@dark-star/ecs';
+import { createWorld, EntityCommands, query, read, Startup, system, write } from '@dark-star/ecs';
 import {
 	ActiveCamera, Animation, DirectionalLight3, Graphics, Light3, LightShadow3,
 	Mesh, OrthographicCamera3, ShadowCaster3, ShadowReceiver3, material, mesh, model, quad
@@ -95,51 +95,53 @@ const actor = (fps) => model('/actor.gltf')
 	.clips({ slide: 'Slide' });
 
 let ids;
+const setupScene = system([write(Assets), EntityCommands], async (assets, commands) => {
+	ids = await assets.preload({
+		// Each pose spans nine texels. The first clip's rigid transform
+		// starts at column 7 of the 8-wide atlas and wraps to the next row.
+		// The same shader must also address the held actor's 32-wide atlas.
+		actor: actor(1),
+		held: actor(30),
+		panel: mesh()
+			.add(quad({ width: 8, height: 4 }), material())
+			.build()
+	});
+	commands.spawn([Mesh, Position3, ShadowReceiver3], (part) => {
+		part.asset = ids.panel;
+	});
+	commands.spawn(2, [Mesh, Animation, Position3, ShadowCaster3, SpatialStatic], (part, animation, p, row) => {
+		const target = row ? ids.held : ids.actor;
+		part.asset = target.asset;
+		animation.clip = target.clips.slide;
+		animation.speed = row ? 0 : 1;
+		p.x = row ? 2 : -1.5;
+		p.y = -0.5;
+		p.z = 1.5;
+	});
+	commands.spawn([ActiveCamera, Position3, Rotation3, OrthographicCamera3], (p, q, lens) => {
+		p.z = 5;
+		q.w = 1;
+		lens.height = 4;
+		lens.near = 0.1;
+		lens.far = 12;
+	});
+	commands.spawn([DirectionalLight3, Light3, Rotation3, LightShadow3], (light, q, shadow) => {
+		light.r = light.g = light.b = 1;
+		light.intensity = 4;
+		q.y = Math.sin(Math.PI / 8);
+		q.w = Math.cos(Math.PI / 8);
+		shadow.mapSize = 512;
+		shadow.depthBias = 0.0005;
+	});
+});
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms3)
 	.addPlugin(Graphics)
 	.registerComponent(SpatialStatic)
 	.addPlugin(renderer)
-	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
-		ids = await assets.preload({
-			// Each pose spans nine texels. The first clip's rigid transform
-			// starts at column 7 of the 8-wide atlas and wraps to the next row.
-			// The same shader must also address the held actor's 32-wide atlas.
-			actor: actor(1),
-			held: actor(30),
-			panel: mesh()
-				.add(quad({ width: 8, height: 4 }), material())
-				.build()
-		});
-		commands.spawn([Mesh, Position3, ShadowReceiver3], (part) => {
-			part.asset = ids.panel;
-		});
-		commands.spawn(2, [Mesh, Animation, Position3, ShadowCaster3, SpatialStatic], (part, animation, p, row) => {
-			const target = row ? ids.held : ids.actor;
-			part.asset = target.asset;
-			animation.clip = target.clips.slide;
-			animation.speed = row ? 0 : 1;
-			p.x = row ? 2 : -1.5;
-			p.y = -0.5;
-			p.z = 1.5;
-		});
-		commands.spawn([ActiveCamera, Position3, Rotation3, OrthographicCamera3], (p, q, lens) => {
-			p.z = 5;
-			q.w = 1;
-			lens.height = 4;
-			lens.near = 0.1;
-			lens.far = 12;
-		});
-		commands.spawn([DirectionalLight3, Light3, Rotation3, LightShadow3], (light, q, shadow) => {
-			light.r = light.g = light.b = 1;
-			light.intensity = 4;
-			q.y = Math.sin(Math.PI / 8);
-			q.w = Math.cos(Math.PI / 8);
-			shadow.mapSize = 512;
-			shadow.depthBias = 0.0005;
-		});
-	})
+	.registerSystem(setupScene, Startup)
 	.build();
 
 const stats = renderer.stats(world);

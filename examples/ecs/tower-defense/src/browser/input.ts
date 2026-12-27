@@ -1,13 +1,12 @@
-import { NIL_ID, read, resource, system, write, type EntityId, type EventStreamWriter, type World } from '@dark-star/ecs';
-import { hasModifier, InputEventSequence, InputModifier, MouseEventKind, MouseInputEvent, publishMouse } from '@dark-star/input';
+import { NIL_ID, read, resource, system, write, type EntityId, type EventStreamWriter } from '@dark-star/ecs';
+import { hasModifier, InputEventSequence, InputModifier, MouseEventKind, MouseInputEvent } from '@dark-star/input';
 
 import { BuildModeRequested } from '../building/build-mode-requested.event';
-import { selectPlacement } from '../building/select-placement.system';
+import { SelectedTower } from '../building/selected-tower.component';
 import { UpgradeRequested } from '../building/upgrade-requested.event';
 import { PauseRequested } from '../core/pause-requested.event';
 import { updatePause } from '../core/update-pause.system';
 import { CameraAction, CameraInput } from '../scene/camera-input.event';
-import { controlCamera } from '../scene/camera.system';
 
 import type { getHudControls } from './hud';
 
@@ -16,6 +15,9 @@ const CLICK_RADIUS = 5;
 type MouseColumns = Record<keyof typeof MouseInputEvent.schema, ArrayLike<number>>;
 
 class BrowserControlState {
+	readonly session = new AbortController();
+	resize?: ResizeObserver;
+	hud?: ReturnType<typeof getHudControls>;
 	canvas?: HTMLCanvasElement;
 	readonly cameraActions: { action: number; x: number; sequence: number }[] = [];
 	pauseRequests = 0;
@@ -30,36 +32,42 @@ class BrowserControlState {
 
 export const BrowserControls = resource(() => new BrowserControlState(), { mainThreadOnly: true });
 
-export const connectHudInput = (
-	world: World,
-	{ canvas, pause, build, upgrade, overview, sector }: Pick<ReturnType<typeof getHudControls>,
-		'canvas' | 'pause' | 'build' | 'upgrade' | 'overview' | 'sector'>,
-	selectedTower: () => EntityId
-) => {
-	const input = world.resources.get(BrowserControls);
-	const nextSequence = world.resources.get(InputEventSequence);
-	const listeners = new AbortController();
-	const options = { signal: listeners.signal };
-	input.canvas = canvas;
+/** Release the frame loop and all DOM bindings, including partially initialized sessions. */
+export const disposeBrowserControls = system([write(BrowserControls)], (input) => {
+	input.session.abort();
+	input.resize?.disconnect();
+	input.resize = undefined;
+	input.hud = undefined;
+	input.canvas = undefined;
+});
 
-	pause.addEventListener('click', () => {
-		input.pauseRequests++;
-	}, options);
-	build.addEventListener('click', () => {
-		input.buildRequests++;
-	}, options);
-	upgrade.addEventListener('click', () => {
-		input.upgradeTarget = selectedTower();
-	}, options);
-	overview.addEventListener('click', () => {
-		input.cameraActions.push({ action: CameraAction.Overview, x: 0, sequence: nextSequence() });
-	}, options);
-	sector.addEventListener('change', () => {
-		input.cameraActions.push({ action: CameraAction.Sector, x: Number(sector.value), sequence: nextSequence() });
-	}, options);
+/** Queue DOM input until the action phase can merge it with mouse events in capture order. */
+export const createHudInput = (
+	controls: Pick<ReturnType<typeof getHudControls>, 'canvas' | 'pause' | 'build' | 'upgrade' | 'overview' | 'sector'>
+) => system(
+	[write(BrowserControls), write(InputEventSequence), read(SelectedTower)],
+	(input, nextSequence, selected) => {
+		const { canvas, pause, build, upgrade, overview, sector } = controls;
+		const options = { signal: input.session.signal };
+		input.canvas = canvas;
 
-	return () => listeners.abort();
-};
+		pause.addEventListener('click', () => {
+			input.pauseRequests++;
+		}, options);
+		build.addEventListener('click', () => {
+			input.buildRequests++;
+		}, options);
+		upgrade.addEventListener('click', () => {
+			input.upgradeTarget = selected.id;
+		}, options);
+		overview.addEventListener('click', () => {
+			input.cameraActions.push({ action: CameraAction.Overview, x: 0, sequence: nextSequence() });
+		}, options);
+		sector.addEventListener('change', () => {
+			input.cameraActions.push({ action: CameraAction.Sector, x: Number(sector.value), sequence: nextSequence() });
+		}, options);
+	}
+);
 
 const edgeStrength = (position: number, size: number): number =>
 	Math.max(0, 1 - (size - position) / EDGE_SCROLL_MARGIN) - Math.max(0, 1 - position / EDGE_SCROLL_MARGIN);
@@ -207,5 +215,4 @@ export const applyBrowserInput = system(
 	}
 )
 	.forceOnMainThread()
-	.after(publishMouse)
-	.before(updatePause, selectPlacement, controlCamera);
+	.before(updatePause);

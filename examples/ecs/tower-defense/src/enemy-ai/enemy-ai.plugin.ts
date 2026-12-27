@@ -4,7 +4,6 @@ import { MoveSpeed } from '../movement/move-speed.component';
 
 import { applyGoalDamage } from './apply-goal-damage.system';
 import { followPath } from './follow-path.system';
-import { markReachedGoal } from './mark-reached-goal.system';
 import { PathId } from './path-id.component';
 import { PathProgress } from './path-progress.component';
 import { ReachedGoal } from './reached-goal.tag';
@@ -22,6 +21,5 @@ export const EnemyAiPlugin = plugin((worldBuilder) => {
 		.registerComponent(WaveConfig)
 		.registerSystem(spawnWave)
 		.registerSystem(followPath)
-		.registerSystem(markReachedGoal)
 		.registerSystem(applyGoalDamage);
 });

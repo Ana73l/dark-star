@@ -629,7 +629,7 @@ export default () => createWorld()
 
 ## Systems
 
-Each registered index owns a chain of five maintenance systems.
+`Spatial2` and `Spatial3` register each index's five maintenance systems in `SpatialPhase`, a child of [`Tick`](/dark-star/guides/ecs/systems/phases/). Indexes with independent access can rebuild concurrently.
 
 | Stage | Execution | Purpose |
 | --- | --- | --- |
@@ -639,7 +639,7 @@ Each registered index owns a chain of five maintenance systems.
 | Build | Parallel | Construct or update the index partitions. |
 | Rebuild | Main | Publish the completed index and its revision. |
 
-Update the bounds before the index's `prepare` system. Order systems that need the current tick's published index after its `rebuild` system.
+Movement systems in `Tick` have no implicit order relative to `SpatialPhase`. Order bounds writers before the index's `prepare` system and readers that need this tick's results after its `rebuild` system. For a group of targeting systems that read several indexes, import `SpatialPhase` from `@dark-star/spatial` and register the group in `phase(Tick).after(SpatialPhase)`.
 
 ```ts
 import { read, system } from '@dark-star/ecs';

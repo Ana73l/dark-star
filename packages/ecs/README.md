@@ -17,7 +17,7 @@ pnpm add @dark-star/ecs
 Spawn an entity and move it one step.
 
 ```js
-import { EntityCommands, component, createWorld, f32, query, write } from '@dark-star/ecs';
+import { EntityCommands, Startup, component, createWorld, f32, query, system, write } from '@dark-star/ecs';
 
 const Position = component({ x: f32 });
 const move = query()
@@ -32,14 +32,16 @@ const move = query()
 		}
 	});
 
+const spawnPlayer = system([EntityCommands], (commands) => {
+	commands.spawn([Position], (position) => {
+		position.x = 10;
+	});
+});
+
 const world = await createWorld()
 	.registerComponent(Position)
 	.registerSystem(move)
-	.onStartup([EntityCommands], (commands) => {
-		commands.spawn([Position], (position) => {
-			position.x = 10;
-		});
-	})
+	.registerSystem(spawnPlayer, Startup)
 	.build();
 
 await world.tick();
@@ -48,5 +50,6 @@ await world.tick();
 ## Documentation
 
 - [Getting started](https://ana73l.github.io/dark-star/guides/ecs/)
+- [System phases](https://ana73l.github.io/dark-star/guides/ecs/systems/phases/)
 - [Reactive systems](https://ana73l.github.io/dark-star/guides/ecs/systems/reactive/)
 - [API Reference](https://ana73l.github.io/dark-star/api/dark-star/ecs/)

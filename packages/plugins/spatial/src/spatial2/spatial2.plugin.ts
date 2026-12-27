@@ -3,6 +3,7 @@ import type { Plugin } from '@dark-star/ecs';
 
 import { SpatialCategory } from '../spatial-category.component';
 import { SpatialStatic } from '../spatial-static.component';
+import { SpatialPhase } from '../spatial.phase';
 
 import { SpatialIndex2 } from './spatial-index2';
 import type { SpatialIndexDescriptor2 } from './spatial-index2';
@@ -11,8 +12,9 @@ import type { SpatialStructureClass2 } from './spatial-structure2';
 /**
  * Installs the default 2D spatial index and configures its implementation.
  *
- * @remarks Registers the category and static components, and
- * the resource and maintenance systems belonging to {@link SpatialIndex2}.
+ * @remarks Registers the category and static components and the
+ * {@link SpatialIndex2} resource. Its maintenance systems run in
+ * {@link SpatialPhase} within `Tick`.
  *
  * @typeParam TOptions - Configuration accepted by the structure.
  * @typeParam TChanges - Payload used by the structure's resource change hooks.
@@ -56,7 +58,7 @@ export function Spatial2<TOptions, TChanges>(
 		for (const index of indexes) {
 			builder.registerResource(index);
 			for (const system of index.systems) {
-				builder.registerSystem(system);
+				builder.registerSystem(system, SpatialPhase);
 			}
 		}
 	}).meta({

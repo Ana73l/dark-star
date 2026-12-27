@@ -4,10 +4,10 @@ import type { DescriptorMetadata } from '@dark-star/entities';
 import type { World, WorldBuilder, WorldContext } from './world';
 
 /**
- * Configures a world builder with the registrations and startup callbacks for a feature.
+ * Configures a world builder with the registrations and startup systems for a feature.
  *
- * @remarks Setup runs synchronously. Register asynchronous initialization with
- * {@link WorldBuilder.onStartup}.
+ * @remarks Setup runs synchronously. Register asynchronous initialization in
+ * the {@link Startup} phase with {@link WorldBuilder.registerSystem}.
  * @typeParam TWorld - World context supported by the plugin. Defaults to the main world.
  * @param worldBuilder - Builder receiving the registrations.
  * @returns The builder when setup returns a registration chain.

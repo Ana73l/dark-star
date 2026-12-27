@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, Entity, EntityCommands, query, write } from '@dark-star/ecs';
+import { createWorld, Entity, EntityCommands, query, Startup, system, write } from '@dark-star/ecs';
 import {
 	ActiveCamera, CameraViewport, Environment3, Graphics, Hidden, Mesh, PerspectiveCamera3,
 	Skybox3, cubemap, mesh, panorama, quad, unlit
@@ -36,43 +36,45 @@ const image = (color, wide = false) => {
 };
 
 let ids;
+const setupScene = system([write(Assets), EntityCommands], async (assets, commands) => {
+	ids = await assets.preload({
+		sky: panorama(image('#0000ff', true)),
+		cube: cubemap({
+			positiveX: image('#ff0000'), negativeX: image('#00ff00'),
+			positiveY: image('#0000ff'), negativeY: image('#ffff00'),
+			positiveZ: image('#00ffff'), negativeZ: image('#ff00ff')
+		}),
+		panel: mesh().add(quad(), unlit({ color: 0xffffff })).build(),
+		glass: mesh().add(quad(), unlit({ color: [1, 0, 0, 0.5] })).build()
+	});
+	commands.spawn([Skybox3, Rotation3], (sky, rotation) => {
+		sky.asset = ids.sky;
+		sky.intensity = rotation.w = 1;
+	});
+	const camera = [ActiveCamera, Position3, Rotation3, PerspectiveCamera3, CameraViewport];
+	const setup = (p, q, lens, viewport) => {
+		q.w = 1;
+		lens.fovY = Math.PI * 2 / 3;
+		lens.near = 0.1;
+		lens.far = 20;
+		viewport.width = 0.5;
+		viewport.height = 1;
+	};
+	commands.spawn(camera, setup);
+	commands.spawn([...camera, Skybox3], (p, q, lens, viewport, sky) => {
+		setup(p, q, lens, viewport);
+		viewport.x = 0.5;
+		sky.asset = ids.cube;
+		sky.intensity = 1;
+	});
+});
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms3)
 	.addPlugin(Graphics)
 	.addPlugin(renderer)
-	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
-		ids = await assets.preload({
-			sky: panorama(image('#0000ff', true)),
-			cube: cubemap({
-				positiveX: image('#ff0000'), negativeX: image('#00ff00'),
-				positiveY: image('#0000ff'), negativeY: image('#ffff00'),
-				positiveZ: image('#00ffff'), negativeZ: image('#ff00ff')
-			}),
-			panel: mesh().add(quad(), unlit({ color: 0xffffff })).build(),
-			glass: mesh().add(quad(), unlit({ color: [1, 0, 0, 0.5] })).build()
-		});
-		commands.spawn([Skybox3, Rotation3], (sky, rotation) => {
-			sky.asset = ids.sky;
-			sky.intensity = rotation.w = 1;
-		});
-		const camera = [ActiveCamera, Position3, Rotation3, PerspectiveCamera3, CameraViewport];
-		const setup = (p, q, lens, viewport) => {
-			q.w = 1;
-			lens.fovY = Math.PI * 2 / 3;
-			lens.near = 0.1;
-			lens.far = 20;
-			viewport.width = 0.5;
-			viewport.height = 1;
-		};
-		commands.spawn(camera, setup);
-		commands.spawn([...camera, Skybox3], (p, q, lens, viewport, sky) => {
-			setup(p, q, lens, viewport);
-			viewport.x = 0.5;
-			sky.asset = ids.cube;
-			sky.intensity = 1;
-		});
-	})
+	.registerSystem(setupScene, Startup)
 	.build();
 
 const globalSky = query().with(Skybox3, Rotation3).without(ActiveCamera, Environment3)

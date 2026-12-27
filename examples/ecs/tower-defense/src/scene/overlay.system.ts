@@ -1,6 +1,5 @@
 import { NIL_ID, query, read, system, tag, write } from '@dark-star/ecs';
 import { Mesh, Tint } from '@dark-star/graphics';
-import { updateAnimations, updateCameras } from '@dark-star/render';
 import { Position3 } from '@dark-star/transforms3';
 
 import { CellStatus } from '../building/build-grid';
@@ -15,7 +14,6 @@ import { BattlefieldMeshes } from './battlefield-meshes.singleton';
 import { isOverview } from './camera';
 import { toLinear } from './color';
 import { CameraControls } from './camera-controls.component';
-import { commitScene } from './scene.system';
 
 export const PlacementGrid = tag();
 export const PlacementCursor = tag();
@@ -80,6 +78,4 @@ export const updatePlacement = system(
 		});
 	}
 )
-	.forceOnMainThread()
-	.after(commitScene)
-	.before(updateAnimations, updateCameras);
+	.forceOnMainThread();

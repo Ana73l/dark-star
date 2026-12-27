@@ -96,7 +96,7 @@ Add `AssetsPlugin` to your world builder to register the `Assets` resource. Reso
 
 ```js
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, read, resource, write } from '@dark-star/ecs';
+import { Startup, system, createWorld, read, resource, write } from '@dark-star/ecs';
 import { textLoaders } from './text-loaders.mjs';
 
 const TextAssets = resource(
@@ -109,14 +109,16 @@ const GameAssetIds = resource([Assets], (assets) =>
 	assets.register({ levels: { briefing: '/assets/briefing.txt' } })
 );
 
+const loadLevels = system([write(Assets), read(GameAssetIds)], async (assets, ids) => {
+	await assets.preload(ids.levels);
+});
+
 export default () =>
 	createWorld()
 		.addPlugin(AssetsPlugin)
 		.registerResource(TextAssets)
 		.registerResource(GameAssetIds)
-		.onStartup([write(Assets), read(GameAssetIds)], (assets, ids) =>
-			assets.preload(ids.levels)
-		);
+		.registerSystem(loadLevels, Startup);
 ```
 
 Systems can declare `read(TextAssets)` and `read(GameAssetIds)`, then call `text.get(ids.levels.briefing)`. The conflict declaration lets the scheduler account for writes to `Assets` when a system reads the store. The manager and decoded values live on the main thread. ECS workers can use asset IDs stored in `u32` components.

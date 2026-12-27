@@ -8,7 +8,7 @@ For example, a movement plugin can register `Position`, `Velocity`, and the syst
 
 Movement needs `Position` and `Velocity` wherever the feature is enabled. When the application calls `.addPlugin()`, the builder passes itself to the setup callback immediately. Each descriptor runs once per builder.
 
-Plugin setup runs synchronously. Register asynchronous initialization with `builder.onStartup()` so the main world can await it during the build.
+Plugin setup runs synchronously. Register asynchronous initialization as a [`Startup` system](systems/phases.md) so the main world can await it during the build.
 
 The same code works in JavaScript and TypeScript.
 
@@ -41,30 +41,32 @@ Import the same component definitions in other modules that need to query or spa
 
 ## Compose plugins
 
-A scene can reuse movement and add its own starting entities. Its plugin installs `MovementPlugin` before registering the startup callback, so the components are available when the callback spawns the first entity.
+A scene can reuse movement and add its own starting entities. Its plugin installs `MovementPlugin` before registering the startup system, so the components are available when it spawns the first entity.
 
 ```js
-import { EntityCommands, plugin } from '@dark-star/ecs';
+import { EntityCommands, Startup, plugin, system } from '@dark-star/ecs';
 
 export const ScenePlugin = plugin((builder) => {
+	const seedScene = system([EntityCommands], (commands) => {
+		commands.spawn([Position, Velocity], (position, velocity) => {
+			position.x = 10;
+			velocity.x = 2;
+		});
+	});
+
 	builder
 		.addPlugin(MovementPlugin)
-		.onStartup([EntityCommands], (commands) => {
-			commands.spawn([Position, Velocity], (position, velocity) => {
-				position.x = 10;
-				velocity.x = 2;
-			});
-		});
+		.registerSystem(seedScene, Startup);
 });
 ```
 
-Add `ScenePlugin` with `.addPlugin(ScenePlugin)` in the application's world setup. The startup callback runs when the builder creates the main world, so the first entity is ready before the first tick. See [World](world.md#seed-a-world-and-run-one-off-work) for the complete setup pattern.
+Add `ScenePlugin` with `.addPlugin(ScenePlugin)` in the application's world setup. The startup system runs when the builder creates the main world, so the first entity is ready before the first tick. See [World](world.md#seed-a-world-and-run-one-off-work) for the complete setup pattern.
 
 Plugins that load files can install `AssetsPlugin` and contribute format loaders through a resource factory. [Assets plugin](/dark-star/plugins/assets/)
 
 ## Share plugins with workers
 
-Workers need the same registration order to identify the components and systems in a job. Install the same plugins in the shared setup loaded by the main thread and workers, and defer browser-only work such as getting a canvas to `onStartup()` or a main-thread resource.
+Workers need the same registration order to identify the components and systems in a job. Install the same plugins in the shared setup loaded by the main thread and workers, and defer browser-only work such as getting a canvas to a `Startup` system or a main-thread resource.
 
 Use `before()` and `after()` when a system in one plugin depends on a system in another. See [Systems](systems.md#ordering) for ordering and [World](world.md#build-a-world-with-workers) for the shared worker setup.
 
@@ -73,23 +75,25 @@ Use `before()` and `after()` when a system in one plugin depends on a system in 
 A plugin factory is a function that takes options and returns a descriptor from `plugin()`. Call the factory and pass its result to `addPlugin()`. For example, the scene plugin above can accept the starting position as an option.
 
 ```js
-import { EntityCommands, plugin } from '@dark-star/ecs';
+import { EntityCommands, Startup, plugin, system } from '@dark-star/ecs';
 
 export const ScenePlugin = ({ startX = 10 } = {}) => plugin((builder) => {
+	const seedScene = system([EntityCommands], (commands) => {
+		commands.spawn([Position, Velocity], (position, velocity) => {
+			position.x = startX;
+			velocity.x = 2;
+		});
+	});
+
 	builder
 		.addPlugin(MovementPlugin)
-		.onStartup([EntityCommands], (commands) => {
-			commands.spawn([Position, Velocity], (position, velocity) => {
-				position.x = startX;
-				velocity.x = 2;
-			});
-		});
+		.registerSystem(seedScene, Startup);
 });
 ```
 
 Install the configured descriptor with `.addPlugin(ScenePlugin({ startX: 20 }))`.
 
-- Keep the factory and plugin setup synchronous. Use `onStartup()` or a resource's `init()` hook for work that needs the initialized main world.
+- Keep the factory and plugin setup synchronous. Use a `Startup` system or a resource's `init()` hook for work that needs the initialized main world.
 - Define components, systems, resources, and event streams at module scope so other plugins and systems can import the same descriptors. If you reuse a configured plugin in several places, keep its returned descriptor and pass that same object to each `addPlugin()` call. The builder deduplicates by descriptor identity.
 - In a multithreaded world, register the same plugins, components, systems, resources, and events in the same order on every thread. Workers call the bootstrap without arguments. Use main-thread options for local initialization. If workers need the resulting values, publish them through shared ECS data.
 

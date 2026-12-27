@@ -1,7 +1,6 @@
 import { plugin } from '@dark-star/ecs';
 
-import { updatePause } from '../core/update-pause.system';
-import { controlCamera } from '../scene/camera.system';
+import { ControlsPhase } from '../phases';
 
 import { BuildGrid, CellStatus } from './build-grid';
 import { BuildModeRequested } from './build-mode-requested.event';
@@ -18,23 +17,20 @@ import { TowerLevel } from './tower-level.component';
 import { UpgradeRequested } from './upgrade-requested.event';
 import { upgradeTower } from './upgrade-tower.system';
 
-selectPlacement.after(updatePause).before(controlCamera, placeTower);
-upgradeTower.after(selectPlacement, placeTower);
-
 export const BuildingPlugin = plugin((builder) => {
-    builder
-        .registerComponent(BuildPad)
-        .registerComponent(BuildResult, { status: Purchase.None, mode: 0 })
-        .registerComponent(BuildPreview, { cell: CellStatus.Hidden, column: 0, row: 0 })
-        .registerComponent(SelectedTower, { id: 0n, column: 0, row: 0 })
-        .registerComponent(TowerBase)
-        .registerComponent(TowerLevel)
-        .registerComponent(ChildOf)
-        .registerEvent(BuildRequested)
-        .registerEvent(BuildModeRequested)
-        .registerEvent(UpgradeRequested)
-        .registerResource(BuildGrid)
-        .registerSystem(selectPlacement)
-        .registerSystem(placeTower)
-        .registerSystem(upgradeTower);
+	builder
+		.registerComponent(BuildPad)
+		.registerComponent(BuildResult, { status: Purchase.None, mode: 0 })
+		.registerComponent(BuildPreview, { cell: CellStatus.Hidden, column: 0, row: 0 })
+		.registerComponent(SelectedTower, { id: 0n, column: 0, row: 0 })
+		.registerComponent(TowerBase)
+		.registerComponent(TowerLevel)
+		.registerComponent(ChildOf)
+		.registerEvent(BuildRequested)
+		.registerEvent(BuildModeRequested)
+		.registerEvent(UpgradeRequested)
+		.registerResource(BuildGrid)
+		.registerSystem(selectPlacement, ControlsPhase)
+		.registerSystem(placeTower, ControlsPhase)
+		.registerSystem(upgradeTower, ControlsPhase);
 });

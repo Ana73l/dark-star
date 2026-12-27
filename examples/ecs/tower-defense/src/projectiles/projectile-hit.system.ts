@@ -39,4 +39,4 @@ export const projectileHit = query()
 			}
 		}
 	)
-	.after(EnemyIndex.rebuild, projectileMove);
+	.after(projectileMove);

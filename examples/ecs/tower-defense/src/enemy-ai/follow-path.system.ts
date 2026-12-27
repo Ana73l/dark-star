@@ -1,23 +1,30 @@
-import { Time, query, read, write } from '@dark-star/ecs';
+import { Entity, EntityCommands, Time, query, read, write } from '@dark-star/ecs';
 import { Velocity3, integrateVelocity3 } from '@dark-star/kinematics3';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 
 import { MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
-import { updatePause } from '../core/update-pause.system';
 import { MoveSpeed } from '../movement/move-speed.component';
 
 import { PathId } from './path-id.component';
 import { PathProgress } from './path-progress.component';
+import { ReachedGoal } from './reached-goal.tag';
 import { WaypointIndex } from './waypoint-index.component';
 import { getPath } from './path-data';
 
 const ARRIVAL_EPSILON = 0.14;
 const ARRIVAL_EPSILON_SQ = ARRIVAL_EPSILON * ARRIVAL_EPSILON;
 
+/**
+ * Steer each enemy and queue its arrival while the current waypoint is in hand.
+ * The scene commit publishes the tag so the next tick can resolve any lethal
+ * hits before charging the stronghold for surviving arrivals.
+ */
 export const followPath = query()
 	.with(PathId, WaypointIndex, Position3, Velocity3, MoveSpeed, PathProgress, Rotation3)
+	.without(ReachedGoal)
 	.select(
+		Entity,
 		read(PathId),
 		write(WaypointIndex),
 		read(Position3),
@@ -26,13 +33,13 @@ export const followPath = query()
 		write(PathProgress),
 		write(Rotation3)
 	)
-	.system([read(MatchState), read(Time)], (followers, match, time) => {
+	.system([read(MatchState), read(Time), EntityCommands], (followers, match, time, commands) => {
 		const { deltaSeconds } = time;
 		if (!simulating(match) || deltaSeconds === 0) {
 			return;
 		}
 		const inverseStep = 1 / deltaSeconds;
-		for (const [count, pathIds, waypointIndexes, positions, velocities, speeds, progress, rotations] of followers) {
+		for (const [count, ids, pathIds, waypointIndexes, positions, velocities, speeds, progress, rotations] of followers) {
 			const { x: positionsX, y: positionsY, z: positionsZ } = positions;
 			const { x: velocitiesX, y: velocitiesY, z: velocitiesZ } = velocities;
 			for (let i = 0; i < count; i++) {
@@ -42,6 +49,9 @@ export const followPath = query()
 				const waypoints = getPath(pathId)?.waypoints;
 				let waypoint = waypoints?.[waypointIndex];
 				if (!waypoints || !waypoint) {
+					if (waypoints?.length) {
+						commands.attach(ids[i], ReachedGoal);
+					}
 					progress.value[i] = waypoints ? 1 : 0;
 					velocitiesX[i] = 0;
 					velocitiesY[i] = 0;
@@ -59,6 +69,7 @@ export const followPath = query()
 					waypointIndexes.value[i] = waypointIndex;
 					waypoint = waypoints[waypointIndex];
 					if (!waypoint) {
+						commands.attach(ids[i], ReachedGoal);
 						progress.value[i] = 1;
 						velocitiesX[i] = 0;
 						velocitiesY[i] = 0;
@@ -96,5 +107,4 @@ export const followPath = query()
 		}
 	})
 	.parallel()
-	.after(updatePause)
 	.before(integrateVelocity3);

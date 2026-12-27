@@ -23,9 +23,9 @@ const defaultBrowserInput = browserInput();
  * Creates a plugin for both browser keyboard and mouse input.
  *
  * @remarks
- * Composes {@link BrowserKeyboard} and {@link BrowserMouse}. Add it in the shared
- * world bootstrap before registering systems that read either device so the
- * publishers run before those readers. Both devices use the same event target.
+ * Composes {@link BrowserKeyboard} and {@link BrowserMouse} with the same event
+ * target. Both publishers run in `InputPhase` under `PreTick`, so readers in
+ * `Tick` can register before or after the plugin.
  *
  * @param options - Input surface to use in the main world. Defaults to the browser window.
  * @returns The plugin descriptor to pass to `addPlugin()`.

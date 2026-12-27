@@ -7,6 +7,7 @@ import {
 	Registry,
 	archetype,
 	component,
+	createPair,
 	getIndex,
 	relationship,
 	singleton,
@@ -152,6 +153,104 @@ describe('Command buffers', () => {
 		expect(main.length).toBe(0);
 		expect(registry.hasComponent(source, Link(replacement))).toBe(false);
 		expect(registry.getComponent(source, Link(Cost))?.value).toBe(9);
+	});
+
+	it('skips invalidated worker links on cached moves and edited spawns', () => {
+		using registry = new Registry();
+		const Link = relationship();
+		const Marker = tag();
+		const components = new ComponentRegistry();
+		components.register(Link, registry.registerComponent(Link));
+		components.register(Marker, registry.registerComponent(Marker));
+		const main = new MainCommandBuffer(registry);
+		const worker = new WorkerCommandBuffer(components);
+		const target = registry.createEntity();
+		const sources = Array.from({ length: 16 }, () => registry.createEntity());
+		const link = Link(target);
+		const pairId = registry.resolveComponentId(link);
+		registry.tableWith(registry.getEntityTable(sources[0])!, pairId);
+
+		main.destroy(target);
+		for (const source of sources) {
+			worker.attach(source, link);
+		}
+		const spawn = worker.spawn([Marker]);
+		worker.attach(spawn, link);
+		main.ingest(worker.drain());
+		main.apply();
+
+		const spawned = findFirstEntityWith(registry, Marker)!;
+		expect(spawned).not.toBeNull();
+		expect(registry.hasComponent(spawned, pairId)).toBe(false);
+		for (const source of sources) {
+			expect(registry.hasComponent(source, pairId)).toBe(false);
+		}
+	});
+
+	it('retains the worker target generation between ingest and commit', () => {
+		using registry = new Registry();
+		const Link = relationship();
+		const components = new ComponentRegistry();
+		components.register(Link, registry.registerComponent(Link));
+		const main = new MainCommandBuffer(registry);
+		const worker = new WorkerCommandBuffer(components);
+		const source = registry.createEntity();
+		const target = registry.createEntity();
+		worker.attach(source, Link(target));
+		main.ingest(worker.drain());
+
+		registry.destroyEntity(target);
+		const replacement = registry.createEntity();
+		expect(getIndex(replacement)).toBe(getIndex(target));
+		expect(() => main.apply()).toThrow('Component not registered');
+		expect(registry.hasComponent(source, Link(replacement))).toBe(false);
+		expect(main.length).toBe(0);
+		main.attach(source, Link(replacement));
+		main.apply();
+		expect(registry.hasComponent(source, Link(replacement))).toBe(true);
+	});
+
+	it('tracks packed pair IDs for cleanup on both sides of a destruction', () => {
+		using registry = new Registry();
+		const Link = relationship();
+		const relation = registry.registerComponent(Link);
+		const target = registry.createEntity();
+		const pair = createPair(relation, target);
+		const before = registry.createEntity();
+		const after = registry.createEntity();
+		const commands = new MainCommandBuffer(registry);
+		commands.attach(before, pair);
+		commands.destroy(target);
+		commands.attach(after, pair);
+		commands.apply();
+
+		expect(registry.hasComponent(before, pair)).toBe(false);
+		expect(registry.hasComponent(after, pair)).toBe(false);
+	});
+
+	it('keeps spawn payloads aligned when an initial link expires before the edited spawn is placed', () => {
+		using registry = new Registry();
+		const Link = relationship({ weight: f32 });
+		const Score = component({ value: f32 });
+		const Flag = tag();
+		registry.registerComponent(Link);
+		registry.registerComponent(Score);
+		registry.registerComponent(Flag);
+		const target = registry.createEntity();
+		const commands = new MainCommandBuffer(registry);
+		commands.destroy(target);
+		const child = commands.spawn([Link(target), Score], (link, score) => {
+			link.weight = 10;
+			score.value = 42;
+		});
+		commands.attach(child, Flag);
+		commands.apply();
+
+		const id = findFirstEntityWith(registry, Flag)!;
+		const replacement = registry.createEntity();
+		expect(getIndex(replacement)).toBe(getIndex(target));
+		expect(registry.hasComponent(id, Link(replacement))).toBe(false);
+		expect(registry.getComponent(id, Score)?.value).toBe(42);
 	});
 
 	it('validates a cached page move before copying any rows into a smaller page', () => {

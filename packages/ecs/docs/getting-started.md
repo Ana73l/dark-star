@@ -22,21 +22,23 @@ pnpm add @dark-star/ecs
 
 Start with a `Position` component to give an entity a place in the world. Its `x` and `y` coordinates use `f32`, a 32-bit floating-point field type. Register the component on the world builder so the world knows how to store positions.
 
-Use `onStartup()` to spawn an entity at `(10, 5)`. The callback receives `EntityCommands`, which provides `spawn()`, and `build()` applies the spawn before returning the world.
+A system in the [`Startup` phase](systems/phases.md) runs once while the world is being built. Give it `EntityCommands` to spawn a player at `(10, 5)`. The world applies that command before `build()` returns.
 
 ```js
-import { EntityCommands, component, createWorld, f32 } from '@dark-star/ecs';
+import { EntityCommands, Startup, component, createWorld, f32, system } from '@dark-star/ecs';
 
 const Position = component({ x: f32, y: f32 });
 
+const spawnPlayer = system([EntityCommands], (commands) => {
+	commands.spawn([Position], (position) => {
+		position.x = 10;
+		position.y = 5;
+	});
+});
+
 const world = await createWorld()
 	.registerComponent(Position)
-	.onStartup([EntityCommands], (commands) => {
-		commands.spawn([Position], (position) => {
-			position.x = 10;
-			position.y = 5;
-		});
-	})
+	.registerSystem(spawnPlayer, Startup)
 	.build();
 ```
 
@@ -51,7 +53,7 @@ Call `world.tick()` once to move the entity from `(10, 5)` to `(11, 7)`, then re
 <!-- movement-example -->
 
 ```js
-import { EntityCommands, component, createWorld, f32, query, read, write } from '@dark-star/ecs';
+import { EntityCommands, Startup, component, createWorld, f32, query, read, system, write } from '@dark-star/ecs';
 
 const Position = component({ x: f32, y: f32 });
 const Velocity = component({ x: f32, y: f32 });
@@ -69,18 +71,20 @@ const move = query()
 	})
 	.parallel();
 
+const spawnPlayer = system([EntityCommands], (commands) => {
+	commands.spawn([Position, Velocity], (position, velocity) => {
+		position.x = 10;
+		position.y = 5;
+		velocity.x = 1;
+		velocity.y = 2;
+	});
+});
+
 const world = await createWorld()
 	.registerComponent(Position)
 	.registerComponent(Velocity)
 	.registerSystem(move)
-	.onStartup([EntityCommands], (commands) => {
-		commands.spawn([Position, Velocity], (position, velocity) => {
-			position.x = 10;
-			position.y = 5;
-			velocity.x = 1;
-			velocity.y = 2;
-		});
-	})
+	.registerSystem(spawnPlayer, Startup)
 	.build();
 
 await world.tick();

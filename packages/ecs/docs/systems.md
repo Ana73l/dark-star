@@ -171,6 +171,8 @@ Use one partitioned resource per system so each job has a single region to updat
 
 ## Ordering
 
+Use [phases](systems/phases.md) to order groups of systems when they access the same data. For example, an input system in `PreTick` can write the controls that a movement system reads in `Tick`. When two systems must run in a particular order even if their data is independent, declare the dependency directly.
+
 Use `applyHit.after(recharge)` to make a shield recharge before it absorbs a hit. The equivalent declaration is `recharge.before(applyHit)`. Both methods accept several systems.
 
 When ordering gameplay around a plugin system, put the declaration on the gameplay system so the shared system stays unchanged. Each system's `beforeSystems` and `afterSystems` sets contain only its own declarations. The scheduler combines them for the systems registered in the world.

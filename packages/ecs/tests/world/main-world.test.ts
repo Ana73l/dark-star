@@ -3,7 +3,7 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { f32 } from '@dark-star/schema';
 import { ComponentRegistry, component, singleton, tag } from '@dark-star/entities';
 
-import { SystemLocal, SystemState, Time, u8, u64 } from '../../src';
+import { Startup, SystemLocal, SystemState, Time, u8, u64 } from '../../src';
 import { event } from '../../src/event/event';
 import { EntityCommands, WorkerCommandBuffer } from '../../src/commands';
 import { system } from '../../src/system/system';
@@ -197,14 +197,16 @@ describe('MainWorld', () => {
 				}
 			};
 		});
+		const inspectDerived = system([read(Derived)], (derived) => {
+			calls.push(`startup with ${derived.value}`);
+		});
+
 		const world = await createWorld()
 			.registerComponent(Settings, { scale: 7 })
 			.registerResource(Derived)
 			.registerResource(Base)
 			.registerResource(Peer)
-			.onStartup([read(Derived)], (derived) => {
-				calls.push(`startup with ${derived.value}`);
-			})
+			.registerSystem(inspectDerived, Startup)
 			.build();
 
 		try {
@@ -350,12 +352,14 @@ describe('MainWorld', () => {
 			}
 		}));
 
+		const recordStartup = system([], () => {
+			calls.push('startup');
+		});
+
 		const build = createWorld()
 			.registerResource(Derived)
 			.registerResource(Base)
-			.onStartup([], () => {
-				calls.push('startup');
-			})
+			.registerSystem(recordStartup, Startup)
 			.build();
 		await expect(build).rejects.toThrow('Resource init failed');
 		expect(calls).toEqual(['init base', 'dispose derived', 'dispose base']);
@@ -453,23 +457,27 @@ describe('MainWorld', () => {
 			}
 		}));
 		let startupRuns = 0;
+		const seedPosition = system([EntityCommands, read(Setup)], async (commands, setup) => {
+			await Promise.resolve();
+			commands.spawn([Position], (position) => {
+				position.x = setup.value;
+			});
+			startupRuns++;
+		});
+		const inspectPosition = system([rows], (positions) => {
+			const [[count, values]] = positions;
+			expect(count).toBe(1);
+			expect(values.x[0]).toBe(7);
+		})
+			.after(seedPosition);
+
 		await using world = await createWorld()
 			.useThreads(threadCount, 'worker-bootstrap.js')
 			.registerComponent(Position)
 			.registerComponent(Settings, { value: 7 })
 			.registerResource(Setup)
-			.onStartup([EntityCommands, read(Setup)], async (commands, setup) => {
-				await Promise.resolve();
-				commands.spawn([Position], (position) => {
-					position.x = setup.value;
-				});
-				startupRuns++;
-			})
-			.onStartup([rows], (positions) => {
-				const [[count, values]] = positions;
-				expect(count).toBe(1);
-				expect(values.x[0]).toBe(7);
-			})
+			.registerSystem(seedPosition, Startup)
+			.registerSystem(inspectPosition, Startup)
 			.build();
 
 		if (threadCount > 1) {
@@ -606,10 +614,12 @@ describe('MainWorld', () => {
 				}
 			}
 		});
+		const spawnPosition = system([EntityCommands], (commands) => {
+			commands.spawn([Position]);
+		});
+
 		await using world = await createWorld().registerComponent(Position).registerSystem(observe)
-			.onStartup([EntityCommands], (commands) => {
-				commands.spawn([Position]);
-			})
+			.registerSystem(spawnPosition, Startup)
 			.build();
 		await world.tick();
 		expect(observed.splice(0)).toEqual([0]);

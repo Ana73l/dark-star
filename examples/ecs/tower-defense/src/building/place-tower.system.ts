@@ -11,6 +11,7 @@ import { BuildRequested } from './build-requested.event';
 import { BuildPad } from './build-pad.tag';
 import { BuildPreview } from './build-preview.component';
 import { BuildResult, Purchase } from './build-result.component';
+import { selectPlacement } from './select-placement.system';
 import { createTower } from './tower';
 import { TOWER_COST } from './tower-levels';
 
@@ -80,4 +81,5 @@ export const placeTower = system(
 			requests.clear();
 		}
 	}
-);
+)
+	.after(selectPlacement);

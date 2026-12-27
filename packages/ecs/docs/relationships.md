@@ -46,7 +46,9 @@ const undockShip = (commands: EntityCommandBuffer, shipId: EntityId, stationId: 
 
 <!-- /language-tabs -->
 
-The pair takes a live target ID. If setup creates both ends of the link, [ordered startup callbacks](world.md#startup-callbacks) let the target's spawn commit before the callback that uses its ID.
+The pair takes a live target ID. When setup creates both ends of the link, use [ordered startup systems](world.md#startup-systems) so the first system's spawn commits before the second uses the target's ID.
+
+If a station is destroyed during a commit, the registry removes incoming links and skips any pending attachments to that station. A ship that was about to switch from a live station to the destroyed one stays docked at its original station if the destruction takes effect first. Other edits to the ship still apply.
 
 ## Keep one target per entity
 
@@ -83,6 +85,44 @@ const DependsOn = relationship()
 When commands commit, the registry rejects a self-link or a direct link back to the source. It also checks for longer paths through the same relationship. If an attachment would close a detected cycle, the commit throws and the source keeps its previous link. Earlier edits in that commit can already have taken effect.
 
 The check examines up to 64 candidates per new link to keep structural changes predictable. Deep or highly connected graphs can still contain cycles. Validate the full graph separately if the application requires a strict guarantee. The check runs only when adding a link and is independent of the query's `maxDepth`.
+
+## Destroy parts with their owner
+
+A turret belongs to its tower, while an enemy targeting the tower can choose another one. Use `.destroyWithTarget()` on the ownership relationship so destroying the tower also removes its turret and barrel. Leave `Targeting` at its default so the enemy survives.
+
+```js
+import { relationship } from '@dark-star/ecs';
+
+const PartOf = relationship()
+	.exclusive()
+	.acyclic()
+	.destroyWithTarget();
+
+const Targeting = relationship();
+```
+
+Once the entities exist, attach each link to its **source**. The ID passed to the relationship is the **target**.
+
+```js
+commands.attach(turret, PartOf(tower));
+commands.attach(barrel, PartOf(turret));
+commands.attach(enemy, Targeting(tower));
+```
+
+With those links in place, a single `commands.destroy(tower)` takes effect at the next commit.
+
+| Entity | Result |
+| --- | --- |
+| Tower | Destroyed by the command. |
+| Turret | Destroyed because its target, the tower, was destroyed. |
+| Barrel | Destroyed because its target, the turret, was destroyed. |
+| Enemy | Keeps its other components and loses `Targeting(tower)`. |
+
+Destruction follows ownership links through every level. A shared descendant or a cycle can lead back to the same entity, but the registry destroys it only once. If several targets are allowed, losing any one of them to destruction is enough to destroy the source.
+
+To keep a turret when demolishing its tower, detach `PartOf(tower)` or attach `PartOf(newTower)` before the destruction takes effect. The exclusive relationship lets the turret switch owners in one edit. Destroying the turret itself leaves the tower standing.
+
+[Reactive systems](systems/reactive.md#handle-removal-and-destruction) receive removals for destroyed parts and detached links. A relationship callback receives the original target ID even if the target is already gone.
 
 ## Size pages for small groups
 

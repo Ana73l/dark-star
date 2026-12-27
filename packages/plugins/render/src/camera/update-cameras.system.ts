@@ -35,9 +35,10 @@ const controlled = query()
  * Updates active orbit and fly camera transforms from their controls and follow targets.
  *
  * @remarks
- * `Render()` registers this system automatically. Chain `.before(updateCameras)` on
- * systems that change controls or move a target. To read the resulting pose
- * before drawing, chain `.after(updateCameras).before(renderer.prepare)`.
+ * `Render()` registers this system in `RenderPhase` under `PostTick`. Update
+ * controls and follow targets in `Tick`. To read the resulting pose before
+ * drawing, register the reader in `RenderPhase` and chain
+ * `.after(updateCameras).before(renderer.prepare)`.
  *
  * The system resolves all targets before moving any camera so a camera that tracks
  * another camera sees a consistent snapshot regardless of archetype order.

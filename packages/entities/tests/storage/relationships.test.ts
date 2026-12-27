@@ -18,11 +18,13 @@ describe('Relationship settings', () => {
 		const Link = relationship({ cost: uint32 });
 		expect(Link.isExclusive).toBe(false);
 		expect(Link.isAcyclic).toBe(false);
+		expect(Link.destroysWithTarget).toBe(false);
 		expect(Link.maxPageCapacity).toBeUndefined();
 
 		const configured = Link
 			.exclusive()
 			.acyclic()
+			.destroyWithTarget()
 			.pageCapacity(3)
 			.meta({ name: 'Link' });
 
@@ -31,15 +33,18 @@ describe('Relationship settings', () => {
 		const clone = Link.clone();
 		expect(clone(2n).relation).toBe(clone);
 		for (const copy of [
-			Link.asAoS().asSoA(), clone, Link.define('rank', uint32), Link.extend({ rank: uint32 })
+			Link.asAoS(), Link.asAoS().asSoA(), clone, Link.define('rank', uint32), Link.extend({ rank: uint32 })
 		]) {
 			expect(copy.isExclusive).toBe(true);
 			expect(copy.isAcyclic).toBe(true);
+			expect(copy.destroysWithTarget).toBe(true);
 			expect(copy.maxPageCapacity).toBe(3);
-			copy.exclusive(false).acyclic(false).pageCapacity(1);
+			copy.exclusive(false).acyclic(false).destroyWithTarget(false).pageCapacity(1);
+			expect(copy.destroysWithTarget).toBe(false);
 		}
 		expect(Link.isExclusive).toBe(true);
 		expect(Link.isAcyclic).toBe(true);
+		expect(Link.destroysWithTarget).toBe(true);
 		expect(Link.maxPageCapacity).toBe(3);
 	});
 
@@ -74,6 +79,141 @@ describe('Relationship settings', () => {
 				expect(registry.hasComponent(source, Link(source))).toBe(true);
 			}
 		}
+	});
+});
+
+describe('Relationship target destruction', () => {
+	it('captures ownership per registry and follows only the links configured to cascade', () => {
+		using first = new Registry();
+		using second = new Registry();
+		const PartOf = relationship().destroyWithTarget();
+		const Repairing = relationship();
+		const Skill = component({ value: uint32 });
+		first.registerComponent(PartOf);
+		PartOf.destroyWithTarget(false);
+
+		for (const registry of [first, second]) {
+			registry.registerComponent(PartOf);
+			registry.registerComponent(Repairing);
+			registry.registerComponent(Skill);
+			const vehicle = registry.createEntity();
+			const engine = registry.createEntity([PartOf(vehicle)]);
+			const piston = registry.createEntity([PartOf(engine), Repairing(vehicle)]);
+			const mechanic = registry.createEntity([Repairing(engine), Skill]);
+			registry.setComponent(mechanic, Skill, { value: 42 });
+			const tool = registry.createEntity([PartOf(mechanic)]);
+
+			registry.destroyEntity(vehicle);
+			expect(registry.exists(engine)).toBe(registry === second);
+			expect(registry.exists(piston)).toBe(registry === second);
+			expect(registry.hasComponent(mechanic, Repairing(engine))).toBe(registry === second);
+			expect(registry.getComponent(mechanic, Skill)?.value).toBe(42);
+			expect(registry.exists(tool)).toBe(true);
+		}
+	});
+
+	it('only follows the current target after detach, replacement or source destruction', () => {
+		using registry = new Registry();
+		const PartOf = relationship().exclusive().destroyWithTarget();
+		registry.registerComponent(PartOf);
+		const a = registry.createEntity();
+		const b = registry.createEntity();
+		const detached = registry.createEntity([PartOf(a)]);
+		const moved = registry.createEntity([PartOf(a)]);
+		const removed = registry.createEntity([PartOf(a)]);
+		registry.detachComponent(detached, PartOf(a));
+		registry.attachComponent(moved, PartOf(b));
+		registry.destroyEntity(removed);
+		expect(registry.exists(a)).toBe(true);
+		registry.destroyEntity(a);
+		expect(registry.exists(detached)).toBe(true);
+		expect(registry.exists(moved)).toBe(true);
+		registry.destroyEntity(b);
+		expect(registry.exists(moved)).toBe(false);
+	});
+
+	it('clears full and partial pages, then reuses them with fresh data and target generations', () => {
+		using registry = new Registry();
+		const PartOf = relationship({ rank: uint32 }).asAoS().destroyWithTarget().pageCapacity(3);
+		registry.registerComponent(PartOf);
+		const parent = registry.createEntity();
+		const children = Array.from({ length: 8 }, () => registry.createEntity([PartOf(parent)], (link) => {
+			link.rank = 7;
+		}));
+		const table = registry.getEntityTable(children[0])!;
+		expect(table.pages.map((page) => page.count)).toEqual([3, 3, 2]);
+		registry.destroyEntity(parent);
+		expect(children.every((id) => !registry.exists(id))).toBe(true);
+		expect(table.pages.map((page) => page.count)).toEqual([0, 0, 0]);
+
+		const next = registry.createEntity();
+		expect(getIndex(next)).toBe(getIndex(parent));
+		const child = registry.createEntity([PartOf(next)]);
+		expect(registry.getEntityTable(child)).toBe(table);
+		expect(registry.getComponent(child, PartOf(next))?.rank).toBe(0);
+		registry.destroyEntity(parent);
+		expect(registry.exists(child)).toBe(true);
+		registry.destroyEntity(next);
+		expect(registry.exists(child)).toBe(false);
+	});
+
+	it('destroys shared descendants once when any owner dies, even through cycles and self-links', () => {
+		using registry = new Registry();
+		const PartOf = relationship().destroyWithTarget();
+		const type = registry.registerComponent(PartOf);
+		const root = registry.createEntity();
+		const other = registry.createEntity();
+		const left = registry.createEntity([PartOf(root)]);
+		const right = registry.createEntity([PartOf(root)]);
+		const shared = registry.createEntity([PartOf(left), PartOf(right), PartOf(other)]);
+		registry.attachComponent(root, PartOf(shared));
+		registry.attachComponent(root, PartOf(root));
+		const leaf = registry.createEntity([createPair(type, shared)]);
+
+		registry.destroyEntity(root);
+		const removed = [root, left, right, shared, leaf];
+		expect(removed.every((id) => !registry.exists(id))).toBe(true);
+		expect(registry.exists(other)).toBe(true);
+		const replacements = removed.map(() => registry.createEntity());
+		expect(new Set(replacements.map(getIndex))).toEqual(new Set(removed.map(getIndex)));
+		registry.destroyEntity(other);
+		expect(replacements.every((id) => registry.exists(id))).toBe(true);
+	});
+
+	it('keeps cascades independent when moving a survivor triggers a nested deletion', () => {
+		using registry = new Registry();
+		const PartOf = relationship().destroyWithTarget();
+		const Tracks = relationship();
+		const Spotter = tag();
+		registry.registerComponent(PartOf);
+		registry.registerComponent(Tracks);
+		registry.registerComponent(Spotter);
+		const first = registry.createEntity();
+		const second = registry.createEntity();
+		const a = registry.createEntity([PartOf(first)]);
+		const b = registry.createEntity([PartOf(second)]);
+		const observer = registry.createEntity([Spotter, Tracks(first)]);
+		registry.onTableCreated.once(() => registry.destroyEntity(second));
+
+		registry.destroyEntity(first);
+
+		expect(registry.exists(a)).toBe(false);
+		expect(registry.exists(b)).toBe(false);
+		expect(registry.hasComponent(observer, Spotter)).toBe(true);
+	});
+
+	it('follows deep chains beyond the attachment cycle check budget without recursion', () => {
+		using registry = new Registry();
+		const PartOf = relationship().destroyWithTarget().pageCapacity(1);
+		registry.registerComponent(PartOf);
+		const root = registry.createEntity();
+		let last = root;
+		for (let i = 0; i < 2048; i++) {
+			last = registry.createEntity([PartOf(last)]);
+		}
+
+		registry.destroyEntity(root);
+		expect(registry.exists(last)).toBe(false);
 	});
 });
 
@@ -141,6 +281,86 @@ describe('Exclusive relationships', () => {
 			expect(registry.getComponent(child, Item)?.serial).toBe(i + 10);
 			expect(registry.getComponent(child, Owner(a))?.rank).toBe(i + 1);
 		}
+	});
+
+	it('drops only invalidated links from a mixed edit, keeping other payloads aligned', () => {
+		using registry = new Registry();
+		const Link = relationship({ value: uint32 });
+		const Score = component({ value: uint32 });
+		const Flag = tag();
+		registry.registerComponent(Link);
+		const score = registry.registerComponent(Score);
+		const flag = registry.registerComponent(Flag);
+		const dead = registry.createEntity();
+		const live = registry.createEntity();
+		const source = registry.createEntity([Flag]);
+		const stale = registry.resolveComponentId(Link(dead));
+		const valid = registry.resolveComponentId(Link(live));
+		const attach = {
+			ids: [score, stale, valid],
+			size: 3,
+			data: [{ value: 10 }, { value: 20 }, { value: 30 }]
+		};
+		const detach = { ids: [flag], size: 1 };
+		registry.applyEdits([], new Map([
+			[dead, { destroy: true }],
+			[source, { destroy: false, attach, detach }]
+		]));
+
+		expect(registry.hasComponent(source, stale)).toBe(false);
+		expect(registry.hasComponent(source, Flag)).toBe(false);
+		expect(registry.getComponent(source, Score)?.value).toBe(10);
+		expect(registry.getComponent(source, Link(live))?.value).toBe(30);
+		expect(attach.ids).toEqual([score, stale, valid]);
+	});
+
+	it('does not redirect a queued pair if a table observer reuses the target index during the batch', () => {
+		using registry = new Registry();
+		const Link = relationship().exclusive();
+		registry.registerComponent(Link);
+		const marker = registry.registerComponent(tag());
+		const target = registry.createEntity();
+		const witness = registry.createEntity();
+		const source = registry.createEntity();
+		const pair = registry.resolveComponentId(Link(target));
+		let replacement = target;
+		registry.onTableCreated.once(() => {
+			replacement = registry.createEntity();
+		});
+		registry.applyEdits([], new Map([
+			[target, { destroy: true }],
+			[witness, { destroy: false, attach: { ids: [marker], size: 1 } }],
+			[source, { destroy: false, attach: { ids: [pair], size: 1 } }]
+		]));
+
+		expect(replacement).not.toBe(target);
+		expect(getIndex(replacement)).toBe(getIndex(target));
+		expect(registry.hasComponent(source, Link(replacement))).toBe(false);
+	});
+
+	it('rejects a vacated target in packed IDs and cached tables before altering rows', () => {
+		using registry = new Registry();
+		const Parent = relationship().exclusive();
+		const relation = registry.registerComponent(Parent);
+		const parent = registry.createEntity();
+		const child = registry.createEntity();
+		const pair = createPair(relation, parent);
+		const source = registry.getEntityTable(child)!;
+		const destination = registry.tableWith(source, pair);
+		registry.destroyEntity(parent);
+
+		expect(() => registry.attachComponent(child, pair)).toThrow('target does not exist');
+		expect(() => registry.createEntity([pair])).toThrow('target does not exist');
+		expect(() => registry.moveEntity(child, destination)).toThrow('target does not exist');
+		expect(() => registry.moveTable(source, destination)).toThrow('target does not exist');
+		expect(registry.getEntityTable(child)).toBe(source);
+
+		const next = registry.createEntity();
+		expect(getIndex(next)).toBe(getIndex(parent));
+		registry.moveEntity(child, destination);
+		expect(registry.hasComponent(child, pair)).toBe(true);
+		registry.destroyEntity(next);
+		expect(registry.hasComponent(child, pair)).toBe(false);
 	});
 
 	it('honors the final target in a mixed edit even when the source already has that pair', () => {

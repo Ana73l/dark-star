@@ -208,6 +208,8 @@ export interface RelationshipDescriptor<T extends Schema = Schema, S extends Com
 	readonly isExclusive: boolean;
 	/** Whether the registry checks new links for cycles. */
 	readonly isAcyclic: boolean;
+	/** Whether destroying any linked target also destroys the source entity. */
+	readonly destroysWithTarget: boolean;
 	/** Maximum rows per page for tables containing a pair, or undefined for the normal layout. */
 	readonly maxPageCapacity: number | undefined;
 
@@ -236,6 +238,24 @@ export interface RelationshipDescriptor<T extends Schema = Schema, S extends Com
 	 * @returns This descriptor for chaining.
 	 */
 	acyclic(enabled?: boolean): RelationshipComponent<T, S>;
+
+	/**
+	 * Gives the source entity the lifetime of its target.
+	 *
+	 * @remarks
+	 * By default, destroying a target detaches its incoming pairs and leaves
+	 * their sources alive. Enable this trait for owned parts such as wheels
+	 * on a vehicle. Destroying any linked target then destroys the source
+	 * and follows its own incoming ownership links through all descendants.
+	 * Each entity is destroyed once, even in a cycle.
+	 *
+	 * Detaching a pair or replacing an exclusive target leaves the source alive.
+	 * Destroying the source alone has no effect on its target.
+	 *
+	 * @param enabled - Pass false to restore ordinary detachment before registration.
+	 * @returns This descriptor for chaining.
+	 */
+	destroyWithTarget(enabled?: boolean): RelationshipComponent<T, S>;
 
 	/**
 	 * Caps the number of rows allocated together for a particular target.
@@ -712,10 +732,11 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
 	let description: string | undefined;
 	let isExclusive = false;
 	let isAcyclic = false;
+	let destroysWithTarget = false;
 	let maxPageCapacity: number | undefined;
 
 	const copySettings = <U extends Schema, V extends ComponentStorageType>(next: RelationshipComponent<U, V>) => {
-		next.exclusive(isExclusive).acyclic(isAcyclic);
+		next.exclusive(isExclusive).acyclic(isAcyclic).destroyWithTarget(destroysWithTarget);
 		if (maxPageCapacity !== undefined) {
 			next.pageCapacity(maxPageCapacity);
 		}
@@ -754,6 +775,7 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
 		description: { get: () => description },
 		isExclusive: { get: () => isExclusive },
 		isAcyclic: { get: () => isAcyclic },
+		destroysWithTarget: { get: () => destroysWithTarget },
 		maxPageCapacity: { get: () => maxPageCapacity }
 	});
 
@@ -765,6 +787,12 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
 
 	relationshipComponent.acyclic = (enabled = true) => {
 		isAcyclic = enabled;
+
+		return relationshipComponent;
+	};
+
+	relationshipComponent.destroyWithTarget = (enabled = true) => {
+		destroysWithTarget = enabled;
 
 		return relationshipComponent;
 	};
@@ -823,6 +851,7 @@ const createRelationshipComponent = <T extends Schema, S extends ComponentStorag
  * const ChildOf = relationship()
  * 	.exclusive()
  * 	.acyclic()
+ * 	.destroyWithTarget()
  * 	.pageCapacity(4);
  * ```
  *

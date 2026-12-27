@@ -3,7 +3,6 @@ import { Entity, EntityCommands, Time, query, read, system, write } from '@dark-
 import { Enemy } from '../combat/enemy.tag';
 import { BaseHealth } from '../core/base-health.component';
 import { MatchPhase, MatchState } from '../core/match-state.component';
-import { updatePause } from '../core/update-pause.system';
 import { BattlefieldMeshes } from '../scene/battlefield-meshes.singleton';
 
 import { applyGoalDamage } from './apply-goal-damage.system';
@@ -95,4 +94,5 @@ export const spawnWave = system(
 			mesh.asset = meshes.enemy;
 		});
 	}
-).after(applyGoalDamage, updatePause);
+)
+	.after(applyGoalDamage);

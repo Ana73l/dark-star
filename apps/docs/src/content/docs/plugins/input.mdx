@@ -15,7 +15,7 @@ Add the plugin to a project that already uses `@dark-star/ecs`.
 
 ## Usage
 
-Call `BrowserInput()` and pass the result to `addPlugin()`. Register it before input readers to use the default system order, or [declare the order explicitly](#order-input-readers). Use `BrowserKeyboard()` or `BrowserMouse()` to install one device.
+Call `BrowserInput()` and pass the result to `addPlugin()`. The plugin publishes both devices in [`InputPhase`](#order-input-readers) under `PreTick`, so gameplay systems in `Tick` can read fresh input regardless of registration order. Use `BrowserKeyboard()` or `BrowserMouse()` to install one device.
 
 ```js
 import { createWorld, read, system } from '@dark-star/ecs';
@@ -105,7 +105,7 @@ Use `held()` for continuous WASD movement. The keyboard system sets `Velocity2` 
 
 ```js
 import { component, f32, query, read, tag, write } from '@dark-star/ecs';
-import { Keyboard, KeyboardKey, publishKeyboard } from '@dark-star/input';
+import { Keyboard, KeyboardKey } from '@dark-star/input';
 import { Velocity2, integrateVelocity2 } from '@dark-star/kinematics2';
 
 const KeyboardControlled = tag();
@@ -131,7 +131,6 @@ const setKeyboardVelocity = query()
 			}
 		}
 	})
-	.after(publishKeyboard)
 	.before(integrateVelocity2);
 ```
 
@@ -156,7 +155,7 @@ Use the movement deltas to pan while the primary button is held and the wheel de
 
 ```js
 import { f32, read, singleton, system, write } from '@dark-star/ecs';
-import { Mouse, MouseButton, publishMouse } from '@dark-star/input';
+import { Mouse, MouseButton } from '@dark-star/input';
 
 const Viewport = singleton({ offsetX: f32, offsetY: f32, zoom: f32 });
 
@@ -168,8 +167,7 @@ const panAndZoom = system([read(Mouse), write(Viewport)], (mouse, viewport) => {
 	if (mouse.wheelY !== 0) {
 		viewport.zoom = Math.max(0.25, Math.min(4, viewport.zoom - mouse.wheelY * 0.001));
 	}
-})
-	.after(publishMouse);
+});
 ```
 
 ## Events
@@ -198,7 +196,7 @@ This system uses Shift to turn vertical scroll into horizontal panning. It also 
 
 ```js
 import { f32, read, singleton, system, write } from '@dark-star/ecs';
-import { hasModifier, InputModifier, MouseEventKind, MouseInputEvent, publishMouse } from '@dark-star/input';
+import { hasModifier, InputModifier, MouseEventKind, MouseInputEvent } from '@dark-star/input';
 
 const ScrollOffset = singleton({ x: f32, y: f32 });
 
@@ -215,17 +213,30 @@ const panOnScroll = system([read(MouseInputEvent), write(ScrollOffset)], (mouse,
 			}
 		}
 	}
-})
-	.after(publishMouse);
+});
 ```
 
 ## Systems
 
-Both publishers run on the main thread during `world.tick(deltaSeconds)`. Each declares `write()` access to its snapshot resource and event stream. Input received after publication is available on the next tick.
+### `attachKeyboard`
+
+`BrowserKeyboard()` registers the system created by `attachKeyboard(target)` in [`Startup`](/dark-star/guides/ecs/systems/phases/). It attaches key listeners to the configured element or window once the main world has initialized the keyboard resource.
+
+| Data | System parameter | Effect |
+| --- | --- | --- |
+| [`Keyboard`](#keyboard) | `write(Keyboard)` | Connects the keyboard to its event target until the world closes. |
+
+### `attachMouse`
+
+`BrowserMouse()` registers the system created by `attachMouse(target)` in [`Startup`](/dark-star/guides/ecs/systems/phases/). It attaches pointer and wheel listeners to the configured element or window on the main thread.
+
+| Data | System parameter | Effect |
+| --- | --- | --- |
+| [`Mouse`](#mouse) | `write(Mouse)` | Connects the mouse to its event target until the world closes. |
 
 ### `publishKeyboard`
 
-Registered by `BrowserKeyboard()`. Publishes the pending keyboard state and clears expired press and release transitions. Held keys stay down across ticks until released.
+`BrowserKeyboard()` registers this system in `InputPhase`. It publishes the pending keyboard state on the main thread and clears expired press and release transitions. Held keys stay down across ticks until released.
 
 | Data | System parameter | Published data |
 | --- | --- | --- |
@@ -234,7 +245,7 @@ Registered by `BrowserKeyboard()`. Publishes the pending keyboard state and clea
 
 ### `publishMouse`
 
-Registered by `BrowserMouse()`. Publishes pending button and pointer state. The system updates each part independently when input arrives or when a previous tick's transitions or deltas need clearing.
+`BrowserMouse()` registers this system in `InputPhase`. It publishes pending button and pointer state on the main thread. The system updates each part independently when input arrives or when a previous tick's transitions or deltas need clearing.
 
 | Data | System parameter | Published data |
 | --- | --- | --- |
@@ -243,7 +254,7 @@ Registered by `BrowserMouse()`. Publishes pending button and pointer state. The 
 
 ### Order input readers
 
-When you add the plugin first, the scheduler uses the publishers' `write()` access and the readers' `read()` access to publish input before the readers run. The examples declare that order with `.after(publishKeyboard)` and `.after(publishMouse)`, so you can also register the readers first. The keyboard system runs before `integrateVelocity2` so movement uses the new velocity in the same tick.
+The scheduler orders `InputPhase` before systems in [`Tick`](/dark-star/guides/ecs/systems/phases/) that read a device snapshot or event stream. Input received after publication becomes available on the next tick. Both `setKeyboardVelocity` and `integrateVelocity2` run in `Tick`, so `.before(integrateVelocity2)` makes movement use the new velocity immediately.
 
 ```js
 import { EntityCommands, createWorld } from '@dark-star/ecs';
@@ -281,6 +292,22 @@ await world.execute([EntityCommands], (commands) => {
 ```
 
 The player and crate share `Position2` for systems such as rendering. The player's `KeyboardControlled` tag selects it for input, and its `MoveSpeed` sets how fast it moves.
+
+When several systems map device input to actions during `PreTick`, group them in a sibling phase that follows `InputPhase`. A reader registered directly in `PreTick` has no implied order relative to its child phases.
+
+```js
+import { createWorld, phase, PreTick } from '@dark-star/ecs';
+import { BrowserMouse, InputPhase } from '@dark-star/input';
+
+const MapActions = phase(PreTick)
+	.after(InputPhase);
+
+const world = await createWorld()
+	.addPlugin(BrowserMouse())
+	.registerComponent(Viewport, { offsetX: 0, offsetY: 0, zoom: 1 })
+	.registerSystem(panAndZoom, MapActions)
+	.build();
+```
 
 ## API reference
 

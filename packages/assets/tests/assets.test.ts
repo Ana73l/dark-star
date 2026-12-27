@@ -1,4 +1,4 @@
-import { createWorld, read, resource, write } from '@dark-star/ecs';
+import { createWorld, read, resource, Startup, system, write } from '@dark-star/ecs';
 import { describe, expect, it, vi } from 'vitest';
 
 import { Assets, AssetsPlugin } from '../src/ecs';
@@ -156,11 +156,15 @@ describe('AssetsPlugin', () => {
 			assets.addLoaders({ txt: { load: async () => 'Briefing' } })
 		);
 
+		const preloadAssets = system([write(Assets), read(GameAssetIds)], async (assets, ids) => {
+			await assets.preload(ids);
+		});
+
 		const world = await createWorld()
 			.addPlugin(AssetsPlugin)
 			.registerResource(GameAssetIds)
 			.registerResource(TextAssets)
-			.onStartup([write(Assets), read(GameAssetIds)], (assets, ids) => assets.preload(ids))
+			.registerSystem(preloadAssets, Startup)
 			.build();
 
 		const ids = world.resources.get(GameAssetIds);

@@ -16,7 +16,7 @@ pnpm add @dark-star/input
 
 ## Usage
 
-`BrowserInput()` creates a plugin that installs the keyboard and mouse snapshots, event streams, and publishers. Add it to your world builder before systems that read input. Use `BrowserKeyboard()` or `BrowserMouse()` to install one device.
+`BrowserInput()` installs the keyboard and mouse snapshots, event streams, and publishers. Systems in the default `Tick` phase read the current input even if they register before the plugin. Use `BrowserKeyboard()` or `BrowserMouse()` to install one device.
 
 ```js
 import { createWorld, read, system } from '@dark-star/ecs';
@@ -81,12 +81,13 @@ Mouse events include the modifier keys held when each event arrived. Import `has
 
 ## Systems
 
+- `attachKeyboard(target)` and `attachMouse(target)` create the listener systems the plugins register in `Startup`.
 - `publishKeyboard` writes the `Keyboard` snapshot and the `KeyboardInputEvent` stream.
 - `publishMouse` writes the `Mouse` snapshot and the `MouseInputEvent` stream.
 
-The plugins attach listeners when the main world builds and remove them on disposal. Both systems run on the main thread. The scheduler uses their write access to order publication before later systems that read the same resources. Events that arrive after publication enter the next tick's snapshot.
+The plugins attach listeners when the main world builds and remove them on disposal. Both publishers run on the main thread in `InputPhase`, a child of `PreTick`. Events that arrive after publication enter the next tick's snapshot.
 
-Import the publication systems from `@dark-star/input` to declare explicit ordering with `.after(publishKeyboard)` or `.after(publishMouse)`.
+For input mapping within `PreTick`, import `InputPhase` from `@dark-star/input` and register the mapping systems in `phase(PreTick).after(InputPhase)`. To depend on a single publisher, chain `.after(publishKeyboard)` or `.after(publishMouse)` on the reader.
 
 See the [plugin documentation](https://ana73l.github.io/dark-star/plugins/input/) for resource methods and system access.
 

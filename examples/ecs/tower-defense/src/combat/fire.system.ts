@@ -53,7 +53,8 @@ export const rotateTurrets = query()
 			}
 		}
 	})
-	.after(aimTurrets);
+	.after(aimTurrets)
+	.forceOnMainThread();
 
 export const fire = query()
 	.with(Turret, Position3, Rotation3, Target, FireRate, FireCooldown, Damage)
@@ -109,4 +110,5 @@ export const fire = query()
 			}
 		}
 	)
-	.after(rotateTurrets);
+	.after(rotateTurrets)
+	.forceOnMainThread();

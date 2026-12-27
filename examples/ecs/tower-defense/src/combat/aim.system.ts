@@ -17,13 +17,12 @@ export const PROJECTILE_SPEED = 92;
 const children = query().with(Turret, Position3, ChildOf('$base')).select(write(Position3));
 const targetLookup = entityLookup(read(Position3), read(Velocity3));
 
+/** Follow changes to a foundation without traversing stationary towers every tick. */
 export const positionTurrets = query()
-	.with(TowerBase, Position3)
+	.with(TowerBase)
+	.withChanged(Position3)
 	.select(Entity, read(Position3))
-	.system([children, read(MatchState)], (bases, turrets, match) => {
-		if (!simulating(match)) {
-			return;
-		}
+	.system([children], (bases, turrets) => {
 		for (const [count, ids, position] of bases) {
 			for (let row = 0; row < count; row++) {
 				for (const [parts, mount] of turrets.iterate(ids[row])) {
@@ -35,7 +34,8 @@ export const positionTurrets = query()
 				}
 			}
 		}
-	});
+	})
+	.forceOnMainThread();
 
 export const aimTurrets = query()
 	.with(Turret, Position3, Range, Target)
@@ -88,4 +88,4 @@ export const aimTurrets = query()
 			}
 		}
 	})
-	.after(positionTurrets, EnemyIndex.rebuild);
+	.after(positionTurrets);

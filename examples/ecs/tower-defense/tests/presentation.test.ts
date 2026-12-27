@@ -1,12 +1,11 @@
 import { AssetStatus } from '@dark-star/assets';
 import { Assets } from '@dark-star/assets/ecs';
-import { Entity, query, read, write } from '@dark-star/ecs';
+import { Entity, EntityCommands, Startup, query, read, system, write } from '@dark-star/ecs';
 import { ActiveCamera, CameraUp, Mesh, OrbitCamera3, PerspectiveCamera3, Tint } from '@dark-star/graphics';
 import { CameraProjection3 } from '@dark-star/render';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 import { expect, it } from 'vitest';
 
-import { populateTerrainAndCamera } from '../src/battlefield';
 import { createShowcase } from '../src/bootstrap';
 import { BuildGrid, CellStatus } from '../src/building/build-grid';
 import { BuildPreview } from '../src/building/build-preview.component';
@@ -15,6 +14,7 @@ import { SelectedTower } from '../src/building/selected-tower.component';
 import { TURRET_HEIGHT } from '../src/building/tower';
 import { Enemy } from '../src/combat/enemy.tag';
 import { WaveConfig } from '../src/enemy-ai/wave-config.component';
+import { ScenePhase } from '../src/phases';
 import { loadBattlefieldMeshes } from '../src/scene/battlefield-assets';
 import { BattlefieldMeshes } from '../src/scene/battlefield-meshes.singleton';
 import { pointAtElevation } from '../src/scene/camera';
@@ -26,12 +26,20 @@ import { DEFENSE_HEIGHT } from '../src/terrain/defense-terrain';
 
 it('uses world-local asset IDs for the terrain, wave spawns and both levels of enemy detail', async () => {
 	const { builder, renderer } = createShowcase();
-	await using world = await builder.useThreads(1).build();
+	let unrelated = 0;
+	const reserveAsset = system([write(Assets)], (assets) => {
+		unrelated = assets.register({ unrelated: 'https://example.test/other.gltf' }).unrelated;
+	})
+		.before(loadBattlefieldMeshes);
+	await using world = await builder
+		.useThreads(1)
+		.registerSystem(reserveAsset, Startup)
+		.build();
+
 	const assets = world.resources.get(Assets);
-	const { unrelated } = assets.register({ unrelated: 'https://example.test/other.gltf' });
-	await loadBattlefieldMeshes(world, false);
 	const ids = read(BattlefieldMeshes).resolve(world);
 
+	expect(unrelated).toBeGreaterThan(0);
 	expect(ids.terrain).toBeGreaterThan(unrelated);
 	expect(ids.enemy).not.toBe(ids.distantEnemy);
 	for (const id of [
@@ -46,7 +54,6 @@ it('uses world-local asset IDs for the terrain, wave spawns and both levels of e
 		expect(assets.status(id)).toBe(AssetStatus.Ready);
 	}
 	expect(ids.pad).toBe(0);
-	populateTerrainAndCamera(world, false);
 	write(WaveConfig).resolve(world).countdown = 0;
 	await world.tick(1 / 60);
 
@@ -60,10 +67,42 @@ it('uses world-local asset IDs for the terrain, wave spawns and both levels of e
 	expect(renderer.stats(world).countInstances(ids.enemy)).toBe(0);
 });
 
+it('publishes late gameplay commands to scene systems before the automatic tick-end commit', async () => {
+	const visible: number[] = [];
+	const inspectScene = query()
+		.with(Impact)
+		.select(read(Impact))
+		.system((rows) => {
+			for (const [count, impacts] of rows) {
+				for (let row = 0; row < count; row++) {
+					visible.push(impacts.seconds[row]);
+				}
+			}
+		});
+	const spawnImpact = system([EntityCommands], (commands) => {
+		commands.spawn([Impact], (impact) => {
+			impact.seconds = 2;
+		});
+	});
+
+	// Register the observer first and the producer last to exercise phase ordering.
+	const { builder } = createShowcase();
+	await using world = await builder
+		.useThreads(1)
+		.registerSystem(inspectScene, ScenePhase)
+		.registerSystem(spawnImpact)
+		.build();
+	world.registry.createEntity([Impact], (impact) => {
+		impact.seconds = 0;
+	});
+
+	await world.tick(1 / 60);
+	expect(visible).toEqual([2]);
+});
+
 it('picks the same XZ cell at platform and turret heights after orbiting and panning', async () => {
 	const { builder } = createShowcase();
 	await using world = await builder.useThreads(1).build();
-	populateTerrainAndCamera(world, false);
 	await world.tick(1 / 60);
 	const cameras = query().with(ActiveCamera).select(Entity).resolve(world);
 	const id = [...cameras][0][1][0];
@@ -110,8 +149,6 @@ it('picks the same XZ cell at platform and turret heights after orbiting and pan
 it('keeps the active camera, impact quads and placement overlay in sync with the current tick', async () => {
 	const { builder } = createShowcase();
 	await using world = await builder.useThreads(1).build();
-	await loadBattlefieldMeshes(world, false);
-	populateTerrainAndCamera(world, false);
 	const ids = read(BattlefieldMeshes).resolve(world);
 	const grid = query().with(PlacementGrid, Mesh).select(read(Mesh)).resolve(world);
 	const cursor = query()

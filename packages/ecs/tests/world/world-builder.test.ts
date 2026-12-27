@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { f32 } from '@dark-star/schema';
 import { component } from '@dark-star/entities';
 
-import { system } from '../../src/system/system';
+import { Startup, system } from '../../src/system';
 import { event } from '../../src/event/event';
 import { plugin } from '../../src/plugin';
 import type { Plugin } from '../../src/plugin';
@@ -20,11 +20,12 @@ const CounterResource = resource(() => {
 describe('World builders', () => {
 	it('runs plugin setups once per builder and snapshots their descriptors in addition order', async () => {
 		const startup = vi.fn();
+		const initialize = system([], startup);
 		const childSetup = vi.fn((builder: WorldBuilder) => {
-			builder.onStartup([], startup);
+			builder.registerSystem(initialize, Startup);
 		});
 		const Child = plugin(childSetup).meta({ name: '@test/Child', displayName: 'Child' });
-		expect(Child.meta({ description: 'Registers a startup callback.' })).toBe(Child);
+		expect(Child.meta({ description: 'Registers a startup system.' })).toBe(Child);
 		const Parent = plugin((builder) => {
 			builder.addPlugin(Child);
 		});
@@ -41,7 +42,7 @@ describe('World builders', () => {
 		expect(world.plugins[1]).toMatchObject({
 			name: '@test/Child',
 			displayName: 'Child',
-			description: 'Registers a startup callback.'
+			description: 'Registers a startup system.'
 		});
 		expect(Object.isFrozen(world.plugins)).toBe(true);
 		expect(startup).toHaveBeenCalledTimes(1);
@@ -76,7 +77,7 @@ describe('World builders', () => {
 		});
 		const builder = createWorld();
 
-		expect(() => builder.addPlugin(Async)).toThrow('Use onStartup() for asynchronous initialization');
+		expect(() => builder.addPlugin(Async)).toThrow('Register an asynchronous system in Startup');
 		await expect(builder.build()).rejects.toThrow('Cannot build a world after plugin setup failed');
 	});
 
@@ -126,7 +127,8 @@ describe('World builders', () => {
 		builder.registerEvent(Event);
 		builder.registerEvent(Event);
 		const startup = vi.fn();
-		builder.onStartup([], startup);
+		const initialize = system([], startup);
+		builder.registerSystem(initialize, Startup);
 
 		const world = await builder.build();
 		expect(world.componentOrder).toHaveLength(4);

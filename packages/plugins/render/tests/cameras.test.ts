@@ -13,7 +13,7 @@ import {
 import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
 import { describe, expect, it } from 'vitest';
 
-import { CameraProjection3, Render, updateCameras } from '../src';
+import { CameraProjection3, Render, RenderPhase, updateCameras } from '../src';
 
 const cameraWorld = () =>
 	createWorld().addPlugin(AssetsPlugin).addPlugin(Transforms3).addPlugin(Graphics);
@@ -32,8 +32,7 @@ describe('camera controllers', () => {
 						orbit.distance[row] = 8;
 					}
 				}
-			})
-			.before(updateCameras);
+			});
 		const renderer = Render();
 		const seen: number[][] = [];
 		const inspect = query()
@@ -58,7 +57,7 @@ describe('camera controllers', () => {
 		expect(updateCameras.beforeSystems.has(inspect)).toBe(false);
 
 		await using world = await cameraWorld()
-			.registerSystem(inspect)
+			.registerSystem(inspect, RenderPhase)
 			.addPlugin(renderer)
 			.registerSystem(controls)
 			.build();

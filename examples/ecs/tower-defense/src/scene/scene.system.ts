@@ -1,26 +1,22 @@
 import { World, query, read, system, write } from '@dark-star/ecs';
 import { ActiveCamera, OrbitCamera3, PerspectiveCamera3 } from '@dark-star/graphics';
-import { updateAnimations, updateCameras, type RenderPlugin } from '@dark-star/render';
+import { updateCameras, type RenderPlugin } from '@dark-star/render';
 import { Rotation3 } from '@dark-star/transforms3';
 
-import { upgradeTower } from '../building/upgrade-tower.system';
-import { fire } from '../combat/fire.system';
-import { grantReward } from '../economy/grant-reward.system';
-import { spawnWave } from '../enemy-ai/spawn-wave.system';
 import { Projectile } from '../projectiles/projectile.tag';
 import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
 
 import { CameraControls } from './camera-controls.component';
-import { controlCamera } from './camera.system';
-import { expireImpacts, showImpacts } from './effects.system';
 import { Impact } from './impact.component';
 
-/** Publish queued spawns and removals before the renderer reads the scene for this tick. */
+/**
+ * Publish spawns and removals in time for this frame. The World parameter
+ * conflicts with every command producer, so the phase order covers new
+ * gameplay systems without listing them here.
+ */
 export const commitScene = system([World], async (world) => {
 	await world.sync.commit();
-})
-	.forceOnMainThread()
-	.after(controlCamera, upgradeTower, spawnWave, grantReward, showImpacts, expireImpacts, fire);
+});
 
 /** Widen the view on portrait displays and keep the eye above the battlefield. */
 export const createCameraFraming = (canvas?: HTMLCanvasElement) =>
@@ -36,9 +32,7 @@ export const createCameraFraming = (canvas?: HTMLCanvasElement) =>
 				lens.near = Math.max(0.5, controls.zoom * 0.018);
 			});
 		})
-		.forceOnMainThread()
-		.after(commitScene)
-		.before(updateAnimations, updateCameras);
+		.forceOnMainThread();
 
 const billboards = query().with(Rotation3).withAny(Projectile, Impact).select(write(Rotation3));
 

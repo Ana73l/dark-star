@@ -349,6 +349,17 @@ type SpawnPlan = {
 /**
  * @internal
  *
+ * A staged batch whose edited rows will be placed later in command order.
+ * The original plan keeps initializer columns aligned if a target disappears.
+ */
+type EditedSpawn = {
+	readonly batch: EntitySpawnBatch;
+	readonly plan: SpawnPlan;
+};
+
+/**
+ * @internal
+ *
  * Consecutive edits that can share a source page and destination table or spawn shape.
  */
 type PageEditBatch = {
@@ -385,6 +396,37 @@ type PageEditBatch = {
 	 */
 	attachments: (ComponentEdits | undefined)[];
 };
+
+/**
+ * @internal
+ *
+ * Scratch space for a single target deletion. A concrete pair belongs to
+ * every row in its table, so traversal needs one visit per table even when
+ * thousands of entities share a parent.
+ */
+type RelationshipCleanup = {
+	/** Table IDs enter a branch. Table references finish it after its descendants. */
+	pending: (TableId | Table)[];
+	/** Tables reached by ownership links, including any cycles or shared descendants. */
+	owned: Set<TableId>;
+	/** Tables in descendant-first removal order. */
+	order: Table[];
+	/** Ordinary pairs to remove from surviving sources. */
+	detach: ComponentId[];
+};
+
+/**
+ * @internal
+ *
+ * Reserves traversal state only for registries that use ownership links.
+ * The arrays grow with the number of affected tables and pair types.
+ */
+const createRelationshipCleanup = (): RelationshipCleanup => ({
+	pending: [],
+	owned: new Set<TableId>(),
+	order: [],
+	detach: []
+});
 
 /**
  * @internal
@@ -505,7 +547,15 @@ export class Registry implements Disposable, RegistryView {
 	 *
 	 * Staged spawn batches whose temporary IDs received additional edits.
 	 */
-	readonly #editedSpawns = new Map<EntityId, EntitySpawnBatch>();
+	readonly #editedSpawns = new Map<EntityId, EditedSpawn>();
+	/**
+	 * @private
+	 *
+	 * Pairs invalidated during the current commit. A pair ID encodes the target
+	 * index without its generation. Even if an observer reuses that slot, an
+	 * earlier command still refers to the original target.
+	 */
+	readonly #invalidatedPairs = new Set<ComponentId>();
 	/**
 	 * @private
 	 *
@@ -537,6 +587,13 @@ export class Registry implements Disposable, RegistryView {
 	 * and allocated only when a source has potential incoming links.
 	 */
 	#cycleTargets?: Uint32Array;
+	/**
+	 * @private
+	 *
+	 * Reused across target deletions after the first registration of a
+	 * relationship that destroys its sources along with the target.
+	 */
+	#relationshipCleanup?: RelationshipCleanup;
 	/**
 	 * @private
 	 *
@@ -849,8 +906,7 @@ export class Registry implements Disposable, RegistryView {
 		const componentIds = this.#creationIds;
 		componentIds.length = components.length;
 		for (let i = 0; i < componentIds.length; i++) {
-			const component = components[i];
-			componentIds[i] = typeof component === 'bigint' ? component : this.resolveComponentId(component);
+			componentIds[i] = this.resolveComponentId(components[i]);
 		}
 
 		const entityId = this.#entities.acquireId();
@@ -883,28 +939,29 @@ export class Registry implements Disposable, RegistryView {
 	 * @throws When a pair component is passed.
 	 */
 	public registerComponent(component: Component): ComponentId {
-	    if (isPairComponent(component)) {
-	        assert(false, 'Pair components cannot be registered');
-	    }
+		assert(!isPairComponent(component), 'Pair components cannot be registered');
 
-	    const existing = this.#components.getComponentId(component);
-	    if (existing !== NIL_ID) {
-	        return existing;
-	    }
+		const existing = this.#components.getComponentId(component);
+		if (existing !== NIL_ID) {
+			return existing;
+		}
 
-	    const componentId = this.createEntity();
+		const componentId = this.createEntity();
+		this.#components.register(component, componentId);
+		this.#tables.ensureComponentEntry(componentId);
 
-	    this.#components.register(component, componentId);
-	    this.#tables.ensureComponentEntry(componentId);
+		if ('destroysWithTarget' in component && component.destroysWithTarget) {
+			this.#relationshipCleanup ??= createRelationshipCleanup();
+		}
 
-	    if (isSingletonComponent(component)) {
-	        this.#components.registerSingleton(componentId);
-	        if (this.#ecsSingletonId !== NIL_ID) {
-	            this.attachComponent(componentId, this.#ecsSingletonId);
-	        }
-	    }
+		if (isSingletonComponent(component)) {
+			this.#components.registerSingleton(componentId);
+			if (this.#ecsSingletonId !== NIL_ID) {
+				this.attachComponent(componentId, this.#ecsSingletonId);
+			}
+		}
 
-	    return componentId;
+		return componentId;
 	}
 
 	/**
@@ -941,6 +998,8 @@ export class Registry implements Disposable, RegistryView {
 	 * Destroys an entity and releases its id.
 	 *
 	 * @remarks
+	 * Incoming relationships normally detach. A relationship configured with
+	 * `destroyWithTarget()` also destroys its sources and their owned descendants.
 	 * If the entity does not exist, this method performs no work.
 	 *
 	 * @param entityId - Entity id obtained from this registry.
@@ -1333,7 +1392,7 @@ export class Registry implements Disposable, RegistryView {
 	 * @param entityId - Entity id obtained from this registry.
 	 * @param destination - Destination table from this registry.
 	 * @returns void
-	 * @throws When the destination would introduce a detected relationship cycle.
+	 * @throws When the destination adds a missing relationship target or a detected cycle.
 	 */
 	public moveEntity(entityId: EntityId, destination: Table): void {
 		assert(!this.#initializingSpawn, 'Cannot change entity structure from a spawn initializer');
@@ -1348,8 +1407,8 @@ export class Registry implements Disposable, RegistryView {
 	 *   Moving to the same table is a no-op. Row order can change.
 	 * @param source - Table whose entities will move.
 	 * @param destination - Table receiving the rows.
-	 * @throws If either table belongs to another registry, a singleton target is invalid,
-	 *   or the move would introduce a detected relationship cycle.
+	 * @throws If either table belongs to another registry, a singleton or relationship
+	 *   target is invalid, or the move would introduce a detected relationship cycle.
 	 */
 	public moveTable(source: Table, destination: Table): void {
 		assert(!this.#initializingSpawn, 'Cannot change entity structure from a spawn initializer');
@@ -1373,6 +1432,9 @@ export class Registry implements Disposable, RegistryView {
 
 		let addedSingleton: ComponentId = NIL_ID;
 		for (const id of destination.type) {
+			if (isPair(id) && !source.type.includes(id)) {
+				this.#registerPairTarget(id);
+			}
 			if (this.#components.isSingleton(id) && !source.type.includes(id)) {
 				assert(
 					source.pages.every((page) => page.count === 0 || (page.count === 1 && page.entities[0] === id)),
@@ -1436,12 +1498,14 @@ export class Registry implements Disposable, RegistryView {
 	 * @throws When the component is not registered or invalid.
 	 */
 	public resolveComponentId(component: Component | ComponentId): ComponentId {
-	    const componentId = this.#tryResolveComponentId(component);
-	    if (componentId === NIL_ID) {
-	        assert(false, 'Component not registered');
-	    }
+		if (typeof component === 'bigint' && isPair(component)) {
+			this.#registerPairTarget(component);
+			return component;
+		}
 
-	    return componentId;
+		const componentId = this.#tryResolveComponentId(component);
+		assert(componentId !== NIL_ID, 'Component not registered');
+		return componentId;
 	}
 
 	/**
@@ -1455,25 +1519,19 @@ export class Registry implements Disposable, RegistryView {
 	 * @throws When a component is not registered.
 	 */
 	public resolveComponentIds(components: readonly (Component | ComponentId)[]): ComponentId[] {
-	    let hasNonId = false;
-	    for (let i = 0; i < components.length; i++) {
-	        if (typeof components[i] !== 'bigint') {
-	            hasNonId = true;
-	            break;
-	        }
-	    }
+		const count = components.length;
+		for (let i = 0; i < count; i++) {
+			const component = components[i];
+			if (typeof component !== 'bigint' || isPair(component)) {
+				const resolved = new Array<ComponentId>(count);
+				for (let j = 0; j < count; j++) {
+					resolved[j] = this.resolveComponentId(components[j]);
+				}
+				return resolved;
+			}
+		}
 
-	    if (!hasNonId) {
-	        return components as ComponentId[];
-	    }
-
-	    const resolved = new Array<ComponentId>(components.length);
-
-	    for (let i = 0; i < components.length; i++) {
-	        resolved[i] = this.resolveComponentId(components[i]);
-	    }
-
-	    return resolved;
+		return components as ComponentId[];
 	}
 
 	/**
@@ -1491,6 +1549,7 @@ export class Registry implements Disposable, RegistryView {
 		this.#pageEdits.spawnKeys.length = 0;
 		this.#pageEdits.attachments.length = 0;
 		this.#removalPool.length = 0;
+		this.#relationshipCleanup = undefined;
 		this.#removedRows = new Uint8Array(0);
 
 		this.#queries.dispose();
@@ -1516,8 +1575,10 @@ export class Registry implements Disposable, RegistryView {
 	 *
 	 * @remarks
 	 * Exclusive targets resolve in attachment list order. The registry checks
-	 * the resulting links against edits already applied in this commit. A
-	 * failed cycle check leaves earlier successful edits in place.
+	 * the resulting links against edits already applied in this commit. An
+	 * attachment to a target destroyed earlier in the batch is skipped before
+	 * it can replace an exclusive link. Other edits on the source still apply.
+	 * A failed cycle check leaves earlier successful edits in place.
 	 *
 	 * @param spawns - Temporary IDs and initialized spawn batches in recording order.
 	 * @param edits - Coalesced component changes and destructions ordered by their first recorded
@@ -1575,8 +1636,11 @@ export class Registry implements Disposable, RegistryView {
 					this.#flushDestroyRun();
 				}
 
+				const attach = this.#invalidatedPairs.size > 0 && edit.attach
+					? this.#liveAttachments(edit.attach)
+					: edit.attach ?? this.#emptyComponentEdits;
 				if (id === undefined) {
-					this.#editEntity(key, edit);
+					this.#editEntity(key, attach, edit.detach);
 					continue;
 				}
 
@@ -1586,10 +1650,10 @@ export class Registry implements Disposable, RegistryView {
 					reserved.delete(key);
 				} else if (editedSpawns.has(key)) {
 					this.#flushPageEdits();
-					this.#applyEditedSpawn(id, key, editedSpawns.get(key)!, edit);
+					this.#applyEditedSpawn(id, key, editedSpawns.get(key)!, attach, edit.detach);
 					reserved.delete(key);
 				} else {
-					this.#queueSpawn(key, id, edit.attach ?? this.#emptyComponentEdits);
+					this.#queueSpawn(key, id, attach);
 				}
 			}
 
@@ -1612,6 +1676,7 @@ export class Registry implements Disposable, RegistryView {
 
 			reserved.clear();
 			editedSpawns.clear();
+			this.#invalidatedPairs.clear();
 			this.#transitions = undefined;
 			this.#applyingEdits = false;
 		}
@@ -1689,6 +1754,7 @@ export class Registry implements Disposable, RegistryView {
 		const rows = count ?? 1;
 		let key = edits?.size ? batch?.first : undefined;
 		let plan = batch ? undefined : this.#spawnPlan(shape);
+		let edited: EditedSpawn | undefined;
 		let page: TablePage | undefined;
 		let id: EntityId = NIL_ID;
 		const columns = !edits && rows > 1 ? batch?.columns : undefined;
@@ -1703,9 +1769,14 @@ export class Registry implements Disposable, RegistryView {
 			id = this.#entities.acquireId();
 			if (key !== undefined) {
 				const tempId = key--;
-				if (edits!.has(tempId)) {
+				const edit = edits!.get(tempId);
+				if (edit) {
 					this.#reservedIds.set(tempId, id);
-					this.#editedSpawns.set(tempId, batch!);
+					if (!edit.destroy) {
+						plan ??= this.#spawnPlan(shape);
+						edited ??= { batch: batch!, plan };
+						this.#editedSpawns.set(tempId, edited);
+					}
 					continue;
 				}
 			}
@@ -1908,13 +1979,24 @@ export class Registry implements Disposable, RegistryView {
 	 *
 	 * @param id - Live ID reserved for the spawn.
 	 * @param key - Temporary ID identifying the row in the batch.
-	 * @param batch - Original staged spawn data.
-	 * @param edit - Coalesced changes to the staged entity.
+	 * @param spawn - Original staged spawn data and column mapping.
+	 * @param attach - Additions with live targets and their initial values.
+	 * @param detach - Components to omit from the original shape.
 	 */
-	#applyEditedSpawn(id: EntityId, key: EntityId, batch: EntitySpawnBatch, edit: EntityEdit): void {
-		const { attach = this.#emptyComponentEdits, detach = this.#emptyComponentEdits } = edit;
-		const plan = this.#spawnPlan(batch.shape);
-		const table = this.#resolveEditedTable(plan.table, attach, detach);
+	#applyEditedSpawn(
+		id: EntityId, key: EntityId, spawn: EditedSpawn,
+		attach: ComponentEdits, detach: ComponentEdits = this.#emptyComponentEdits
+	): void {
+		const { batch, plan } = spawn;
+		let source = plan.table;
+		if (this.#invalidatedPairs.size > 0) {
+			for (const pair of plan.table.type) {
+				if (this.#invalidatedPairs.has(pair)) {
+					source = this.#tables.tableWithout(source, pair);
+				}
+			}
+		}
+		const table = this.#resolveEditedTable(source, attach, detach);
 		for (const componentId of table.type) {
 			this.#assertSingletonTarget(id, componentId);
 		}
@@ -2477,15 +2559,53 @@ export class Registry implements Disposable, RegistryView {
 	/**
 	 * @private
 	 *
+	 * Drops links invalidated by an earlier destruction before resolving the
+	 * destination table. This preserves an existing exclusive link if its
+	 * proposed replacement no longer exists.
+	 *
+	 * @param attach - Ordered additions and payloads owned by the command stream.
+	 * @returns The original list unless an attachment was invalidated. Only a
+	 * mixed edit needs a filtered copy, which a queued spawn can retain safely.
+	 */
+	#liveAttachments(attach: ComponentEdits): ComponentEdits {
+		const { ids, data, size } = attach;
+		let kept: ComponentId[] | undefined;
+		let values: ComponentEditValue[] | undefined;
+		for (let i = 0; i < size; i++) {
+			const id = ids[i];
+			if (this.#invalidatedPairs.has(id)) {
+				if (size === 1) {
+					return this.#emptyComponentEdits;
+				}
+				if (!kept) {
+					kept = ids.slice(0, i);
+					values = data?.slice(0, i);
+				}
+			} else if (kept) {
+				kept.push(id);
+				values?.push(data?.[i]);
+			}
+		}
+
+		return kept ? { ids: kept, size: kept.length, data: values } : attach;
+	}
+
+	/**
+	 * @private
+	 *
 	 * Applies one entity's final component set and data writes.
 	 *
 	 * @param entityId - Entity ID including its generation.
-	 * @param argument2 - Coalesced additions and removals for this entity.
+	 * @param attach - Additions with live targets and their field values.
+	 * @param detach - Components to remove from this entity.
 	 */
 	#editEntity(
-		entityId: EntityId,
-		{ attach = this.#emptyComponentEdits, detach = this.#emptyComponentEdits }: EntityEdit
+		entityId: EntityId, attach: ComponentEdits, detach: ComponentEdits = this.#emptyComponentEdits
 	): void {
+		if (attach.size === 0 && detach.size === 0) {
+			return;
+		}
+
 		if (attach.size === 0 && detach.size === 1) {
 			this.#changeComponent(entityId, detach.ids[0], false, undefined, true);
 			return;
@@ -2941,6 +3061,12 @@ export class Registry implements Disposable, RegistryView {
 			return;
 		}
 
+		for (const id of destination.type) {
+			if (isPair(id) && !source.type.includes(id)) {
+				this.#registerPairTarget(id);
+			}
+		}
+
 		const location = this.#entityLocation.packed;
 		const page = source.pages[pageOf(location)];
 		if (page) {
@@ -3021,6 +3147,28 @@ export class Registry implements Disposable, RegistryView {
 	/**
 	 * @private
 	 *
+	 * Validates a packed pair supplied directly or through a cached table.
+	 * Unlike a descriptor, it carries only the target index, so it refers to
+	 * the current occupant. Register that target for incoming link cleanup.
+	 *
+	 * @param pair - Packed relationship and target indices.
+	 * @throws When the target slot is empty and is not a query wildcard.
+	 */
+	#registerPairTarget(pair: ComponentId): void {
+		const index = getPairTargetIndex(pair);
+		const target = this.#entities.resolveId(index);
+		if (target === NIL_ID) {
+			const id = BigInt(index);
+			assert(isWildcard(id) || isAny(id), 'Relationship target does not exist');
+			return;
+		}
+
+		this.#pairs.registerTargetPair(pair, target);
+	}
+
+	/**
+	 * @private
+	 *
 	 * Resolves a pair component to a pair id without throwing.
 	 *
 	 * @param pair - Pair component descriptor.
@@ -3070,38 +3218,163 @@ export class Registry implements Disposable, RegistryView {
 	/**
 	 * @private
 	 *
-	 * Removes all pair components that target the given entity id.
+	 * Follows incoming ownership links before moving any surviving sources.
+	 * An entity can both own and reference another entity, so detaching first
+	 * could move a whole table that is about to be destroyed.
 	 *
-	 * @param entityId - Target entity id.
-	 * @returns void
+	 * @param entityId - Live target of the initial destruction.
 	 */
 	#removePairsTargetingEntity(entityId: EntityId): void {
-	    this.#pairs.removePairsForTarget(entityId, (pairId) => {
-	        this.#removeComponentFromAllTables(pairId);
-	    });
+		const scratch = this.#relationshipCleanup;
+		if (!scratch) {
+			this.#pairs.removePairsForTarget(entityId, (pairId) => {
+				if (this.#applyingEdits) {
+					this.#invalidatedPairs.add(pairId);
+				}
+				this.#detachFromSurvivors(pairId);
+			});
+			return;
+		}
+
+		// Moving surviving rows can notify table observers that destroy another target.
+		const cleanup = scratch.detach.length > 0 ? createRelationshipCleanup() : scratch;
+		const { pending, owned, order, detach } = cleanup;
+
+		try {
+			this.#collectIncomingPairs(entityId, cleanup);
+			for (const pairId of detach) {
+				this.#detachFromSurvivors(pairId, owned);
+			}
+			if (order.length > 0) {
+				this.#destroyOwnedTables(order);
+			}
+		} finally {
+			pending.length = 0;
+			if (owned.size > 0) {
+				owned.clear();
+			}
+			order.length = 0;
+			detach.length = 0;
+		}
 	}
 
 	/**
 	 * @private
 	 *
-	 * Removes a component id from all tables by moving entities to new tables.
+	 * Drains the incoming pair index in depth-first order. The first visit
+	 * marks an entire table for destruction. The second visit appends it to
+	 * the removal order once its descendants have been processed. This also
+	 * terminates for cyclic graphs without imposing a maximum depth.
+	 *
+	 * @param entityId - Root of the deletion.
+	 * @param cleanup - Reusable traversal stack and cleanup lists.
+	 */
+	#collectIncomingPairs(entityId: EntityId, cleanup: RelationshipCleanup): void {
+		const { pending, owned, order, detach } = cleanup;
+
+		const queueTable = (_column: number, tableId: TableId) => {
+			pending.push(tableId);
+		};
+
+		const collectPair = (pairId: ComponentId) => {
+			if (this.#applyingEdits) {
+				this.#invalidatedPairs.add(pairId);
+			}
+
+			if (this.#components.getRelationshipSettings(pairId)?.destroysWithTarget) {
+				this.#tables.getTablesForComponent(pairId)?.forEach(queueTable);
+			} else {
+				detach.push(pairId);
+			}
+		};
+
+		this.#pairs.removePairsForTarget(entityId, collectPair);
+		while (pending.length > 0) {
+			const entry = pending.pop()!;
+			if (typeof entry !== 'number') {
+				order.push(entry);
+				continue;
+			}
+			if (owned.has(entry)) {
+				continue;
+			}
+
+			const table = this.#tables.getTable(entry)!;
+			owned.add(entry);
+			pending.push(table);
+			for (const page of table.pages) {
+				const { entities, count } = page;
+				for (let row = 0; row < count; row++) {
+					const id = entities[row];
+					if (this.#pairs.hasTarget(id)) {
+						this.#pairs.removePairsForTarget(id, collectPair);
+					}
+				}
+			}
+		}
+	}
+
+	/**
+	 * @private
+	 *
+	 * Records all removals while every target generation still resolves, even
+	 * for a cycle or a link between siblings. Whole pages can then be cleared
+	 * without copying or compacting any rows.
+	 *
+	 * @param order - Unique tables reached by cascading destruction.
+	 */
+	#destroyOwnedTables(order: readonly Table[]): void {
+		const transitions = this.#transitions;
+		if (transitions) {
+			for (const table of order) {
+				for (const page of table.pages) {
+					if (page.count > 0) {
+						transitions.recordBatch(page.entities, 0, page.count, table, undefined);
+					}
+				}
+			}
+		}
+
+		for (const table of order) {
+			for (const page of table.pages) {
+				const { entities, count } = page;
+				if (count === 0) {
+					continue;
+				}
+
+				for (let row = 0; row < count; row++) {
+					this.#releaseEntity(entities[row]);
+				}
+				this.#truncatePage(table, page, 0, count);
+			}
+		}
+	}
+
+	/**
+	 * @private
+	 *
+	 * Detaches a pair only from tables that survive the cascade.
 	 *
 	 * @param componentId - Component id to remove.
-	 * @returns void
+	 * @param owned - Tables scheduled for complete removal.
 	 */
-	#removeComponentFromAllTables(componentId: ComponentId): void {
-	    const tablesForComponent = this.#tables.getTablesForComponent(componentId);
-	    if (!tablesForComponent || tablesForComponent.size === 0) {
-	        return;
-	    }
+	#detachFromSurvivors(componentId: ComponentId, owned?: ReadonlySet<TableId>): void {
+		const tablesForComponent = this.#tables.getTablesForComponent(componentId);
+		if (!tablesForComponent || tablesForComponent.size === 0) {
+			return;
+		}
 
-	    tablesForComponent.forEach((_column, tableId) => {
-	        const table = this.#tables.getTable(tableId);
-	        if (!table?.pages.length) {
-	            return;
-	        }
+		tablesForComponent.forEach((_column, tableId) => {
+			if (owned?.has(tableId)) {
+				return;
+			}
 
-	        this.moveTable(table, this.#tables.tableWithout(table, componentId));
-	    });
+			const table = this.#tables.getTable(tableId);
+			if (!table?.pages.length) {
+				return;
+			}
+
+			this.moveTable(table, this.#tables.tableWithout(table, componentId));
+		});
 	}
 }

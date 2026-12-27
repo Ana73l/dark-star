@@ -1,6 +1,6 @@
 import { AssetManager } from '@dark-star/assets';
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, Entity, EntityCommands, query, read, write } from '@dark-star/ecs';
+import { createWorld, Entity, EntityCommands, query, read, Startup, system, write } from '@dark-star/ecs';
 import {
 	ActiveCamera,
 	Animation,
@@ -13,7 +13,7 @@ import {
 import { Position2, Transforms2 } from '@dark-star/transforms2';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { AnimationClips, Render, updateAnimations } from '../src';
+import { AnimationClips, Render, RenderPhase, updateAnimations } from '../src';
 import { ClipLibrary } from '../src/animation/animation-clips.resource';
 import { registerRenderAssets } from '../src/loaders/render-assets';
 import { SpriteBatches, SpriteOffset, spriteCameras, sprites } from '../src/scene/sprite-batches';
@@ -121,8 +121,7 @@ describe('animation transitions', () => {
 				for (const [, , state] of pages) {
 					state.clip[0] = request;
 				}
-			})
-			.before(updateAnimations);
+			});
 		const renderer = Render();
 
 		const seen: number[] = [];
@@ -141,19 +140,21 @@ describe('animation transitions', () => {
 		expect(updateAnimations.beforeSystems.has(renderer.prepare)).toBe(false);
 		expect(updateAnimations.beforeSystems.has(inspect)).toBe(false);
 
+		const spawnHero = system([write(Assets), EntityCommands], async (assets, commands) => {
+			const ids = await assets.preload({ hero });
+			request = ids.hero.clips.idle;
+			commands.spawn([Sprite2, Animation], (sprite) => {
+				sprite.asset = ids.hero.asset;
+			});
+		});
+
 		await using world = await createWorld()
 			.addPlugin(AssetsPlugin)
 			.addPlugin(Graphics)
 			.addPlugin(renderer)
-			.registerSystem(inspect)
+			.registerSystem(inspect, RenderPhase)
 			.registerSystem(choose)
-			.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
-				const ids = await assets.preload({ hero });
-				request = ids.hero.clips.idle;
-				commands.spawn([Sprite2, Animation], (sprite) => {
-					sprite.asset = ids.hero.asset;
-				});
-			})
+			.registerSystem(spawnHero, Startup)
 			.build();
 
 		await world.tick();
@@ -224,21 +225,23 @@ describe('animated sprites', () => {
 		const batches = new SpriteBatches(stores.sprites, stores.spriteClips);
 		const { hero: ids } = await assets.preload({ hero });
 
+		const spawnScene = system([EntityCommands], (commands) => {
+			commands.spawn([ActiveCamera, Position2, OrthographicCamera2], (_, camera) => {
+				camera.height = 10;
+			});
+			commands.spawn([Position2, Sprite2, Animation], (_, image, animation) => {
+				image.asset = ids.asset;
+				animation.activeClip = ids.clips.walk;
+				animation.speed = 1;
+				animation.startTime = 10;
+				animation.loop = true;
+			});
+		});
+
 		await using world = await createWorld()
 			.addPlugin(Graphics)
 			.addPlugin(Transforms2)
-			.onStartup([EntityCommands], (commands) => {
-				commands.spawn([ActiveCamera, Position2, OrthographicCamera2], (_, camera) => {
-					camera.height = 10;
-				});
-				commands.spawn([Position2, Sprite2, Animation], (_, image, animation) => {
-					image.asset = ids.asset;
-					animation.activeClip = ids.clips.walk;
-					animation.speed = 1;
-					animation.startTime = 10;
-					animation.loop = true;
-				});
-			})
+			.registerSystem(spawnScene, Startup)
 			.build();
 
 		const cameras = spriteCameras.resolve(world);

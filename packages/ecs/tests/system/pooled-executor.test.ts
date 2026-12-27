@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { f32 } from '@dark-star/schema';
-import { Entity, Registry, component, singleton } from '@dark-star/entities';
+import { ComponentRegistry, Entity, Registry, component, singleton, tag } from '@dark-star/entities';
 
 import { World } from '../../src/world/world';
 import { WorldRevisions } from '../../src/world/world-revisions';
@@ -15,7 +15,10 @@ import { PooledExecutor } from '../../src/system/executors/pooled-executor';
 import { JobQueueControlIndex, WHOLE_SYSTEM_JOB } from '../../src/system/executors/parallel/job-queue';
 import type { JobQueuePayload } from '../../src/worker/protocol/payloads';
 import { ShardBuffer } from '../../src/system/executors/parallel/shard-buffer';
+import { PostTick, PreTick } from '../../src/system/phase';
+import type { Phase } from '../../src/system/phase';
 import { system } from '../../src/system/system';
+import type { System } from '../../src/system/system';
 import { resource } from '../../src/resource';
 import { ResourceStore } from '../../src/resource/resource-store';
 
@@ -50,13 +53,12 @@ const createWorld = async (registry: Registry, pool: MockThreadPool | null, reso
 	const commands = new MainCommandBuffer(registry);
 	const events = new EventRegistry({ useSharedBuffer: pool !== null });
 
-	const world = {
+	const services = {
 		registry,
 		revisions: WorldRevisions.allocate(registry),
 		queries: registry.queries,
 		events,
-		threads: { ecs: pool } as unknown,
-		systems: null as unknown,
+		threads: { ecs: pool },
 		commands,
 		sync: null as unknown as World['sync'],
 		isDisposed: false,
@@ -64,19 +66,71 @@ const createWorld = async (registry: Registry, pool: MockThreadPool | null, reso
 		dispose: async () => {}
 	};
 
+	const world = services as unknown as World;
 	if (pool) {
-		const sync = new PooledWorldSync(world as World, resources);
+		const sync = new PooledWorldSync(world, resources);
 		sync.takePayload();
-		world.sync = sync;
+		services.sync = sync;
 	} else {
-		world.sync = new LocalWorldSync(world as World, resources);
+		services.sync = new LocalWorldSync(world, resources);
 	}
-	await resources.initialize(world as World);
+	await resources.initialize(world);
 
-	return world as World;
+	return world;
 };
 
 describe('PooledExecutor', () => {
+	it('restores phase ordering when a new archetype makes two queries overlap', async () => {
+		using registry = new Registry({ useSharedBuffer: true });
+		const Moving = tag();
+		const Visible = tag();
+		const Position = component({ x: f32 });
+		registry.registerComponent(Moving);
+		registry.registerComponent(Visible);
+		registry.registerComponent(Position);
+		registry.createEntity([Moving, Position]);
+		registry.createEntity([Visible, Position]);
+
+		const calls: string[] = [];
+		const move = query()
+			.with(Moving, Position)
+			.select(write(Position))
+			.system(rows => {
+				calls.push('move');
+				for (const [count, positions] of rows) {
+					const x = positions.x;
+					for (let row = 0; row < count; row++) {
+						x[row] = 1;
+					}
+				}
+			})
+			.forceOnMainThread();
+		const draw = query()
+			.with(Visible, Position)
+			.select(read(Position))
+			.system(rows => {
+				calls.push('draw');
+				for (const [count, positions] of rows) {
+					if (count && positions.x[0] === 1) {
+						calls.push('moved');
+					}
+				}
+			})
+			.forceOnMainThread();
+		const world = await createWorld(registry, new MockThreadPool(2));
+		using sync = world.sync;
+		const phases = new Map<System, Phase>([[draw, PostTick], [move, PreTick]]);
+		using executor = new PooledExecutor(world, [draw, move], phases);
+
+		await executor.run();
+		expect(calls).toEqual(['draw', 'move']);
+
+		calls.length = 0;
+		registry.createEntity([Moving, Visible, Position]);
+		await executor.run();
+		expect(calls).toEqual(['move', 'draw', 'moved']);
+	});
+
 	it.each([false, true])('executes async partition jobs and stops claiming them when a job fails=%s', async (fail) => {
 		const regions = [{ id: 0, count: 0 }, { id: 1, count: 0 }, { id: 2, count: 0 }];
 		const Grid = resource(() => ({ regions }), { mainThreadOnly: false });
@@ -616,7 +670,9 @@ describe('Executor command boundaries', () => {
 		using sync = world.sync;
 		world.events.register(Hit);
 		using workerEvents = new EventRegistry({ useSharedBuffer: true, producer: 1 });
-		using workerCommands = new WorkerCommandBuffer(registry);
+		const components = new ComponentRegistry();
+		components.register(Tag, registry.getComponentId(Tag));
+		using workerCommands = new WorkerCommandBuffer(components);
 		workerEvents.register(Hit).emit({ amount: 5 });
 		workerCommands.spawn([Tag]);
 		vi.spyOn(pool, 'call').mockResolvedValueOnce({

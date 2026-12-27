@@ -39,7 +39,7 @@ const model = (blended) => ({
 
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, Entity, EntityCommands, query, read, resource, write } from '@dark-star/ecs';
+import { createWorld, Entity, EntityCommands, query, read, resource, Startup, system, write } from '@dark-star/ecs';
 import { ActiveCamera, CameraViewport, Graphics, Mesh, OrbitCamera3, OrthographicCamera3, Tint, mesh, model, quad, texture, unlit } from '@dark-star/graphics';
 import { PackedGrid3, Spatial3, spatialIndex3 } from '@dark-star/spatial';
 import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
@@ -65,6 +65,35 @@ try {
 		canvas, spatial, backend: RenderBackend[backend], opaqueDepthOrder: true,
 		clearColor: [0.01, 0.02, 0.1], profile: true
 	});
+	const setupScene = system([write(Assets), read(registered), EntityCommands], async (assets, ids, commands) => {
+		await assets.preload(ids);
+		const cameraShape = [ActiveCamera, CameraViewport, OrthographicCamera3, Position3, Rotation3];
+		for (let index = 0; index < 2; index++) {
+			const side = index === 0 ? -4 : 4;
+			commands.spawn(cameraShape, (viewport, camera, position, rotation) => {
+				viewport.x = index * 0.5;
+				viewport.width = 0.5;
+				viewport.height = 1;
+				viewport.order = index;
+				camera.height = 2;
+				camera.near = 0.1;
+				camera.far = 20;
+				position.x = side;
+				position.z = 4;
+				rotation.w = 1;
+			});
+			commands.spawn([Mesh, Position3, Tint], (mesh, position, tint) => {
+				mesh.asset = ids.opaque;
+				position.x = side;
+				position.z = index === 0 ? 1.5 : -0.5;
+				tint.r = Number(index === 0);
+				tint.g = Number(index === 1);
+				tint.b = 0;
+				tint.a = 1;
+			});
+		}
+	});
+
 	const world = await createWorld()
 		.addPlugin(AssetsPlugin)
 		.addPlugin(Transforms3)
@@ -72,34 +101,7 @@ try {
 		.addPlugin(Spatial3([spatial]))
 		.addPlugin(renderer)
 		.registerResource(registered)
-		.onStartup([write(Assets), read(registered), EntityCommands], async (assets, ids, commands) => {
-			await assets.preload(ids);
-			const cameraShape = [ActiveCamera, CameraViewport, OrthographicCamera3, Position3, Rotation3];
-			for (let index = 0; index < 2; index++) {
-				const side = index === 0 ? -4 : 4;
-				commands.spawn(cameraShape, (viewport, camera, position, rotation) => {
-					viewport.x = index * 0.5;
-					viewport.width = 0.5;
-					viewport.height = 1;
-					viewport.order = index;
-					camera.height = 2;
-					camera.near = 0.1;
-					camera.far = 20;
-					position.x = side;
-					position.z = 4;
-					rotation.w = 1;
-				});
-				commands.spawn([Mesh, Position3, Tint], (mesh, position, tint) => {
-					mesh.asset = ids.opaque;
-					position.x = side;
-					position.z = index === 0 ? 1.5 : -0.5;
-					tint.r = Number(index === 0);
-					tint.g = Number(index === 1);
-					tint.b = 0;
-					tint.a = 1;
-				});
-			}
-		})
+		.registerSystem(setupScene, Startup)
 		.build();
 	const stats = renderer.stats(world);
 	window.opaqueCount = () => stats.countInstances(world.resources.get(registered).opaque);

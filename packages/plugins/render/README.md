@@ -18,11 +18,11 @@ Import each component or resource from the package that defines it. The renderer
 
 ## Usage
 
-Add `AssetsPlugin`, `Transforms3`, and `Graphics` in the world bootstrap. `Render({ canvas })` registers the renderer resource and draw system that use them. This example uses a canvas with the ID `game` and a model served at `/assets/rover.glb`.
+Add `AssetsPlugin`, `Transforms3`, and `Graphics` in the world bootstrap. `Render({ canvas })` registers its systems in `RenderPhase` under `PostTick`. Camera and animation updates run before visibility, instance extraction and drawing. This example uses a canvas with the ID `game` and a model served at `/assets/rover.glb`.
 
 ```js
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, read, resource, write } from '@dark-star/ecs';
+import { Startup, system, createWorld, EntityCommands, read, resource, write } from '@dark-star/ecs';
 import {
 	ActiveCamera, DirectionalLight3, Graphics, Light3, Mesh, PerspectiveCamera3
 } from '@dark-star/graphics';
@@ -33,36 +33,38 @@ const GameAssetIds = resource([Assets], (assets) =>
 	assets.register({ rover: '/assets/rover.glb' })
 );
 
+const setupScene = system([write(Assets), read(GameAssetIds), EntityCommands], async (assets, ids, commands) => {
+	await assets.load(ids.rover);
+
+	commands.spawn([ActiveCamera, Position3, Rotation3, PerspectiveCamera3], (position, rotation, camera) => {
+		position.z = 8;
+		rotation.w = 1;
+		camera.fovY = Math.PI / 3;
+		camera.near = 0.1;
+		camera.far = 100;
+	});
+
+	commands.spawn([DirectionalLight3, Light3, Rotation3], (light, rotation) => {
+		light.r = 1;
+		light.g = 1;
+		light.b = 1;
+		light.intensity = 3;
+		rotation.w = 1;
+	});
+
+	commands.spawn(4, [Position3, Mesh], (position, mesh, row) => {
+		position.x = (row - 1.5) * 2;
+		mesh.asset = ids.rover;
+	});
+});
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms3)
 	.addPlugin(Graphics)
 	.addPlugin(Render({ canvas: document.querySelector('#game') }))
 	.registerResource(GameAssetIds)
-	.onStartup([write(Assets), read(GameAssetIds), EntityCommands], async (assets, ids, commands) => {
-		await assets.load(ids.rover);
-
-		commands.spawn([ActiveCamera, Position3, Rotation3, PerspectiveCamera3], (position, rotation, camera) => {
-			position.z = 8;
-			rotation.w = 1;
-			camera.fovY = Math.PI / 3;
-			camera.near = 0.1;
-			camera.far = 100;
-		});
-
-		commands.spawn([DirectionalLight3, Light3, Rotation3], (light, rotation) => {
-			light.r = 1;
-			light.g = 1;
-			light.b = 1;
-			light.intensity = 3;
-			rotation.w = 1;
-		});
-
-		commands.spawn(4, [Position3, Mesh], (position, mesh, row) => {
-			position.x = (row - 1.5) * 2;
-			mesh.asset = ids.rover;
-		});
-	})
+	.registerSystem(setupScene, Startup)
 	.build();
 
 let previous = performance.now();
@@ -84,7 +86,7 @@ The first two frames of `/characters.png` each occupy 32 by 48 pixels. Setting t
 
 ```js
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, write } from '@dark-star/ecs';
+import { Startup, system, createWorld, EntityCommands, write } from '@dark-star/ecs';
 import {
 	ActiveCamera, Graphics, OrthographicCamera2, Sprite2, spriteSheet
 } from '@dark-star/graphics';
@@ -103,27 +105,29 @@ const characters = spriteSheet('/characters.png', {
 	pivot: { x: 0.5, y: 1 }
 });
 
+const setupScene = system([write(Assets), EntityCommands], async (assets, commands) => {
+	const { scout, guard } = await assets.preload({
+		scout: characters.frame(0, 0),
+		guard: characters.frame(1, 0)
+	});
+
+	commands.spawn([ActiveCamera, OrthographicCamera2, Position2], (camera) => {
+		camera.height = 5;
+	});
+
+	commands.spawn(2, [Sprite2, Position2], (sprite, position, index) => {
+		sprite.asset = index === 0 ? scout : guard;
+		position.x = index === 0 ? -1 : 1;
+		position.y = -0.75;
+	});
+});
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms2)
 	.addPlugin(Graphics)
 	.addPlugin(Render({ canvas }))
-	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
-		const { scout, guard } = await assets.preload({
-			scout: characters.frame(0, 0),
-			guard: characters.frame(1, 0)
-		});
-
-		commands.spawn([ActiveCamera, OrthographicCamera2, Position2], (camera) => {
-			camera.height = 5;
-		});
-
-		commands.spawn(2, [Sprite2, Position2], (sprite, position, index) => {
-			sprite.asset = index === 0 ? scout : guard;
-			position.x = index === 0 ? -1 : 1;
-			position.y = -0.75;
-		});
-	})
+	.registerSystem(setupScene, Startup)
 	.build();
 
 await world.tick();
@@ -194,13 +198,13 @@ await world.execute([write(Assets), EntityCommands], async (assets, commands) =>
 
 Pass elapsed seconds to `world.tick(deltaSeconds)`. The renderer uses `Time.elapsedSeconds` so sprites and meshes keep their place even when offscreen. Each instance has its own speed and loop flag. A speed of zero holds the frame at `startOffset`, which defaults to zero.
 
-`Render()` registers `updateAnimations` automatically. Import it from `@dark-star/render` and chain `.before(updateAnimations)` on gameplay systems that choose clips. Changing the active clip sets `startTime` to the current simulation time and clears `startOffset`. Assigning the same clip preserves playback. An unset, unloaded or incompatible selection displays the base sprite until a compatible clip becomes available.
+Choose clips in `Tick` so `updateAnimations` sees the new selection in `RenderPhase`. Changing the active clip sets `startTime` to the current simulation time and clears `startOffset`. Assigning the same clip preserves playback. An unset, unloaded or incompatible selection displays the base sprite until a compatible clip becomes available.
 
 Systems on the main thread or workers can request `read(AnimationClips)` from `@dark-star/render`. Use `clips.has(id)` to check availability, `clips.owner(id)` to find the base asset ID and `clips.duration(id)` to read seconds at normal speed. The last two return zero when the clip is unavailable.
 
 ## Procedural meshes
 
-`Render` installs the geometry, material, mesh, image and model loaders in the world's asset manager. Load a descriptor in the same startup callback as any file assets and assign the resulting ID to `Mesh.asset`. The standalone `registerGraphicsLoaders()` helper is for a separate CPU-only manager.
+`Render` installs the geometry, material, mesh, image and model loaders in the world's asset manager. Load a descriptor in the same startup system as any file assets and assign the resulting ID to `Mesh.asset`. The standalone `registerGraphicsLoaders()` helper is for a separate CPU-only manager.
 
 ```js
 import { material, mesh, model, texture, unlit } from '@dark-star/graphics';
@@ -293,13 +297,13 @@ When comparing approaches, include index maintenance in frame timing. Direct tes
 
 Attach a controller to an active camera to let `Render` update its `Position3` and `Rotation3` each tick. A camera without a controller keeps the transform set by the application. Controls work with both 3D projections and require no input plugin or DOM listeners.
 
-For a turntable view, place the orbit target at the center of the model and advance the yaw in radians. Run the control system before `updateCameras` so its changes take effect on the same tick.
+For a turntable view, place the orbit target at the center of the model and advance the yaw in radians. The control system runs in `Tick`, so `updateCameras` sees the new yaw in the same frame.
 
 ```js
 import { AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, EntityCommands, query, read, Time, write } from '@dark-star/ecs';
+import { Startup, system, createWorld, EntityCommands, query, read, Time, write } from '@dark-star/ecs';
 import { ActiveCamera, Graphics, OrbitCamera3, PerspectiveCamera3 } from '@dark-star/graphics';
-import { Render, updateCameras } from '@dark-star/render';
+import { Render } from '@dark-star/render';
 import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
 
 const turntable = query()
@@ -311,30 +315,31 @@ const turntable = query()
 				orbit.yaw[row] += time.deltaSeconds * 0.5;
 			}
 		}
-	})
-	.before(updateCameras);
+	});
 
 const canvas = document.createElement('canvas');
 document.body.append(canvas);
 const renderer = Render({ canvas });
+const setupScene = system([EntityCommands], (commands) => {
+	commands.spawn(
+		[ActiveCamera, OrbitCamera3, PerspectiveCamera3, Position3, Rotation3],
+		(orbit, lens) => {
+			orbit.distance = 8;
+			orbit.pitch = Math.PI / 6;
+			lens.fovY = Math.PI / 3;
+			lens.near = 0.1;
+			lens.far = 100;
+		}
+	);
+});
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms3)
 	.addPlugin(Graphics)
 	.registerSystem(turntable)
 	.addPlugin(renderer)
-	.onStartup([EntityCommands], (commands) => {
-		commands.spawn(
-			[ActiveCamera, OrbitCamera3, PerspectiveCamera3, Position3, Rotation3],
-			(orbit, lens) => {
-				orbit.distance = 8;
-				orbit.pitch = Math.PI / 6;
-				lens.fovY = Math.PI / 3;
-				lens.near = 0.1;
-				lens.far = 100;
-			}
-		);
-	})
+	.registerSystem(setupScene, Startup)
 	.build();
 
 await world.tick(1 / 60);
@@ -348,7 +353,7 @@ await world.tick(1 / 60);
 
 Both controllers default to Y up and face negative Z at zero angles. Set `upAxis` to `CameraUp.Z` for a Z-up scene where zero angles face negative X. Use one controller per camera. Orbit takes precedence if both are attached.
 
-The renderer registers both ordering points. A system that needs the new pose before drawing, such as a billboard update, can chain `.after(updateCameras)` and `.before(renderer.prepare)`. When picking against the last displayed frame, read the transforms before `updateCameras` instead.
+For picking against the last displayed frame, read camera transforms in `Tick`. To align billboards with the new pose before drawing, import `RenderPhase` and `updateCameras` from `@dark-star/render`. Chain `.after(updateCameras).before(renderer.prepare)` on the billboard system and register it with `builder.registerSystem(faceCamera, RenderPhase)`.
 
 ### Picking
 

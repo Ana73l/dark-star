@@ -16,7 +16,7 @@ pnpm add @dark-star/kinematics3
 
 ## Usage
 
-Add `Transforms3` to register `Position3`, or register `Position3` directly if the world only needs positions. `Kinematics3` registers `Velocity3`, `Acceleration3`, and both movement systems.
+Add `Transforms3` to register `Position3`, or register `Position3` directly if the world only needs positions. `Kinematics3` registers `Velocity3` and `Acceleration3` and runs both movement systems in `Tick`.
 
 ```js
 import { EntityCommands, createWorld } from '@dark-star/ecs';

@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 
 const app = `
 import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
-import { createWorld, Entity, EntityCommands, query, write } from '@dark-star/ecs';
+import { createWorld, Entity, EntityCommands, query, Startup, system, write } from '@dark-star/ecs';
 import {
 	ActiveCamera, Animation, CameraViewport, DrawOrder2, Graphics, Hidden, Mesh, OrthographicCamera2,
 	OrthographicCamera3, RenderLayers, Sprite2, Tint, mesh, quad, sprite, spriteSheet, unlit
@@ -45,43 +45,45 @@ for (const [i, color] of ['red', 'lime', 'blue', 'white'].entries()) {
 const url = URL.createObjectURL(await pixels.canvas.convertToBlob());
 const sheet = spriteSheet(url, { frameWidth: 1, frameHeight: 1 });
 let ids;
+const setupScene = system([write(Assets), EntityCommands], async (assets, commands) => {
+	ids = await assets.preload({
+		red: sheet.frame(0, 0),
+		green: sheet.frame(1, 0),
+		blue: sheet.frame(0, 1),
+		white: sheet.frame(1, 1),
+		full: sprite(url, { pivot: { x: 0, y: 1 } })
+	});
+	commands.spawn([ActiveCamera, Position2, OrthographicCamera2, RenderLayers], (p, lens, layers) => {
+		lens.height = 4;
+		layers.mask = 1;
+	});
+	for (const [i, id] of [ids.red, ids.green, ids.blue, ids.white].entries()) {
+		commands.spawn([Sprite2, Position2], (image, p) => {
+			image.asset = id;
+			p.x = i - 3.5;
+			p.y = 1;
+		});
+	}
+	commands.spawn([Sprite2, Position2, Scale2, Rotation2], (image, p, scale, angle) => {
+		image.asset = ids.full;
+		p.x = 2;
+		p.y = -1;
+		angle.radians = Math.PI / 2;
+		scale.x = 1;
+		scale.y = 0.5;
+	});
+	commands.spawn([Sprite2, Position2], (image, p) => {
+		image.asset = ids.red;
+		p.x = 20;
+	});
+});
+
 const world = await createWorld()
 	.addPlugin(AssetsPlugin)
 	.addPlugin(Transforms2)
 	.addPlugin(Graphics)
 	.addPlugin(renderer)
-	.onStartup([write(Assets), EntityCommands], async (assets, commands) => {
-		ids = await assets.preload({
-			red: sheet.frame(0, 0),
-			green: sheet.frame(1, 0),
-			blue: sheet.frame(0, 1),
-			white: sheet.frame(1, 1),
-			full: sprite(url, { pivot: { x: 0, y: 1 } })
-		});
-		commands.spawn([ActiveCamera, Position2, OrthographicCamera2, RenderLayers], (p, lens, layers) => {
-			lens.height = 4;
-			layers.mask = 1;
-		});
-		for (const [i, id] of [ids.red, ids.green, ids.blue, ids.white].entries()) {
-			commands.spawn([Sprite2, Position2], (image, p) => {
-				image.asset = id;
-				p.x = i - 3.5;
-				p.y = 1;
-			});
-		}
-		commands.spawn([Sprite2, Position2, Scale2, Rotation2], (image, p, scale, angle) => {
-			image.asset = ids.full;
-			p.x = 2;
-			p.y = -1;
-			angle.radians = Math.PI / 2;
-			scale.x = 1;
-			scale.y = 0.5;
-		});
-		commands.spawn([Sprite2, Position2], (image, p) => {
-			image.asset = ids.red;
-			p.x = 20;
-		});
-	})
+	.registerSystem(setupScene, Startup)
 	.build();
 
 const actor = query().with(Sprite2, Animation).select(Entity);

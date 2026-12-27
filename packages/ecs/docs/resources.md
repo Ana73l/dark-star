@@ -149,7 +149,7 @@ const world = await createWorld()
 	.build();
 ```
 
-The world waits for resource initialization before running `onStartup()` callbacks or initializing ECS worker worlds. If an `init()` hook throws or rejects, `build()` rejects and the world disposes the resources it created.
+The world waits for resource initialization before running [`Startup` systems](systems/phases.md) or initializing ECS worker worlds. If an `init()` hook throws or rejects, `build()` rejects and the world disposes the resources it created.
 
 ## Declare read and write access
 

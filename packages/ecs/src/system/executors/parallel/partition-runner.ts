@@ -82,7 +82,7 @@ export const resolveSystem = (
 	const params = resolveParams(system.params, world, {
 		...options,
 		skipIndex: partition ? partitionIndex : options?.skipIndex,
-		system: bindings ? { bindings, id: systemId } : undefined
+		system: bindings ? { bindings, id: systemId } : options?.system
 	});
 	let observesChanges = false;
 	if (systemId >= 0) {

@@ -19,6 +19,7 @@ import { AnimationClips, ClipLibrary } from './animation/animation-clips.resourc
 import { updateAnimations } from './animation/update-animations.system';
 import { updateCameras } from './camera/update-cameras.system';
 import type { RenderOptions } from './render-options';
+import { RenderPhase } from './render.phase';
 import { cameras, meshes, Renderer } from './renderer.resource';
 import { environmentAccess, environments } from './scene/environment';
 import { InstanceExtraction } from './scene/instance-extraction';
@@ -51,8 +52,9 @@ export interface RenderPlugin extends Plugin {
  * Creates the native renderer for a world.
  *
  * @remarks
- * Registers {@link updateCameras}, {@link AnimationClips}, {@link updateAnimations},
- * the renderer, visibility and instance extraction systems,
+ * Registers all rendering systems in {@link RenderPhase} under `PostTick`.
+ * {@link updateCameras} and {@link updateAnimations} run before visibility,
+ * instance extraction and drawing. The plugin also registers {@link AnimationClips}
  * and the {@link ShadowSettings3} singleton with {@link ShadowQuality.Medium}. Add
  * `AssetsPlugin`, the relevant transform plugin and `Graphics` to the world before
  * adding `Render`. Tag camera entities with `ActiveCamera` and use
@@ -186,9 +188,9 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 			.registerResource(AnimationClips)
 			.registerResource(renderer)
 			.registerResource(extraction)
-			.registerSystem(updateAnimations)
-			.registerSystem(updateCameras)
-			.registerSystem(prepare);
+			.registerSystem(updateAnimations, RenderPhase)
+			.registerSystem(updateCameras, RenderPhase)
+			.registerSystem(prepare, RenderPhase);
 
 		let instances: System = prepare;
 		if (spatial && visibility) {
@@ -224,7 +226,10 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 				.after(query)
 				.meta(instanceMetadata);
 
-			builder.registerResource(visibility).registerSystem(query).registerSystem(instances);
+			builder
+				.registerResource(visibility)
+				.registerSystem(query, RenderPhase)
+				.registerSystem(instances, RenderPhase);
 		}
 
 		const count = system([write(partitions), meshes], (part, rows) => {
@@ -279,10 +284,10 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 			});
 
 		builder
-			.registerSystem(count)
-			.registerSystem(prefix)
-			.registerSystem(pack)
-			.registerSystem(draw);
+			.registerSystem(count, RenderPhase)
+			.registerSystem(prefix, RenderPhase)
+			.registerSystem(pack, RenderPhase)
+			.registerSystem(draw, RenderPhase);
 	}).meta({
 		name: '@dark-star/render/Render',
 		displayName: 'Render',

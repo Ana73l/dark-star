@@ -10,7 +10,7 @@ import { ResourceStore } from '../resource/resource-store';
 import type { ResourceFactoryOverride } from '../resource/resource-store';
 import type { Thread } from '../threads';
 import { ThreadRegistry } from '../threads';
-import type { Executor, ExecutorClass, System } from '../system';
+import type { Executor, ExecutorClass, Phase, System } from '../system';
 import { ReactiveSystem } from '../system/reactive-system';
 import type { ParametersOf, SystemFunction, ValidSystemParameters } from '../system/system';
 import type { SystemParameters } from '../system/system-parameter';
@@ -24,7 +24,7 @@ import { MainCommandBuffer } from '../commands/command-buffer';
 import type { WorldSync } from './world-sync';
 import { PooledWorldSync, LocalWorldSync } from './world-sync';
 import { WorldRevisions } from './world-revisions';
-import { bindWorldCallback } from './world-callback';
+import { bindWorldCallback, lifecycleHooks } from './world-callback';
 import type { WorldHook } from './world-callback';
 import { Time } from './time.singleton';
 
@@ -82,10 +82,12 @@ export type WorldOptions<TWorld extends WorldContext = World> = {
 	 * Dedicated worker descriptors to create with the world.
 	 */
 	threads?: Thread[];
-	/**
-	 * Main-thread callbacks to run before the initial worker snapshot.
-	 */
-	startup?: readonly WorldHook[];
+	/** World-local phase assignments. Systems without an entry use Tick. */
+	phases?: ReadonlyMap<System, Phase>;
+	/** One-shot systems to run before the initial worker snapshot. */
+	startup?: System[];
+	/** One-shot systems to run before releasing resources. */
+	dispose?: System[];
 };
 
 /**
@@ -115,7 +117,9 @@ export class MainWorld implements World {
 			resourceFactories,
 			events = [],
 			threads = [],
-			startup = []
+			phases,
+			startup = [],
+			dispose = []
 		} = options;
 
 		const requestedThreads = Math.floor(threadCount);
@@ -166,16 +170,24 @@ export class MainWorld implements World {
 				world.#commands.setReactiveExecutor(reactive);
 			}
 
+			if (dispose.length > 0) {
+				const hooks = world.#disposeHooks ??= new Set();
+				for (const hook of lifecycleHooks(dispose, phases)) {
+					hooks.add(hook);
+				}
+			}
+
 			if (startup.length > 0) {
+				const hooks = lifecycleHooks(startup, phases);
 				world.#commands.apply();
-				for (const callback of startup) {
+				for (const callback of hooks) {
 					await callback(world);
 					world.#commands.apply();
 				}
 			}
 
 			const ExecutorClass = executor ?? (pool ? PooledExecutor : LocalExecutor);
-			const systemExecutor = new ExecutorClass(world, systems);
+			const systemExecutor = new ExecutorClass(world, systems, phases);
 			world.#executor = systemExecutor;
 
 			if (pool && pooledSync) {

@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createWorld, read, system } from '@dark-star/ecs';
+import { PreTick, assert, createWorld, phase, read, system } from '@dark-star/ecs';
 
 import {
-	BrowserInput, BrowserKeyboard, BrowserMouse, hasModifier, InputEventSequence, InputModifier,
+	BrowserInput, BrowserKeyboard, BrowserMouse, hasModifier, InputEventSequence, InputModifier, InputPhase,
 	Keyboard, KeyboardEventKind, KeyboardInputEvent, KeyboardKey,
 	Mouse, MouseButton, MouseEventKind, MouseInputEvent,
-	publishKeyboard, publishMouse
+	publishMouse
 } from '../src';
 
 let target: EventTarget;
@@ -27,6 +27,25 @@ afterEach(() => {
 });
 
 describe('Browser input', () => {
+	it('publishes both devices before a dependent input mapping phase within PreTick', async () => {
+		const MapActions = phase(PreTick).after(InputPhase);
+		const samples: boolean[][] = [];
+		const readActions = system([read(Keyboard), read(Mouse)], (keyboard, mouse) => {
+			samples.push([keyboard.pressed(KeyboardKey.Space), mouse.pressed(MouseButton.Primary)]);
+		});
+		await using world = await createWorld()
+			.registerSystem(readActions, MapActions)
+			.addPlugin(BrowserInput())
+			.build();
+
+		dispatch('keydown', { code: 'Space', repeat: false });
+		dispatch('mousedown', { clientX: 0, clientY: 0, button: MouseButton.Primary });
+		await world.tick();
+		await world.tick();
+
+		expect(samples).toEqual([[true, true], [false, false]]);
+	});
+
 	it('keeps quick taps and held keys while clearing old transitions', async () => {
 		const samples: boolean[][] = [];
 		const transitions: number[][][] = [];
@@ -41,12 +60,14 @@ describe('Browser input', () => {
 			]);
 			const rows: number[][] = [];
 			for (const [count, { kind, key, timestamp, sequence }] of events) {
+				assert(kind instanceof Uint8Array && key instanceof Uint16Array);
+				assert(timestamp instanceof Float64Array && sequence instanceof Float64Array);
 				for (let row = 0; row < count; row++) {
 					rows.push([kind[row], key[row], timestamp[row], sequence[row]]);
 				}
 			}
 			transitions.push(rows);
-		}).after(publishKeyboard);
+		});
 		await using world = await createWorld()
 			.registerSystem(sample)
 			.addPlugin(BrowserKeyboard())
@@ -163,12 +184,13 @@ describe('Browser input', () => {
 	});
 
 	it('distinguishes capture loss after pointerup from an interrupted drag', async () => {
-		const surface = Object.assign(new EventTarget(), {
+		vi.stubGlobal('HTMLElement', EventTarget);
+		const surface = Object.assign(new HTMLElement(), {
 			setPointerCapture: vi.fn(),
 			hasPointerCapture: () => false
 		});
 		await using world = await createWorld()
-			.addPlugin(BrowserMouse({ target: surface as HTMLElement }))
+			.addPlugin(BrowserMouse({ target: surface }))
 			.build();
 		const stream = world.events.get(MouseInputEvent)!;
 		const pointer = { pointerType: 'mouse', pointerId: 1 };
@@ -208,6 +230,7 @@ describe('Browser input', () => {
 		const samples: boolean[][] = [];
 		const readModifiers = system([read(MouseInputEvent)], (mouse) => {
 			for (const [count, { modifiers }] of mouse) {
+				assert(modifiers instanceof Uint8Array);
 				for (let row = 0; row < count; row++) {
 					const mask = modifiers[row];
 					samples.push([
@@ -266,7 +289,7 @@ describe('Browser input', () => {
 				mouse.pressed(MouseButton.Forward),
 				mouse.released(MouseButton.Forward)
 			]);
-		}).after(publishMouse);
+		});
 		await using world = await createWorld()
 			.registerSystem(sample)
 			.addPlugin(BrowserMouse())

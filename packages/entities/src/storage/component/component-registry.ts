@@ -9,7 +9,10 @@ import type { Component, ComponentId, DataComponent, RelationshipDescriptor } fr
  * Structural settings captured once per registered relationship. Pair IDs
  * contain the relationship index, so every target shares the same settings.
  */
-type RelationshipSettings = Pick<RelationshipDescriptor, 'isExclusive' | 'isAcyclic' | 'maxPageCapacity'>;
+type RelationshipSettings = Pick<
+	RelationshipDescriptor,
+	'isExclusive' | 'isAcyclic' | 'destroysWithTarget' | 'maxPageCapacity'
+>;
 
 /**
  * Registry for component descriptors and ids.
@@ -42,7 +45,7 @@ export class ComponentRegistry {
 	/**
 	 * @private
 	 *
-	 * Only relationships with a constraint or page limit need an entry.
+	 * Only relationships with non-default traits need an entry.
 	 */
 	readonly #relationships = new Map<number, RelationshipSettings>();
 
@@ -93,9 +96,14 @@ export class ComponentRegistry {
         this.#componentsById.set(componentId, component);
 
 		if (typeof component === 'function' && 'isExclusive' in component) {
-			const { isExclusive, isAcyclic, maxPageCapacity } = component as RelationshipDescriptor;
-			if (isExclusive || isAcyclic || maxPageCapacity !== undefined) {
-				this.#relationships.set(getIndex(componentId), { isExclusive, isAcyclic, maxPageCapacity });
+			const { isExclusive, isAcyclic, destroysWithTarget, maxPageCapacity } = component as RelationshipDescriptor;
+			if (isExclusive || isAcyclic || destroysWithTarget || maxPageCapacity !== undefined) {
+				this.#relationships.set(getIndex(componentId), {
+					isExclusive,
+					isAcyclic,
+					destroysWithTarget,
+					maxPageCapacity
+				});
 			}
 		}
 

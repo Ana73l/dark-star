@@ -2,6 +2,7 @@ import { assert } from '@dark-star/misc';
 
 import type { World } from '../../world/world';
 
+import type { Phase } from '../phase';
 import type { System } from '../system';
 import { SystemParameterBindings } from '../system-parameter-bindings';
 import { resolveSystem } from './parallel/partition-runner';
@@ -362,7 +363,8 @@ export abstract class Executor implements Disposable {
  *
  * @param world - World whose systems will be bound.
  * @param systems - Registered system descriptors.
+ * @param phases - World-local tick assignments for custom schedule construction.
  * @returns The executor selected for this world.
  */
-export type ExecutorClass = new (world: World, systems: Iterable<System>) => Executor;
+export type ExecutorClass = new (world: World, systems: Iterable<System>, phases?: ReadonlyMap<System, Phase>) => Executor;
 

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { createWorld, Entity, query, read, system, tag, write } from '@dark-star/ecs';
+import { createWorld, Entity, phase, query, read, system, tag, Tick, write } from '@dark-star/ecs';
 import { Aabb2, Geometry2 } from '@dark-star/geometry2';
 import { Aabb3, Geometry3 } from '@dark-star/geometry3';
 
 import {
 	Spatial2, Spatial3, SpatialCategory,
-	SpatialIndex2, SpatialIndex3, SpatialMask, SpatialStatic, spatialIndex2, spatialIndex3
+	SpatialIndex2, SpatialIndex3, SpatialMask, SpatialPhase, SpatialStatic, spatialIndex2, spatialIndex3
 } from '../src';
 import type { Bounds2Columns, Bounds3Columns, SpatialRows } from '../src';
 import { RecordingStructure2, RecordingStructure3 } from './fixtures/recording-structure';
@@ -46,6 +46,26 @@ class AsyncStructure3 extends RecordingStructure3 {
 }
 
 describe('Spatial indexes', () => {
+	it('publishes 2D and 3D indexes before dependent queries within Tick', async () => {
+		const Targeting = phase(Tick).after(SpatialPhase);
+		const enemies = spatialIndex3(RecordingStructure3, { label: 'enemies' });
+		const revisions: number[][] = [];
+		const target = system([read(SpatialIndex2), read(enemies)], (map, actors) => {
+			revisions.push([map.revision, actors.revision]);
+		});
+		await using world = await createWorld()
+			.registerSystem(target, Targeting)
+			.addPlugin(Geometry2)
+			.addPlugin(Geometry3)
+			.addPlugin(Spatial2(RecordingStructure2))
+			.addPlugin(Spatial3([enemies]))
+			.build();
+
+		await world.tick();
+		await world.tick();
+		expect(revisions).toEqual([[1, 1], [2, 2]]);
+	});
+
 	it('collects current 3D source rows and orders bounds updates before publication', async () => {
 		const update = query()
 			.with(Aabb3)

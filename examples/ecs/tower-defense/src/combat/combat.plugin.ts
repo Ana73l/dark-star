@@ -1,5 +1,7 @@
 import { plugin } from '@dark-star/ecs';
 
+import { CombatPhase } from '../phases';
+
 import { aimTurrets, positionTurrets } from './aim.system';
 import { applyDamage } from './apply-damage.system';
 import { Armor } from './armor.component';
@@ -15,20 +17,20 @@ import { EnemyKilled } from './enemy-killed.event';
 import { fire, rotateTurrets } from './fire.system';
 
 export const CombatPlugin = plugin((builder) => {
-    builder
-        .registerComponent(Enemy)
-        .registerComponent(Health)
-        .registerComponent(Armor)
-        .registerComponent(Damage)
-        .registerComponent(Range)
-        .registerComponent(FireRate)
-        .registerComponent(FireCooldown)
-        .registerComponent(Target)
-        .registerComponent(Turret)
-        .registerEvent(EnemyKilled)
-        .registerSystem(positionTurrets)
-        .registerSystem(aimTurrets)
-        .registerSystem(rotateTurrets)
-        .registerSystem(fire)
-        .registerSystem(applyDamage);
+	builder
+		.registerComponent(Enemy)
+		.registerComponent(Health)
+		.registerComponent(Armor)
+		.registerComponent(Damage)
+		.registerComponent(Range)
+		.registerComponent(FireRate)
+		.registerComponent(FireCooldown)
+		.registerComponent(Target)
+		.registerComponent(Turret)
+		.registerEvent(EnemyKilled)
+		.registerSystem(positionTurrets)
+		.registerSystem(aimTurrets, CombatPhase)
+		.registerSystem(rotateTurrets, CombatPhase)
+		.registerSystem(fire, CombatPhase)
+		.registerSystem(applyDamage, CombatPhase);
 });

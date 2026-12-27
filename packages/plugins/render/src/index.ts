@@ -30,4 +30,5 @@ export type {
 export { RenderBackend } from './render-options';
 export type { ModelLod, ModelLodLevel, RenderOptions } from './render-options';
 export { Render, type RenderPlugin, type RenderStats } from './render.plugin';
+export { RenderPhase } from './render.phase';
 export { ShadowFilter, ShadowQuality, ShadowSettings3 } from './shadow-settings3.singleton';
