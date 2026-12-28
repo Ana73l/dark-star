@@ -916,6 +916,8 @@ Each camera draws shadows for the first active directional light on its layers w
 
 Each cascade chooses the mesh detail it needs independently of the camera's visible mesh. Walking past a tree can change the detail of its branches while the same geometry continues to cast its shadow. For masked leaves, generated mipmaps preserve the area covered by the alpha mask as closely as the texture resolution allows. Soft shadows also adjust their filter width near cascade boundaries to keep edges consistent across the transition.
 
+Add `SpatialStatic` from `@dark-star/spatial` to stationary shadow casters such as trees and buildings. As the camera moves, the renderer can reuse their shadows and draw just the casters that come into range. Each cascade redraws its map when the view no longer fits or the light changes direction. Moving and animated meshes cast shadows separately, so a character walking under a tree can move without forcing the renderer to redraw the tree every frame.
+
 | Field | Type | Description |
 | --- | --- | --- |
 | `enabled` | `bool` | Switches shadow drawing on or off while keeping the other settings. |

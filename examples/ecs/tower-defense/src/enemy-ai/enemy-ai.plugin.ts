@@ -7,7 +7,6 @@ import { followPath } from './follow-path.system';
 import { PathId } from './path-id.component';
 import { PathProgress } from './path-progress.component';
 import { ReachedGoal } from './reached-goal.tag';
-import { WaveConfig } from './wave-config.component';
 import { WaypointIndex } from './waypoint-index.component';
 import { spawnWave } from './spawn-wave.system';
 
@@ -18,7 +17,6 @@ export const EnemyAiPlugin = plugin((worldBuilder) => {
 		.registerComponent(PathProgress)
 		.registerComponent(ReachedGoal)
 		.registerComponent(WaypointIndex)
-		.registerComponent(WaveConfig)
 		.registerSystem(spawnWave)
 		.registerSystem(followPath)
 		.registerSystem(applyGoalDamage);

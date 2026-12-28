@@ -1,10 +1,13 @@
 import { Entity, Startup, assert, query, read, system, write } from '@dark-star/ecs';
 import { RenderBackend } from '@dark-star/render';
 
-import { INITIAL_ENEMY_COUNT } from '../battlefield';
+import { seedBattlefield } from '../battlefield';
 import { createShowcase } from '../bootstrap';
 import { Enemy } from '../combat/enemy.tag';
-import { BattlefieldMeshes } from '../scene/battlefield-meshes.singleton';
+import { Battlefield } from '../config/battlefield.resource';
+import { campaign } from '../config/campaign';
+import { MAX_ENEMIES, stressTest } from '../config/stress';
+import { CreatureModels } from '../scene/creature-models.resource';
 
 import { startFrameLoop } from './frame-loop';
 import { bindHud, createHudUpdate, getHudControls } from './hud';
@@ -21,7 +24,7 @@ export const startShowcase = async (): Promise<void> => {
 	const backendName = url.searchParams.get('renderer') ?? 'webgl2';
 	const profile = url.searchParams.has('profile');
 	const stress = url.searchParams.get('mode') === 'stress';
-	const enemyCount = Number(url.searchParams.get('enemies') ?? INITIAL_ENEMY_COUNT);
+
 	backendChoice.value = backendName;
 	const alternate = new URL(url);
 	if (stress) {
@@ -34,20 +37,19 @@ export const startShowcase = async (): Promise<void> => {
 	mode.href = alternate.href;
 
 	try {
-		assert(
-			Number.isInteger(enemyCount) && enemyCount >= 1 && enemyCount <= INITIAL_ENEMY_COUNT,
-			'Choose 1 to 200,000 enemies'
-		);
+		const preset = stress
+			? stressTest(Number(url.searchParams.get('enemies') ?? MAX_ENEMIES))
+			: campaign;
 		assert(
 			backendName === 'webgl2' || backendName === 'webgpu',
 			'Choose the WebGL2 or WebGPU backend'
 		);
 		const backend = backendName === 'webgpu' ? RenderBackend.WebGPU : RenderBackend.WebGL2;
 		const backendLabel = backend === RenderBackend.WebGPU ? 'WebGPU' : 'WebGL2';
-		const { builder, renderer, seedBattlefield } = createShowcase({
-			canvas, backend, profile, stressEnemies: stress ? enemyCount : 0
+		const { builder, renderer } = createShowcase({
+			canvas, backend, profile, preset
 		});
-		const attachControls = system([write(BrowserControls)], (input) => {
+		const attachControls = system([write(BrowserControls), read(Battlefield)], (input, map) => {
 			const { signal } = input.session;
 			backendChoice.addEventListener('change', () => {
 				url.searchParams.set('renderer', backendChoice.value);
@@ -55,7 +57,7 @@ export const startShowcase = async (): Promise<void> => {
 			}, { signal });
 
 			input.hud = controls;
-			bindHud(controls, stress, signal);
+			bindHud(controls, map.camera, signal);
 
 			input.resize = new ResizeObserver(() => {
 				const width = canvas.clientWidth;
@@ -80,7 +82,7 @@ export const startShowcase = async (): Promise<void> => {
 
 		const { signal } = world.resources.get(BrowserControls).session;
 		const output = renderer.stats(world);
-		const meshes = read(BattlefieldMeshes).resolve(world);
+		const models = world.resources.get(CreatureModels);
 		const activeEnemies = enemies.resolve(world);
 		let reportStart = 0;
 		let frames = 0;
@@ -111,9 +113,10 @@ export const startShowcase = async (): Promise<void> => {
 					for (const [count] of activeEnemies) {
 						enemyCount += count;
 					}
-					const visibleEnemies =
-						output.countInstances(meshes.enemy) +
-						output.countInstances(meshes.distantEnemy);
+					let visibleEnemies = 0;
+					for (const { asset } of models) {
+						visibleEnemies += output.countInstances(asset);
+					}
 					const fps = Math.round((frames * 1000) / (now - reportStart));
 					const core = world.threads.ecsCount;
 					const timing = (simulation / frames).toFixed(2);
@@ -130,7 +133,7 @@ export const startShowcase = async (): Promise<void> => {
 			}
 		};
 
-		status.textContent = stress ? 'Stress test running' : 'Prepare the defenses';
+		status.textContent = 'Starting battlefield';
 		startFrameLoop(frame, signal);
 	} catch (error) {
 		status.textContent = error instanceof Error ? error.message : String(error);

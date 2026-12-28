@@ -48,23 +48,27 @@ export class GlShadowMap<Model> extends ShadowDraws<WebGLBuffer, Model> {
 		gl.readBuffer(gl.NONE);
 	}
 
-	/** Restore a stable static layer or request a fresh draw of the static casters. */
-	public begin(layer: number, cache: boolean): boolean {
+	/** Return true when the attachment already contains the previous static depth. */
+	public begin(layer: number, cache: boolean, retain: boolean): boolean {
 		const gl = this.gl;
 		gl.bindFramebuffer(gl.FRAMEBUFFER, this.#framebuffer);
 		gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, this.#texture, 0, layer);
 		gl.viewport(0, 0, this.size, this.size);
 		const fixed = this.#fixed[layer];
-		if (cache && fixed?.valid) {
+		if (!retain && cache && fixed?.valid) {
 			gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fixed.target);
 			this.#copyDepth();
-			return false;
+			gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.#framebuffer);
+			return true;
 		}
 		if (fixed) {
 			fixed.valid = false;
 		}
-		gl.clear(gl.DEPTH_BUFFER_BIT);
-		return true;
+		if (!retain) {
+			gl.clear(gl.DEPTH_BUFFER_BIT);
+		}
+
+		return retain;
 	}
 
 	/** Copy before drawing the moving layer so old moving silhouettes never persist. */

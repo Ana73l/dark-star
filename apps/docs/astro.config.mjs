@@ -89,6 +89,7 @@ export default defineConfig({
 			},
 			sidebar: [
 				{ label: 'Guide', collapsed: true, items: guide },
+				{ slug: 'examples' },
 				{
 					label: 'Plugins',
 					collapsed: true,

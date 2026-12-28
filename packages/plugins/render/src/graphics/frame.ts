@@ -153,11 +153,11 @@ export interface ModelBatch {
 	/** Index into the active scene batches while this model has visible instances. */
 	activeIndex: number;
 	count: number;
-	/** Visible instances with an explicit tint. */
+	/** Instances requiring tint in this pass. Only non-unit alpha affects shadow depth. */
 	tintedCount: number;
 	/** Visible instances whose scale reverses triangle winding. */
 	mirroredCount: number;
-	/** Visible instances with rotation, scale, or tint columns. */
+	/** Instances requiring rotation, scale, or tint in this pass. */
 	attributeCount: number;
 }
 

@@ -62,11 +62,11 @@ import { Assets, AssetsPlugin } from '@dark-star/assets/ecs';
 import { createWorld, Entity, EntityCommands, query, Startup, system, write } from '@dark-star/ecs';
 import {
 	ActiveCamera, CameraViewport, DirectionalLight3, Graphics, Hidden, Light3, LightShadow3,
-	Mesh, OrthographicCamera3, PointLight3, ShadowCaster3, ShadowReceiver3, SpotLight3,
+	Mesh, OrthographicCamera3, PointLight3, ShadowCaster3, ShadowReceiver3, SpotLight3, Tint,
 	geometry, material, mesh, quad, texture
 } from '@dark-star/graphics';
 import { SpatialStatic } from '@dark-star/spatial';
-import { Position3, Rotation3, Transforms3 } from '@dark-star/transforms3';
+import { Position3, Rotation3, Scale3, Transforms3 } from '@dark-star/transforms3';
 import { Render, RenderBackend, ShadowQuality, ShadowSettings3 } from './src/index.ts';
 
 const canvas = document.querySelector('canvas');
@@ -103,6 +103,10 @@ const setupScene = system([write(Assets), EntityCommands], async (assets, comman
 	commands.spawn([Mesh, Position3, ShadowReceiver3], (part) => {
 		part.asset = panel;
 	});
+	commands.spawn([Mesh, Position3, ShadowReceiver3], (part, position) => {
+		part.asset = panel;
+		position.y = 2;
+	});
 	commands.spawn([Mesh, Position3], (part, position) => {
 		part.asset = panel;
 		position.x = 6;
@@ -114,11 +118,13 @@ const setupScene = system([write(Assets), EntityCommands], async (assets, comman
 		position.z = 0.1;
 	});
 	// Both blockers are entirely outside their camera's frustum.
-	commands.spawn([Mesh, Position3, ShadowCaster3, SpatialStatic], (part, p) => {
+	commands.spawn(2, [Mesh, Position3, ShadowCaster3, SpatialStatic, Scale3, Tint], (part, p, scale, tint, row) => {
 		part.asset = ids.cutout;
 		p.x = 2;
-		p.y = -0.65;
+		p.y = row ? 2 : -0.65;
 		p.z = 2;
+		scale.x = scale.y = scale.z = 1;
+		tint.a = 1;
 	});
 	for (const x of [0, 6]) {
 		commands.spawn([Mesh, Position3, ShadowCaster3], (part, p) => {
@@ -164,6 +170,7 @@ const casters = query().with(ShadowCaster3, Position3).without(SpatialStatic).se
 const cameras = query().with(ActiveCamera, Position3).select(write(Position3));
 const [[, fixedIds]] = query().with(ShadowCaster3, SpatialStatic).select(Entity).resolve(world);
 const fixedId = fixedIds[0];
+const cutouts = query().with(ShadowCaster3, SpatialStatic, Scale3, Tint).select(write(Scale3), write(Tint));
 window.step = async (name) => {
 	if (name === 'initial') {
 		const deadline = performance.now() + 10000;
@@ -171,6 +178,13 @@ window.step = async (name) => {
 			await new Promise(requestAnimationFrame);
 			await world.tick();
 		}
+	} else if (name === 'mirror' || name === 'transparent' || name === 'restore') {
+		await world.execute([cutouts], (rows) => {
+			for (const [count, scale, tint] of rows) {
+				scale.x.fill(name === 'restore' ? 1 : -1, 0, count);
+				tint.a.fill(name === 'transparent' ? 0 : 1, 0, count);
+			}
+		});
 	} else if (name === 'hide') {
 		await world.execute([EntityCommands], (commands) => commands.attach(fixedId, Hidden));
 	} else if (name === 'show') {
@@ -189,6 +203,12 @@ window.step = async (name) => {
 					positions.x[row] += offset - positions.z[row];
 					positions.z[row] = offset;
 				}
+			}
+		});
+	} else if (name === 'walk' || name === 'back') {
+		await world.execute([cameras], (rows) => {
+			for (const [count, positions] of rows) {
+				positions.y.fill(name === 'walk' ? 2 : 0, 0, count);
 			}
 		});
 	} else if (name === 'move' || name === 'return') {
@@ -337,6 +357,7 @@ try {
 					[51, 105],
 					[64, 20],
 					[84, 64],
+					[51, 64],
 					[160, 22],
 					[192, 22],
 					[224, 22]
@@ -357,6 +378,10 @@ try {
 				}
 			}
 			const [center, edge, other, fixed, hole, moved] = pixels;
+			if (step === 'mirror' || step === 'transparent' || step === 'restore') {
+				assert.equal(fixed < edge - 40, step === 'restore', backend + ' right cutout ' + pixels);
+				assert.equal(hole < edge - 40, step === 'mirror', backend + ' left cutout ' + pixels);
+			}
 			if (step === 'hide' || step === 'show') {
 				assert.equal(fixed < edge - 40, step === 'show', backend + ' fixed shadow ' + pixels);
 			}
@@ -380,11 +405,27 @@ try {
 		};
 
 		await check('initial', true);
+		await check('mirror', true);
+		await check('transparent', true);
+		await check('restore', true);
 		await check('hide', true);
 		await check('show', true);
 		await check('Disabled', false);
 		await check('short', false);
 		await check('Low', true);
+
+		// Move beyond the moving blocker and expose another instance of the same
+		// cutout. Walk back and check both the original depth and the moving layer.
+		await check('move', false);
+		await check('return', true);
+		for (let visit = 0; visit < 2; visit++) {
+			const [, edge, , , , , solid, hole] = await sample('walk');
+			assert.ok(solid[0] < edge[0] - 40, backend + ' missing new fixed shadow');
+			assert.ok(Math.abs(hole[0] - edge[0]) < 5, backend + ' stale moving shadow');
+			const [center, lit, , fixed] = await sample('back');
+			assert.ok(center[0] < lit[0] - 40, backend + ' missing moving shadow on return');
+			assert.ok(fixed[0] < lit[0] - 40, backend + ' lost original fixed shadow');
+		}
 
 		const overlap = await sample('overlap');
 		const [dark, lit] = overlap;

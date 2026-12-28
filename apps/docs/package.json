@@ -3,8 +3,8 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"dev": "astro dev",
-		"build": "node check-examples.mjs && astro build",
+		"dev": "node build-demos.mjs --dev && astro dev",
+		"build": "node check-examples.mjs && node build-demos.mjs && astro build",
 		"check:examples": "node check-examples.mjs",
 		"preview": "astro preview"
 	},

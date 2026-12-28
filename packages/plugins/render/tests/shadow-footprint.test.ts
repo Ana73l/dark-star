@@ -34,6 +34,31 @@ const shadowRanges = ({ uniforms }: DirectionalShadows) => ({
 });
 
 describe('Directional shadow receiver coverage', () => {
+	it('keeps the depth origin stable across cascades until the camera leaves the guard band', () => {
+		const camera = cameraSlice(false);
+		const shadows = new DirectionalShadows();
+		const update = (z: number) => {
+			camera.view[ViewUniformOffset.Eye + 2] = z;
+			shadows.prepare(camera, forward, sun, ShadowQuality.Ultra, []);
+		};
+
+		update(0);
+		const initial = shadows.cascades[0].matrix.slice();
+		update(0.25);
+		for (const { matrix } of shadows.cascades) {
+			expect(matrix[14]).toBe(initial[14]);
+		}
+
+		update(3);
+		const origin = shadows.cascades[0].matrix[14];
+		expect(origin).not.toBe(initial[14]);
+		for (const { matrix } of shadows.cascades) {
+			expect(matrix[14]).toBe(origin);
+			expect(matrix[10]).toBe(initial[10]);
+			expect(Math.abs(matrix[10] * (3 - camera.far) + origin)).toBeLessThan(1);
+		}
+	});
+
 	it('keeps stationary receivers on the same texel grid while walking with one map', () => {
 		const camera = cameraSlice(true);
 		const shadows = new DirectionalShadows();

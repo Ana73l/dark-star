@@ -1,145 +1,98 @@
-import { prefab, read } from '@dark-star/ecs';
-import type { World } from '@dark-star/ecs';
-import { ActiveCamera, CameraUp, Mesh, OrbitCamera3, PerspectiveCamera3, Tint } from '@dark-star/graphics';
-import { Position3, Rotation3 } from '@dark-star/transforms3';
+import { World, read, system, type ComponentData } from '@dark-star/ecs';
 
-import { BuildPad } from './building/build-pad.tag';
 import { createTower } from './building/tower';
-import { ENEMY_HEALTH, EnemyPrefab, enemyFields } from './enemy-ai/enemy';
-import { FIRST_WAVE_DELAY } from './enemy-ai/waves';
-import {
-	AVERAGE_PATH_LENGTH,
-	ENEMY_SPEED,
-	getPath,
-	getRoad,
-	offsetRoad,
-	PATH_COUNT,
-	ROAD_HALF_WIDTH,
-	SECTOR_NAMES
-} from './enemy-ai/path-data';
+import type { BattlefieldPreset, Wave } from './config/battlefield';
+import { Battlefield } from './config/battlefield.resource';
+import { getPath } from './enemy-ai/path-data';
+import { BuildPadPrefab, padFields } from './prefabs/build-pad.prefab';
+import { CameraPrefab, cameraFields } from './prefabs/camera.prefab';
+import { EnemyPrefab, enemyFields, setEnemyModel } from './prefabs/enemy.prefab';
+import { DaylightPrefab, SunPrefab } from './prefabs/lighting.prefab';
+import { PlacementCursorPrefab, PlacementGridPrefab } from './prefabs/placement.prefab';
+import { TerrainPrefab, terrainFields } from './prefabs/terrain.prefab';
+import { loadBattlefieldMeshes } from './scene/battlefield-assets';
 import { BattlefieldMeshes } from './scene/battlefield-meshes.singleton';
-import { Camera } from './scene/camera';
-import { CameraControls } from './scene/camera-controls.component';
-import { PlacementCursor, PlacementGrid } from './scene/overlay.system';
-import { CAMPAIGN_SECTOR } from './terrain/campaign-terrain';
+import { focusSector } from './scene/camera';
+import { CreatureModels, type CreatureModel } from './scene/creature-models.resource';
 import { DEFENSE_HEIGHT } from './terrain/defense-terrain';
 
-export const INITIAL_ENEMY_COUNT = 200_000;
+type MeshIds = Readonly<ComponentData<typeof BattlefieldMeshes>>;
+
 const FORMATION_SIZE = 16;
 const FORMATION_GAP = 2;
 
-const TerrainPrefab = prefab()
-	.with(Position3)
-	.with(Mesh);
+/** Create the camera and placement overlays that belong to this battlefield. */
+const populateTerrainAndCamera = (
+	world: World,
+	preset: BattlefieldPreset,
+	meshes: MeshIds
+): void => {
+	const { camera } = preset;
 
-const BuildPadPrefab = TerrainPrefab.with(BuildPad);
-const padFields = [Position3, Mesh] as const;
-
-const CameraPrefab = prefab()
-	.with(ActiveCamera)
-	.with(CameraControls)
-	.with(OrbitCamera3, { upAxis: CameraUp.Y })
-	.with(PerspectiveCamera3, { near: 1, far: 16_000, fovY: 2 * Math.PI / 7 })
-	.with(Position3)
-	.with(Rotation3, { w: 1 });
-
-/**
- * Sets a spawn rate for the population and the average time an enemy spends on the map.
- *
- * @param enemyCount - Number of enemies to place at startup.
- * @returns Initial values for the wave controller.
- */
-export const createWaveConfig = (enemyCount = 0) => ({
-	waveId: enemyCount > 0 ? 1 : 0,
-	remaining: 0,
-	countdown: enemyCount > 0 ? 0 : FIRST_WAVE_DELAY,
-	nextPath: 0,
-	spawnRate: (enemyCount * ENEMY_SPEED) / AVERAGE_PATH_LENGTH,
-	spawnAccumulator: 0
-});
-
-/**
- * Places the terrain and focuses the camera for the selected match mode.
- *
- * @param world - Main world that owns the scene entities.
- * @param stress - Whether to use the stress battlefield scale.
- */
-export const populateTerrainAndCamera = (world: World, stress: boolean): void => {
-	const meshes = read(BattlefieldMeshes).resolve(world);
-	world.registry.createEntity(TerrainPrefab, [Mesh], mesh => {
+	world.registry.createEntity(DaylightPrefab);
+	world.registry.createEntity(SunPrefab);
+	world.registry.createEntity(TerrainPrefab, terrainFields, (mesh) => {
 		mesh.asset = meshes.terrain;
 	});
-	world.registry.createEntity(CameraPrefab, [CameraControls, OrbitCamera3], (controls, orbit) => {
-		new Camera(orbit, controls).focusSector(CAMPAIGN_SECTOR, stress);
+	world.registry.createEntity(CameraPrefab, cameraFields, (controls, orbit) => {
+		controls.overviewThreshold = camera.overviewThreshold;
+		focusSector(orbit, controls, camera, camera.initialSector);
 	});
-	if (!stress) {
-		world.registry.createEntity([PlacementGrid, Position3, Mesh]);
-		world.registry.createEntity([PlacementCursor, Position3, Mesh, Tint]);
+
+	if (preset.buildArea) {
+		world.registry.createEntity(PlacementGridPrefab);
+		world.registry.createEntity(PlacementCursorPrefab);
 	}
 };
 
-/**
- * Places defense towers and empty build pads on the flanks of each road.
- *
- * @param world - Main world that owns the battlefield entities.
- */
-const populateDefenses = (world: World): void => {
-	const { registry } = world;
-	const meshes = read(BattlefieldMeshes).resolve(world);
-	for (let sector = 0; sector < SECTOR_NAMES.length; sector++) {
-		for (const side of [-1, 1]) {
-			const flank = offsetRoad(getRoad(sector), side * (ROAD_HALF_WIDTH + 11));
-			for (let index = 1; index < flank.length; index++) {
-				const from = flank[index - 1];
-				const to = flank[index];
-				for (let slot = 0; slot < 4; slot++) {
-					const fraction = (slot + 0.5) / 4;
-					const x = from.x + (to.x - from.x) * fraction;
-					const z = from.z + (to.z - from.z) * fraction;
-					if (slot === 2 && (side === 1 || index % 2 === 0)) {
-						createTower(world, x, DEFENSE_HEIGHT, z, side === 1 ? 0 : Math.PI);
-					} else {
-						registry.createEntity(BuildPadPrefab, padFields, (position, mesh) => {
-							position.x = x;
-							position.y = DEFENSE_HEIGHT;
-							position.z = z;
-							mesh.asset = meshes.pad;
-						});
-					}
-				}
+/** Fixed towers are ready to fire on the first tick. Players can buy the remaining sites. */
+const populateDefenses = (
+	world: World,
+	{ towers, pads }: BattlefieldPreset,
+	meshes: MeshIds
+): void => {
+	for (const { x, z, yaw } of towers) {
+		createTower(world, x, DEFENSE_HEIGHT, z, yaw);
+	}
+
+	if (pads.length > 0) {
+		world.registry.createEntity(
+			pads.length,
+			BuildPadPrefab,
+			padFields,
+			(position, mesh, index) => {
+				position.x = pads[index].x;
+				position.y = DEFENSE_HEIGHT;
+				position.z = pads[index].z;
+				mesh.asset = meshes.pad;
 			}
-		}
+		);
 	}
 };
 
-/**
- * Places towers and spreads the initial wave along the battlefield routes.
- *
- * @param world - Main world that owns the initial entity population.
- * @param enemyCount - Number of enemies distributed across the roads.
- */
-export const populateBattlefield = (world: World, enemyCount: number): void => {
-	if (enemyCount === 0) {
-		return;
-	}
-
-	populateDefenses(world);
-	const meshes = read(BattlefieldMeshes).resolve(world);
-
-	// Stagger neighboring lanes and leave extra space between groups of vehicles.
+/** Distribute the opening formation along the same paths used by later reinforcements. */
+const populateFormation = (
+	world: World,
+	enemyCount: number,
+	wave: Wave,
+	models: readonly CreatureModel[]
+): void => {
+	// Stagger neighboring lanes and leave extra space between groups of creatures.
 	world.registry.createEntity(
 		enemyCount,
 		EnemyPrefab,
 		enemyFields,
-		(position, rotation, speed, health, reward, path, progress, waypoint, mesh, index) => {
-			const lane = index % PATH_COUNT;
+		(position, rotation, speed, health, reward, path, progress, waypoint, mesh, animation, index) => {
+			const offset = index % wave.lanes;
+			const lane = wave.firstPath + offset;
 			const { waypoints, distances, length } = getPath(lane);
-			const laneCount = Math.ceil((enemyCount - lane) / PATH_COUNT);
-			const row = Math.floor(index / PATH_COUNT);
-			const slotCount = laneCount + Math.floor((laneCount - 1) / FORMATION_SIZE) * FORMATION_GAP;
+			const laneCount = Math.ceil((enemyCount - offset) / wave.lanes);
+			const row = Math.floor(index / wave.lanes);
+			const slotCount =
+				laneCount + Math.floor((laneCount - 1) / FORMATION_SIZE) * FORMATION_GAP;
 			const stagger = 0.2 + ((lane * 17) % 37) / 60;
 			const slot = row + Math.floor(row / FORMATION_SIZE) * FORMATION_GAP + stagger;
-			const distance = slot * length / slotCount;
+			const distance = (slot * length) / slotCount;
 			let segmentIndex = 0;
 			while (distance >= distances[segmentIndex + 1]) {
 				segmentIndex++;
@@ -156,13 +109,26 @@ export const populateBattlefield = (world: World, enemyCount: number): void => {
 			rotation.y = to.rotation.y;
 			rotation.z = to.rotation.z;
 			rotation.w = to.rotation.w;
-			speed.value = ENEMY_SPEED;
-			health.current = health.max = ENEMY_HEALTH;
-			reward.value = 2;
+			speed.value = wave.speed;
+			health.current = health.max = wave.health;
+			reward.value = wave.reward;
 			path.value = lane;
 			progress.value = segmentIndex / (waypoints.length - 1);
 			waypoint.value = segmentIndex + 1;
-			mesh.asset = meshes.enemy;
+			setEnemyModel(mesh, animation, models, wave, index);
 		}
 	);
 };
+
+/** Seed the map once, after its world-local models have loaded. */
+export const seedBattlefield = system(
+	[World, read(Battlefield), read(BattlefieldMeshes), read(CreatureModels)],
+	(world, preset, meshes, models) => {
+		populateTerrainAndCamera(world, preset, meshes);
+		populateDefenses(world, preset, meshes);
+		if (preset.initialEnemies > 0) {
+			populateFormation(world, preset.initialEnemies, preset.waves[0], models);
+		}
+	}
+)
+	.after(loadBattlefieldMeshes);

@@ -1,29 +1,31 @@
 import { plugin } from '@dark-star/ecs';
 
+import type { BattlefieldPreset } from './config/battlefield';
+import { Battlefield } from './config/battlefield.resource';
 import { BaseHealth } from './core/base-health.component';
 import { MatchPhase, MatchState } from './core/match-state.component';
 import { Gold } from './economy/gold.component';
-import { WaveConfig } from './enemy-ai/wave-config.component';
+import { WaveState } from './enemy-ai/wave-state.component';
 
-import { createWaveConfig } from './battlefield';
-
-const CAMPAIGN_HEALTH = 16;
-const STRESS_HEALTH = 200_000;
-const CAMPAIGN_GOLD = 525;
-const STRESS_GOLD = 1200;
-
-/** Set the initial match state before any startup system reads the selected preset. */
-export const BattlefieldPlugin = (stressEnemies: number) =>
+/** Initialize the live state once, before startup systems load models and place entities. */
+export const BattlefieldPlugin = (preset: BattlefieldPreset) =>
 	plugin((builder) => {
-		const stress = stressEnemies > 0;
-		const health = stress ? STRESS_HEALTH : CAMPAIGN_HEALTH;
+		const { baseHealth, startingGold, waves } = preset;
+		const first = waves[0];
 
 		builder
-			.registerComponent(BaseHealth, { current: health, max: health })
-			.registerComponent(Gold, { value: stress ? STRESS_GOLD : CAMPAIGN_GOLD })
+			.registerResource(Battlefield, () => preset)
+			.registerComponent(BaseHealth, { current: baseHealth, max: baseHealth })
+			.registerComponent(Gold, { value: startingGold })
 			.registerComponent(MatchState, {
-				phase: stress ? MatchPhase.Stress : MatchPhase.Preparation,
+				phase: first.delay > 0 ? MatchPhase.Preparation : MatchPhase.Assault,
 				paused: 0
 			})
-			.registerComponent(WaveConfig, createWaveConfig(stressEnemies));
+			.registerComponent(WaveState, {
+				index: 0,
+				remaining: first.count,
+				countdown: first.delay,
+				spawned: 0,
+				spawnAccumulator: 0
+			});
 	});

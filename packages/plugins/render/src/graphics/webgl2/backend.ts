@@ -114,8 +114,6 @@ class GlView {
 
 const VIEW_BINDING = 0;
 const DRAW_BINDING = 1;
-// Mixed winding and RGBA tint cover mirrored instances and alpha-tested foliage.
-const DEPTH_VARIANT = 3;
 const SHADOW_PASS_SHIFT = 21;
 const PROFILE_SHIFT = SHADOW_PASS_SHIFT + 2;
 const POSITION_LOCATION = 5;
@@ -492,7 +490,14 @@ class WebGlBackend implements GraphicsBackend {
 				}
 			}
 
-			const drawFixed = map.begin(i, cascade.cacheFixed);
+			const reuse = map.begin(i, cascade.cacheFixed, !fresh && cascade.retainDepth);
+			const drawFixed = !reuse || cascade.extendFixed;
+			// A moving caster just entered a static-only map. Save its clean
+			// depth directly before the first moving draw.
+			if (cascade.cacheFixed && cascade.retainDepth && !drawFixed) {
+				map.store(i);
+			}
+
 			gl.bindBuffer(gl.UNIFORM_BUFFER, this.#view);
 			gl.bufferSubData(gl.UNIFORM_BUFFER, 0, cascade.matrix);
 			this.#boundView = undefined;
@@ -502,11 +507,17 @@ class WebGlBackend implements GraphicsBackend {
 				draws.update(batches, this.#models);
 				this.#instances.uploadDirty(batches, draws.active);
 				for (const batch of batches) {
+					const start = !layer && reuse ? cascade.fixed.starts[batch.activeIndex] : 0;
+					if (start === batch.count) {
+						continue;
+					}
+
 					const draw = draws.active[batch.activeIndex];
+					const variant = instanceVariant(batch);
 					for (const primitive of draw.model.primitives) {
 						if (!primitive.prepared.blend) {
-							const program = this.#program(primitive.programs[DEPTH_VARIANT].shader, false, ShadowPass.Depth);
-							this.#drawPrimitive(draw.allocation!, primitive, program, 0, batch.count);
+							const program = this.#program(primitive.programs[variant].shader, false, ShadowPass.Depth);
+							this.#drawPrimitive(draw.allocation!, primitive, program, start, batch.count - start);
 						}
 					}
 				}

@@ -1,5 +1,6 @@
+import { BUILD_CELL_SIZE, cellCenter } from './build-cells';
+
 export const CAMPAIGN_SECTOR = 3;
-export const BUILD_CELL_SIZE = 12;
 export const CAMPAIGN_ROAD_ELEVATION = 20;
 export const CAMPAIGN_ROAD_HALF_CELLS = 2;
 
@@ -8,8 +9,6 @@ export const CAMPAIGN_AREA = { column: 263, row: 92, columns: 50, rows: 44 } as 
 const turns = [
 	[0, 37], [12, 37], [12, 26], [38, 26], [38, 14], [23, 14], [23, 6], [49, 6]
 ] as const;
-
-export const cellCenter = (index: number): number => (index + 0.5) * BUILD_CELL_SIZE;
 
 /** Returns the centerline from the west gate to the east stronghold. */
 export const getCampaignRoad = () => turns.map(([column, row], index) => ({

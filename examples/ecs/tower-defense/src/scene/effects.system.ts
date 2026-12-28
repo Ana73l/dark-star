@@ -1,29 +1,11 @@
-import {
-	Entity,
-	EntityCommands,
-	Time,
-	prefab,
-	query,
-	read,
-	system,
-	write
-} from '@dark-star/ecs';
-import { Mesh } from '@dark-star/graphics';
-import { Position3, Rotation3 } from '@dark-star/transforms3';
+import { Entity, EntityCommands, Time, query, read, system, write } from '@dark-star/ecs';
 
 import { applyDamage } from '../combat/apply-damage.system';
+import { ImpactPrefab, impactFields } from '../prefabs/impact.prefab';
 import { ProjectileHit } from '../projectiles/projectile-hit.event';
 
 import { BattlefieldMeshes } from './battlefield-meshes.singleton';
 import { Impact } from './impact.component';
-
-const ImpactPrefab = prefab()
-	.with(Position3)
-	.with(Impact, { seconds: 0.2 })
-	.with(Mesh)
-	.with(Rotation3);
-
-const impactFields = [Position3, Mesh] as const;
 
 export const showImpacts = system(
 	[write(ProjectileHit), EntityCommands, read(BattlefieldMeshes)],
@@ -37,7 +19,7 @@ export const showImpacts = system(
 				position.x = x;
 				position.y = y + 0.5;
 				position.z = z;
-					mesh.asset = meshes.impact;
+				mesh.asset = meshes.impact;
 			});
 		});
 		hits.clear();

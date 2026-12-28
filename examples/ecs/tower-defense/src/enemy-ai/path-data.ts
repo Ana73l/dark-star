@@ -1,12 +1,13 @@
+import type { ComponentData } from '@dark-star/ecs';
+import type { Rotation3 } from '@dark-star/transforms3';
+
+import { rotationFromAngles } from '../math/rotation';
 import { getCampaignRoad } from '../terrain/campaign-terrain';
-import { rotationFromAngles } from '../transforms/rotation';
-import type { Quaternion } from '../transforms/rotation';
 
 export type PathWaypoint = Readonly<{ x: number; y: number; z: number }>;
 
 export const BATTLEFIELD_WIDTH = 4096;
 export const BATTLEFIELD_DEPTH = 3072;
-export const ENEMY_SPEED = 10;
 export const LANES_PER_ROAD = 36;
 export const LANE_SPACING = 4;
 export const ROAD_HALF_WIDTH = LANES_PER_ROAD * LANE_SPACING / 2 + 2;
@@ -22,7 +23,9 @@ type EnemyPath = Readonly<{
 }>;
 
 // The heading at a waypoint describes the segment leading to it.
-type DirectedWaypoint = PathWaypoint & Readonly<{ rotation: Readonly<Quaternion> }>;
+type DirectedWaypoint = PathWaypoint & {
+	readonly rotation: Readonly<ComponentData<typeof Rotation3>>;
+};
 
 const definePath = (waypoints: readonly PathWaypoint[]): EnemyPath => {
 	const distances = [0];
@@ -90,21 +93,28 @@ const ROADS = SECTOR_NAMES.map((_, index) => {
 	}));
 });
 
-const PATHS = ROADS.flatMap((road) => Array.from({ length: LANES_PER_ROAD }, (_, lane) => {
-	const offset = (lane - (LANES_PER_ROAD - 1) / 2) * LANE_SPACING;
-	return definePath(offsetRoad(road, offset));
-}));
+const defineLanes = (road: readonly PathWaypoint[], count: number) =>
+	Array.from({ length: count }, (_, lane) => {
+		const offset = (lane - (count - 1) / 2) * LANE_SPACING;
+		return definePath(offsetRoad(road, offset));
+	});
 
-export const PATH_COUNT = PATHS.length;
-export const CAMPAIGN_LANES = 14;
-export const AVERAGE_PATH_LENGTH = PATHS.reduce((sum, path) => sum + path.length, 0) / PATH_COUNT;
+const sectorPaths = ROADS.flatMap((road) => defineLanes(road, LANES_PER_ROAD));
+const switchbackPaths = defineLanes(getCampaignRoad(), 14);
 
-const campaignRoad = getCampaignRoad();
-const campaignPaths = Array.from({ length: CAMPAIGN_LANES }, (_, lane) => {
-	const offset = (lane - (CAMPAIGN_LANES - 1) / 2) * LANE_SPACING;
-	return definePath(offsetRoad(campaignRoad, offset));
-});
+// Every thread constructs this table in the same order. Only the lane ID travels with an enemy.
+const paths = [...sectorPaths, ...switchbackPaths];
+
+export const sectorLanes = {
+	firstPath: 0,
+	lanes: sectorPaths.length,
+	averageLength: sectorPaths.reduce((sum, path) => sum + path.length, 0) / sectorPaths.length
+} as const;
+
+export const switchbackLanes = {
+	firstPath: sectorPaths.length,
+	lanes: switchbackPaths.length
+} as const;
 
 export const getRoad = (sector: number): readonly PathWaypoint[] => ROADS[sector];
-export const getPath = (pathId: number): EnemyPath =>
-	pathId < PATH_COUNT ? PATHS[pathId] : campaignPaths[pathId - PATH_COUNT];
+export const getPath = (pathId: number): EnemyPath => paths[pathId];

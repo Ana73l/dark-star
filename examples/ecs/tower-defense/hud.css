@@ -28,8 +28,6 @@ p, h2, dl, dd { margin: 0; }
 .performance h1 { margin: 0 0 5px; font-size: clamp(1.5rem, 3.5vw, 2.7rem); letter-spacing: -.045em; }
 .performance p { margin: 4px 0; color: #a1b6ca; }
 #metrics { font-variant-numeric: tabular-nums; }
-.performance .legend { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
-.legend::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: #70f53b; }
 
 .game-panel {
 	border: 1px solid #87704c;

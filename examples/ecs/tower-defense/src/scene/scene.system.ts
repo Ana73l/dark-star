@@ -9,6 +9,11 @@ import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
 import { CameraControls } from './camera-controls.component';
 import { Impact } from './impact.component';
 
+const CLOSE_UP_DISTANCE = 40;
+const SECTOR_DISTANCE = 135;
+const CREATURE_HEIGHT = DEFENSE_HEIGHT - 1;
+const OVERVIEW_HEIGHT = 2;
+
 /**
  * Publish spawns and removals in time for this frame. The World parameter
  * conflicts with every command producer, so the phase order covers new
@@ -28,7 +33,10 @@ export const createCameraFraming = (canvas?: HTMLCanvasElement) =>
 			views.each((controls, orbit, lens) => {
 				orbit.distance = controls.zoom / Math.min(1, aspect);
 				const elevation = Math.sin(orbit.pitch) * orbit.distance;
-				orbit.targetY = Math.max(2, DEFENSE_HEIGHT + 6 - elevation);
+				// Blend from eye level on the road to the map center as the camera pulls back.
+				const fraction = (controls.zoom - CLOSE_UP_DISTANCE) / (SECTOR_DISTANCE - CLOSE_UP_DISTANCE);
+				const target = CREATURE_HEIGHT + (OVERVIEW_HEIGHT - CREATURE_HEIGHT) * Math.min(1, Math.max(0, fraction));
+				orbit.targetY = Math.max(target, DEFENSE_HEIGHT + 2 - elevation);
 				lens.near = Math.max(0.5, controls.zoom * 0.018);
 			});
 		})

@@ -22,6 +22,7 @@ import { bakeBones, modelAnimations } from '../src/animation/baked-bones';
 import { ModelRig } from '../src/animation/model-rig';
 import { instanceVariant, TRANSLATION_VARIANT, ViewUniformOffset } from '../src/graphics/frame';
 import { InstanceArena } from '../src/graphics/instance-arena';
+import { meshPreparation } from '../src/graphics/mesh-layout';
 import {
 	compose, containsFrustum, frustumPlanes, FRUSTUM_PLANE_FLOATS, identity, multiply, perspective
 } from '../src/matrix';
@@ -87,6 +88,155 @@ const model = (alphaMode: AlphaMode = AlphaMode.Opaque): ModelAsset => {
 };
 
 describe('directional shadow extraction', () => {
+	it('extends a stationary caster batch once and invalidates it on edits and camera jumps', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model() } });
+		const { shape } = await assets.preload({ shape: 'shape.mesh' });
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.registerComponent(SpatialStatic)
+			.build();
+		world.revisions.enable();
+
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn([ActiveCamera, Position3, Rotation3, OrthographicCamera3], (p, q, lens) => {
+				p.z = 4;
+				q.w = 1;
+				lens.height = 2;
+				lens.near = 0.1;
+				lens.far = 10;
+			});
+			commands.spawn(2, [Mesh, Position3, SpatialStatic, ShadowCaster3, ShadowReceiver3], (mesh, p, row) => {
+				mesh.asset = shape;
+				p.x = 2 * row;
+			});
+		});
+		await world.tick();
+
+		const pages = new MeshPages(store, world.registry);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		view.width = view.height = 128;
+		const shadows = new DirectionalShadows();
+		const sun = { size: 512, depthBias: 0, normalBias: 0 };
+		const light = Float32Array.of(0, 0, 1);
+		const positions = query().with(ActiveCamera, Position3).select(write(Position3));
+		const update = async (x: number) => {
+			await world.execute([positions], (rows) => {
+				for (const [, p] of rows) {
+					p.x[0] = x;
+				}
+			});
+			await world.tick();
+			pages.update(meshes.resolve(world), false, undefined, undefined, true);
+			const [camera] = cameras.resolve(world);
+			view.updateCamera(camera, 0);
+			shadows.prepare(view, light, sun, ShadowQuality.Low, []);
+			shadows.collect(pages, view);
+
+			return shadows.cascades[0];
+		};
+
+		const cascade = await update(0);
+		const initial = cascade.matrix.slice();
+		expect(cascade.fixed.batches[0].count).toBe(1);
+		expect((await update(0.1)).dirty).toBe(false);
+		await update(1.2);
+		expect(cascade.matrix).toEqual(initial);
+		expect(cascade.retainDepth).toBe(true);
+		expect(cascade.extendFixed).toBe(true);
+		expect(cascade.fixed.starts[0]).toBe(1);
+		expect(cascade.fixed.batches[0].count).toBe(2);
+		expect((await update(0)).dirty).toBe(false);
+		expect((await update(1.2)).dirty).toBe(false);
+
+		const casters = query().with(SpatialStatic, Position3).select(write(Position3));
+		await world.execute([casters], (rows) => {
+			for (const [, p] of rows) {
+				p.x[1] = 20;
+			}
+		});
+		await update(0);
+		expect(cascade.dirty).toBe(true);
+		expect(cascade.retainDepth).toBe(false);
+		expect(cascade.fixed.batches[0].count).toBe(1);
+		expect(cascade.fixed.starts[0]).toBe(0);
+
+		await update(20);
+		expect(cascade.matrix).not.toEqual(initial);
+		expect(cascade.retainDepth).toBe(false);
+		expect(cascade.fixed.batches[0].positions.data[0]).toBe(20);
+		light[0] = 1;
+		expect((await update(20)).retainDepth).toBe(false);
+	});
+
+	it('selects depth variants from surviving casters and resets reused batches between views', async () => {
+		using assets = new AssetManager('https://example.test/');
+		const store = assets.addLoaders({ mesh: { load: async () => model(AlphaMode.Mask) } });
+		const { shape } = assets.register({ shape: 'shape.mesh' });
+		await assets.load(shape);
+		await using world = await createWorld()
+			.addPlugin(Transforms3)
+			.addPlugin(Graphics)
+			.registerComponent(SpatialStatic)
+			.build();
+
+		const layers = [1, 2, 3, 4, 1];
+		await world.execute([EntityCommands], (commands) => {
+			commands.spawn(
+				layers.length,
+				[ActiveCamera, Position3, Rotation3, OrthographicCamera3, RenderLayers],
+				(p, q, lens, layer, row) => {
+					p.z = 4;
+					q.w = 1;
+					lens.height = 2;
+					lens.near = 0.1;
+					lens.far = 8;
+					layer.mask = layers[row];
+				}
+			);
+			commands.spawn([Mesh, Position3, ShadowReceiver3, ShadowCaster3, RenderLayers], (mesh, _, layer) => {
+				mesh.asset = shape;
+				layer.mask = 1;
+			});
+			commands.spawn(
+				2,
+				[Mesh, Position3, ShadowCaster3, Scale3, Tint, RenderLayers],
+				(mesh, _, scale, tint, layer, row) => {
+					mesh.asset = shape;
+					scale.x = -1;
+					scale.y = row ? -1 : 1;
+					scale.z = 1;
+					tint.a = row ? 1 : 0;
+					layer.mask = row ? 4 : 2;
+				}
+			);
+		});
+		await world.tick();
+
+		const pages = new MeshPages(store, world.registry);
+		pages.update(meshes.resolve(world), false, undefined, undefined, true);
+		const view = new CameraView(NIL_ID, new SceneBatches(pages), false);
+		view.width = view.height = 64;
+		const [camera] = cameras.resolve(world);
+		const shadows = new DirectionalShadows();
+		const light = Float32Array.of(0, 0, 1);
+		const sun = { size: 256, depthBias: 0, normalBias: 0 };
+		const shader = (row: number) => {
+			view.updateCamera(camera, row);
+			shadows.prepare(view, light, sun, ShadowQuality.Low, []);
+			shadows.collect(pages, view);
+			const [batch] = shadows.cascades[0].moving.batches;
+			return meshPreparation(batch.primitives[0]).shaders[instanceVariant(batch)];
+		};
+
+		expect(shader(0).translationOnly).toBe(true);
+		expect(shader(1)).toMatchObject({ flipFrontFace: true, varyingWinding: false, tinted: true });
+		expect(shader(2)).toMatchObject({ varyingWinding: true, tinted: true });
+		expect(shader(3)).toMatchObject({ flipFrontFace: false, varyingWinding: false, tinted: false });
+		expect(shader(4).translationOnly).toBe(true);
+	});
+
 	it('keeps shadow detail per cascade across a camera LOD boundary and updates after resizing', async () => {
 		using assets = new AssetManager('https://example.test/');
 		const store = assets.addLoaders({ mesh: { load: async () => model() } });

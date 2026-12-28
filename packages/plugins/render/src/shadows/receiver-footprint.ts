@@ -12,6 +12,8 @@ const directions = Array.from({ length: AXES }, (_, index) => {
 });
 
 const REUSE_MARGIN = 1;
+const RIGHT = 0;
+const UP = (AXES / 2) * STRIDE;
 
 /**
  * Bounds the camera slice as seen from the directional light.
@@ -23,6 +25,57 @@ const REUSE_MARGIN = 1;
  */
 export class ReceiverFootprint {
 	readonly #bounds = new Float64Array(AXES * STRIDE);
+
+	/**
+	 * Test the two axes of a retained shadow map in light-space world units.
+	 * The intervals already include receiver bias, filter taps and sub-texel
+	 * motion. Keeping their full extent inside the map prevents a visible edge
+	 * when a camera approaches the limit of a cached projection.
+	 */
+	public fits(radius: number, offsetX: number, offsetY: number): boolean {
+		const bounds = this.#bounds;
+
+		return bounds[RIGHT + 3] >= (-1 - offsetX) * radius &&
+			bounds[RIGHT + 4] <= (1 - offsetX) * radius &&
+			bounds[UP + 3] >= (-1 - offsetY) * radius &&
+			bounds[UP + 4] <= (1 - offsetY) * radius;
+	}
+
+	/**
+	 * Extend the region already drawn into a static depth map.
+	 *
+	 * @remarks
+	 * Keep each interval monotonic until a full redraw. A caster that overlaps
+	 * the old footprint was already submitted in full, even if the camera has
+	 * since moved away and returned. Save those intervals for the next caster
+	 * scan so it can exclude resident rows without a per-entity cache.
+	 */
+	public cover(current: ReceiverFootprint, previous: ReceiverFootprint, margin: number, reset: boolean): boolean {
+		const source = current.#bounds;
+		const bounds = this.#bounds;
+		let changed = false;
+
+		if (reset) {
+			bounds.set(source);
+		}
+
+		for (let i = 0; i < AXES * STRIDE; i += STRIDE) {
+			const min = source[i + 3];
+			const max = source[i + 4];
+
+			if (reset || min < bounds[i + 3] || max > bounds[i + 4]) {
+				if (!reset && !changed) {
+					previous.#bounds.set(bounds);
+				}
+
+				bounds[i + 3] = Math.min(bounds[i + 3], min - margin);
+				bounds[i + 4] = Math.max(bounds[i + 4], max + margin);
+				changed = true;
+			}
+		}
+
+		return changed;
+	}
 
 	/**
 	 * Project the near and far rectangles onto eight in-plane axes. Reuse an

@@ -607,6 +607,7 @@ class WebGpuBackend implements GraphicsBackend {
 				view.batchRevision = -1;
 				for (const cascade of shadows.cascades) {
 					cascade.dirty = true;
+					cascade.retainDepth = false;
 				}
 			}
 			device.queue.writeBuffer(view.shadows.uniform, 0, shadows.uniforms);
@@ -639,13 +640,20 @@ class WebGpuBackend implements GraphicsBackend {
 				device.queue.writeBuffer(slice.uniform, 0, cascade.matrix);
 				const first = recorded === 0;
 				const last = ++recorded === this.#shadowPasses;
-				const reuse = cascade.cacheFixed && slice.valid;
-				const store = cascade.cacheFixed && !slice.valid;
-				if (reuse) {
+				const reuse = cascade.retainDepth || (cascade.cacheFixed && slice.valid);
+				const drawFixed = !reuse || cascade.extendFixed;
+				const store = cascade.cacheFixed && drawFixed;
+
+				if (reuse && !cascade.retainDepth) {
 					map.copyDepth(commands, i, false);
+				} else if (cascade.cacheFixed && !drawFixed) {
+					// The first moving caster can use the existing static-only
+					// attachment without opening an empty static render pass.
+					map.copyDepth(commands, i, true);
 				} else {
 					slice.valid = false;
 				}
+
 				let pass = commands.beginRenderPass({
 					colorAttachments: [],
 					depthStencilAttachment: reuse ? slice.load : slice.attachment,
@@ -657,18 +665,24 @@ class WebGpuBackend implements GraphicsBackend {
 				});
 				let state: DrawState = {};
 				pass.setBindGroup(0, slice.bindings);
-				for (let layer = reuse ? 1 : 0; layer < 2; layer++) {
+				for (let layer = drawFixed ? 0 : 1; layer < 2; layer++) {
 					const batches = (layer ? cascade.moving : cascade.fixed).batches;
 					const draws = map.layers[i * 2 + layer];
 					draws.update(batches, this.#models);
 					this.#instances.uploadDirty(batches, draws.active);
 					for (const batch of batches) {
+						const start = !layer && reuse ? cascade.fixed.starts[batch.activeIndex] : 0;
+						if (start === batch.count) {
+							continue;
+						}
+
 						const draw = draws.active[batch.activeIndex];
-						this.#bindInstances(pass, draw.allocation!, 0, FALLBACK_VARIANT);
+						const variant = instanceVariant(batch);
+						this.#bindInstances(pass, draw.allocation!, start, variant);
 						for (const primitive of draw.model.primitives) {
 							if (!primitive.prepared.blend) {
-								const variant = this.#shadowVariant(primitive, FALLBACK_VARIANT, batch.layout, ShadowPass.Depth);
-								this.#drawPrimitive(pass, state, primitive, variant, batch.count);
+								const pipeline = this.#shadowVariant(primitive, variant, batch.layout, ShadowPass.Depth);
+								this.#drawPrimitive(pass, state, primitive, pipeline, batch.count - start);
 							}
 						}
 					}

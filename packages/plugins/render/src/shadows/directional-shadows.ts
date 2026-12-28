@@ -20,6 +20,11 @@ const MAX_SIZE = 4096;
 const FILTER_PADDING_TEXELS = 3;
 // The first two perspective splits have the largest ratio (1/4 to 1).
 const MAX_FILTER_SCALE = 4;
+// Keep a small guard band along the light direction. This leaves the map's
+// lateral texel density unchanged, regardless of scene units or resolution.
+const DEPTH_MARGIN = 1 / 16;
+// Amortize scans over short camera movements without filling the whole square.
+const COVERAGE_MARGIN = 1 / 32;
 const SPLITS = MAX_CASCADES * 16;
 const PARAMETERS = SPLITS + 4;
 const BLEND_STARTS = PARAMETERS + 4;
@@ -72,6 +77,9 @@ const sliceRadius = (
  * independently to each slice can clip that caster from the nearest map as
  * the camera approaches its shadow. Extend the full range toward the light
  * once, so every map clips and compares depth against the same planes.
+ * Retain the depth origin while the full unpadded range still fits.
+ *
+ * @returns The scale that preserves the world-space depth bias after padding.
  */
 const fitLightView = (
 	out: Float32Array,
@@ -79,7 +87,7 @@ const fitLightView = (
 	light: Float32Array,
 	distance: number,
 	size: number
-): void => {
+): number => {
 	const length = Math.hypot(light[0], light[1], light[2]) || 1;
 	const lx = light[0] / length;
 	const ly = light[1] / length;
@@ -95,7 +103,14 @@ const fitLightView = (
 	const y = camera.view[Eye + 1] + camera.view[Ray + 1] * mid;
 	const z = camera.view[Eye + 2] + camera.view[Ray + 2] * mid;
 	const center = Math.round((lx * x + ly * y + lz * z) / texel) * texel;
-	const depth = radius + distance * 0.5;
+	const range = radius + distance * 0.5;
+	const guard = range * DEPTH_MARGIN;
+	const depth = range + guard;
+	const origin = center + distance * 0.5;
+	const reset =
+		out[2] !== Math.fround(-lx / depth) ||
+		out[6] !== Math.fround(-ly / depth) ||
+		out[10] !== Math.fround(-lz / depth);
 
 	out[0] = rx;
 	out[8] = rz;
@@ -105,7 +120,12 @@ const fitLightView = (
 	out[2] = -lx / depth;
 	out[6] = -ly / depth;
 	out[10] = -lz / depth;
-	out[14] = (center + distance * 0.5) / depth;
+
+	if (reset || Math.abs(out[14] * depth - origin) > guard) {
+		out[14] = origin / depth;
+	}
+
+	return range / depth;
 };
 
 /** One orthographic light view and its independent, compact caster streams. */
@@ -119,15 +139,24 @@ export class ShadowCascade implements FrustumView3 {
 	public index = 0;
 	public changed = true;
 	public dirty = true;
-	/** Cache fixed depth only when moving casters keep invalidating a stable slice. */
+	/** Save a separate copy of fixed depth before drawing moving casters. */
 	public cacheFixed = false;
+	/** The current attachment contains only static depth from the same projection. */
+	public retainDepth = false;
+	/** Commit only the appended range when the backend has valid static depth. */
+	public extendFixed = false;
 	public diameter = 0;
 	/** Camera distance whose pixel density matches this map's texel density. */
 	public lodDistance = 0;
 
+	readonly #coverage = new ReceiverFootprint();
+	readonly #previous = new ReceiverFootprint();
+	#projectionChanged = true;
+
 	/**
 	 * Fit the map's width and height to this slice and snap its center to
-	 * the texel grid. The spatial query and depth pass use the same matrix.
+	 * the texel grid. Keep the existing translation while every padded receiver
+	 * still fits. The spatial query and depth pass use the same matrix.
 	 */
 	public fit(
 		camera: CameraView,
@@ -151,36 +180,23 @@ export class ShadowCascade implements FrustumView3 {
 		this.changed ||= distance !== this.lodDistance;
 		this.lodDistance = distance;
 
-		const { Eye, Ray } = ViewUniformOffset;
-		const x = camera.view[Eye] + camera.view[Ray] * mid;
-		const y = camera.view[Eye + 1] + camera.view[Ray + 1] * mid;
-		const z = camera.view[Eye + 2] + camera.view[Ray + 2] * mid;
-		const right = lightView[0] * x + lightView[8] * z;
-		const up = lightView[1] * x + lightView[5] * y + lightView[9] * z;
 		const m = this.matrix;
 
 		m[0] = lightView[0] / radius;
 		m[8] = lightView[8] / radius;
-		m[12] = (-Math.round(right / texel) * texel) / radius;
 		m[1] = lightView[1] / radius;
 		m[5] = lightView[5] / radius;
 		m[9] = lightView[9] / radius;
-		m[13] = (-Math.round(up / texel) * texel) / radius;
 		m[2] = lightView[2];
 		m[6] = lightView[6];
 		m[10] = lightView[10];
 		m[14] = lightView[14];
 
-		for (let i = 0, count = m.length; i < count; i++) {
-			if (this.changed || uniforms[offset + i] !== m[i]) {
-				this.changed = true;
-				uniforms.set(m, offset);
-				frustumPlanes(this.planes, m);
-				break;
-			}
+		for (let i = 0, count = m.length; !this.changed && i < count; i++) {
+			this.changed = uniforms[offset + i] !== m[i];
 		}
 
-		this.changed = this.receivers.update(
+		const moved = this.receivers.update(
 			camera,
 			m,
 			near,
@@ -191,6 +207,79 @@ export class ShadowCascade implements FrustumView3 {
 			uniforms[PARAMETERS + 1],
 			this.changed
 		);
+
+		if (this.changed || (moved && !this.receivers.fits(radius, m[12], m[13]))) {
+			const { Eye, Ray } = ViewUniformOffset;
+			const x = camera.view[Eye] + camera.view[Ray] * mid;
+			const y = camera.view[Eye + 1] + camera.view[Ray + 1] * mid;
+			const z = camera.view[Eye + 2] + camera.view[Ray + 2] * mid;
+			const right = lightView[0] * x + lightView[8] * z;
+			const up = lightView[1] * x + lightView[5] * y + lightView[9] * z;
+			m[12] = (-Math.round(right / texel) * texel) / radius;
+			m[13] = (-Math.round(up / texel) * texel) / radius;
+			this.changed ||= uniforms[offset + 12] !== m[12] || uniforms[offset + 13] !== m[13];
+		}
+
+		if (this.changed) {
+			uniforms.set(m, offset);
+			frustumPlanes(this.planes, m);
+		}
+
+		this.#projectionChanged = this.changed;
+		this.changed ||= moved;
+	}
+
+	/**
+	 * Collect static depth once per projection and extend it at exposed edges.
+	 *
+	 * @remarks
+	 * A fixed page edit can remove a previously drawn surface, so it always
+	 * requires a clear. Animated and moving casters track the current footprint
+	 * independently. Their silhouettes must never enter retained static depth.
+	 */
+	public collect(
+		source: MeshPages,
+		camera: CameraView,
+		size: number,
+		active: boolean,
+		visibility?: FrustumQueryBatch3
+	): void {
+		const reset = !active || this.#projectionChanged || source.fixedCastersChanged;
+		const hits = visibility?.result(this.index);
+		const hadMoving = this.moving.batches.length > 0;
+		const expand = (reset || this.changed) &&
+			this.#coverage.cover(this.receivers, this.#previous, this.diameter * COVERAGE_MARGIN, reset);
+
+		this.retainDepth = !reset && !hadMoving;
+		this.extendFixed = false;
+		this.dirty = reset;
+
+		if (expand) {
+			const drawn = this.fixed.collect(
+				source,
+				source.fixed.pages,
+				this,
+				camera,
+				size,
+				hits,
+				this.#coverage,
+				reset ? undefined : this.#previous
+			);
+
+			this.extendFixed = !reset && drawn;
+			this.dirty ||= drawn;
+		}
+
+		if (!active || this.changed || source.movingCastersChanged) {
+			const drawn = this.moving.collect(source, source.moving.pages, this, camera, size, hits);
+			this.dirty ||= drawn;
+		}
+
+		this.cacheFixed =
+			!reset &&
+			this.fixed.batches.length > 0 &&
+			(hadMoving || this.moving.batches.length > 0);
+		this.changed = false;
 	}
 }
 
@@ -231,7 +320,6 @@ export class DirectionalShadows {
 		const distance = Math.min(camera.far, settings.distance);
 		const data = this.uniforms;
 		data.fill(distance, SPLITS, PARAMETERS);
-		data[PARAMETERS] = sun.depthBias;
 		data[PARAMETERS + 1] = sun.normalBias;
 		data[PARAMETERS + 2] = 1 / size;
 		data[PARAMETERS + 3] = settings.filter;
@@ -245,7 +333,7 @@ export class DirectionalShadows {
 		const range = distance - camera.near;
 		let near = camera.near;
 
-		fitLightView(this.#lightView, camera, light, distance, size);
+		data[PARAMETERS] = sun.depthBias * fitLightView(this.#lightView, camera, light, distance, size);
 
 		for (let i = 0; i < count; i++) {
 			const cascade = (this.cascades[i] ??= new ShadowCascade());
@@ -274,49 +362,25 @@ export class DirectionalShadows {
 		}
 	}
 
-	/** Reuse depth while projection, receiver coverage and caster pages are unchanged. */
+	/** Update each light map independently, retaining static depth while its projection fits. */
 	public collect(source: MeshPages, camera: CameraView, visibility?: FrustumQueryBatch3): void {
 		const available = source.casters > 0 && source.receivers > 0;
 		for (const cascade of this.cascades) {
-			const refresh = cascade.changed || !this.active;
-			cascade.dirty = false;
 			if (available) {
-				const hits = visibility?.result(cascade.index);
-				if (refresh || source.fixedCastersChanged) {
-					cascade.fixed.collect(
-						source,
-						source.fixed.pages,
-						cascade,
-						camera,
-						this.size,
-						hits
-					);
-					cascade.dirty = true;
-				}
-				if (refresh || source.movingCastersChanged) {
-					const previous = cascade.moving.batches.length;
-					cascade.moving.collect(
-						source,
-						source.moving.pages,
-						cascade,
-						camera,
-						this.size,
-						hits
-					);
-					cascade.dirty ||= previous > 0 || cascade.moving.batches.length > 0;
-				}
+				cascade.collect(source, camera, this.size, this.active, visibility);
+			} else {
+				cascade.dirty = false;
+				cascade.changed = true;
 			}
-			cascade.cacheFixed =
-				!refresh &&
-				!source.fixedCastersChanged &&
-				cascade.fixed.batches.length > 0 &&
-				cascade.moving.batches.length > 0;
-			cascade.changed = false;
 		}
+
 		this.active = available;
 	}
 
 	public release(model: ModelAsset): void {
+		// An upload can replace a model between prepare() and collect().
+		this.active = false;
+
 		for (const cascade of this.cascades) {
 			cascade.fixed.release(model);
 			cascade.moving.release(model);

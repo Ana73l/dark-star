@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { Startup, assert, read, system, write } from '@dark-star/ecs';
 
 import createGame from '../src/bootstrap';
@@ -9,7 +9,7 @@ import { ControlsPhase } from '../src/phases';
 import { CameraAction, CameraInput } from '../src/scene/camera-input.event';
 import { controlCamera } from '../src/scene/camera.system';
 
-afterEach(() => vi.unstubAllGlobals());
+import './local-models';
 
 it('releases browser bindings if startup fails before the frame loop starts', async () => {
 	const abort = vi.fn();

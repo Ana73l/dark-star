@@ -1,55 +1,65 @@
 import { Assets } from '@dark-star/assets/ecs';
-import { read, system, write } from '@dark-star/ecs';
+import { SystemLocal, read, system, write } from '@dark-star/ecs';
 import { mesh, unlit, type GeometryDescriptor } from '@dark-star/graphics';
 
 import { BuildGrid } from '../building/build-grid';
-import { MatchPhase, MatchState } from '../core/match-state.component';
+import { Battlefield } from '../config/battlefield.resource';
+import { WaveState } from '../enemy-ai/wave-state.component';
 
 import { BattlefieldMeshes } from './battlefield-meshes.singleton';
+import { creatureAssets, CreatureModels } from './creature-models.resource';
 import {
 	createBillboard,
 	createBuildCursorMesh,
 	createBuildGridMesh,
-	createCampaignTerrainMesh,
-	createDistantEnemyMesh,
-	createEnemyMesh,
 	createPadMesh,
-	createStressTerrainMesh,
 	createTowerBaseMesh,
 	createTurretMesh
 } from './geometry';
 
-const ENEMY_LOD_DISTANCE = 285;
 const paint = unlit({ doubleSided: true });
 const model = (geometry: GeometryDescriptor) => mesh().add(geometry, paint).build();
 
-/** Preload only the selected battlefield and publish its model IDs before any spawns. */
+/** Register the roster once, but only fetch and bake the opening formation at startup. */
 export const loadBattlefieldMeshes = system(
-	[write(Assets), read(BuildGrid), read(MatchState), write(BattlefieldMeshes)],
-	async (assets, grid, match, meshes) => {
-		const stress = match.phase === MatchPhase.Stress;
-		const distantEnemy = model(createDistantEnemyMesh());
-		const common = {
-			terrain: model(stress ? createStressTerrainMesh() : createCampaignTerrainMesh()),
+	[write(Assets), read(BuildGrid), read(Battlefield), write(BattlefieldMeshes), write(CreatureModels)],
+	async (assets, grid, battlefield, meshes, models) => {
+		const { creatures, ...ids } = assets.register({
+			terrain: model(battlefield.terrain()),
 			towerBase: model(createTowerBaseMesh()),
 			turret: model(createTurretMesh()),
-			enemy: mesh()
-				.add(createEnemyMesh(), paint)
-				.lods({ distance: ENEMY_LOD_DISTANCE, model: distantEnemy })
-				.build(),
-			distantEnemy,
+			creatures: creatureAssets,
 			projectile: model(createBillboard(1.1, [1, 0.55, 0.13])),
-			impact: model(createBillboard(4.4, [1, 0.91, 0.5]))
-		};
+			impact: model(createBillboard(4.4, [1, 0.91, 0.5])),
+			...(battlefield.pads.length > 0 && { pad: model(createPadMesh()) }),
+			...(grid.enabled && {
+				buildGrid: model(createBuildGridMesh(grid.cells)),
+				buildCursor: model(createBuildCursorMesh())
+			})
+		});
 
-		const ids = stress
-			? await assets.preload({ ...common, pad: model(createPadMesh()) })
-			: await assets.preload({
-					...common,
-					buildGrid: model(createBuildGridMesh(grid.cells)),
-					buildCursor: model(createBuildCursorMesh())
-				});
-
+		const opening = battlefield.waves[0].creatures;
+		await assets.preload([ids, ...new Set(opening.map(id => creatures[id]))]);
 		Object.assign(meshes, ids);
+		Object.assign(models, creatures);
+	}
+);
+
+const loadedWave = SystemLocal(() => ({ index: 0 }));
+
+/**
+ * Load the next formation when its countdown starts. The world awaits this
+ * work between waves, so even a zero-delay wave has its clips before spawning.
+ */
+export const loadWaveModels = system(
+	[read(Battlefield), read(WaveState), read(CreatureModels), write(Assets), loadedWave],
+	(battlefield, wave, models, assets, loaded) => {
+		if (wave.index === loaded.index) {
+			return;
+		}
+
+		loaded.index = wave.index;
+		const formation = battlefield.waves[wave.index].creatures;
+		return assets.preload(formation.map(id => models[id]));
 	}
 );

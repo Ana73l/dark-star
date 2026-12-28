@@ -1,15 +1,12 @@
-import { EntityCommands, NIL_ID, Time, prefab, query, read, write } from '@dark-star/ecs';
-import { Mesh } from '@dark-star/graphics';
-import { Velocity3 } from '@dark-star/kinematics3';
+import { EntityCommands, NIL_ID, SystemLocal, Time, query, read, write } from '@dark-star/ecs';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 
 import { MUZZLE_LENGTH } from '../building/tower';
 import { MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
-import { Lifetime } from '../projectiles/lifetime.component';
-import { Projectile } from '../projectiles/projectile.tag';
+import { rotationFromAngles } from '../math/rotation';
+import { ProjectilePrefab, projectileFields } from '../prefabs/projectile.prefab';
 import { BattlefieldMeshes } from '../scene/battlefield-meshes.singleton';
-import { rotationFromAngles } from '../transforms/rotation';
 
 import { aimTurrets, PROJECTILE_SPEED } from './aim.system';
 import { Damage } from './damage.component';
@@ -18,39 +15,30 @@ import { FireRate } from './fire-rate.component';
 import { Target } from './target.component';
 import { Turret } from './turret.component';
 
-const ProjectilePrefab = prefab()
-	.with(Projectile)
-	.with(Position3)
-	.with(Velocity3)
-	.with(Damage)
-	.with(Lifetime)
-	.with(Mesh)
-	.with(Rotation3);
+const orientation = SystemLocal(() => rotationFromAngles(0, 0));
 
-const projectileFields = [Position3, Velocity3, Damage, Lifetime, Mesh] as const;
 const angleDifference = (desired: number, current: number): number =>
 	Math.atan2(Math.sin(desired - current), Math.cos(desired - current));
 
 export const rotateTurrets = query()
 	.with(Turret, Rotation3)
 	.select(write(Turret), write(Rotation3))
-	.system([read(Time), read(MatchState)], (turrets, time, match) => {
+	.system([read(Time), read(MatchState), orientation], (turrets, time, match, pose) => {
 		if (!simulating(match)) {
 			return;
 		}
 		const limit = 2.8 * time.deltaSeconds;
-		const orientation = { x: 0, y: 0, z: 0, w: 1 };
 		for (const [count, aim, rotation] of turrets) {
 			for (let row = 0; row < count; row++) {
 				const turn = angleDifference(aim.yaw[row], aim.currentYaw[row]);
 				aim.currentYaw[row] += Math.max(-limit, Math.min(limit, turn));
 				const pitch = aim.pitch[row] - aim.currentPitch[row];
 				aim.currentPitch[row] += Math.max(-limit, Math.min(limit, pitch));
-				rotationFromAngles(aim.currentYaw[row], aim.currentPitch[row], orientation);
-				rotation.x[row] = orientation.x;
-				rotation.y[row] = orientation.y;
-				rotation.z[row] = orientation.z;
-				rotation.w[row] = orientation.w;
+				rotationFromAngles(aim.currentYaw[row], aim.currentPitch[row], pose);
+				rotation.x[row] = pose.x;
+				rotation.y[row] = pose.y;
+				rotation.z[row] = pose.z;
+				rotation.w[row] = pose.w;
 			}
 		}
 	})

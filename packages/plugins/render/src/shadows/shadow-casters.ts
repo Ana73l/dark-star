@@ -5,16 +5,19 @@ import { animatedLayout, fullLayout } from '../graphics/instance-layout';
 import { ALL_PLANES } from '../matrix';
 import type { ModelAsset } from '../model';
 import type { CameraView } from '../scene/camera-view';
-import { writeAttributes } from '../scene/instance-attributes';
+import { mirrored, writeAttributes } from '../scene/instance-attributes';
 import type { MeshPage, MeshPages } from '../scene/mesh-pages';
 import { meshInFrustum } from '../scene/mesh-visibility';
 import { projectedModel } from '../scene/page-visibility';
 
 import type { ShadowCascade } from './directional-shadows';
+import type { ReceiverFootprint } from './receiver-footprint';
 
 /** Compact instances for one light-space frustum. Camera visibility never limits this list. */
 export class ShadowCasters {
 	public readonly batches: ModelBatch[] = [];
+	/** First new instance in each batch when extending an existing depth map. */
+	public readonly starts: number[] = [];
 	readonly #models = new Map<ModelAsset, ModelBatch>();
 
 	public release(model: ModelAsset): void {
@@ -26,6 +29,10 @@ export class ShadowCasters {
 	 * compares directly with the caster's diameter in texels. Distance levels
 	 * use one equivalent viewing distance for the entire orthographic light map,
 	 * so walking past a tree cannot change the shadow it casts onto the path.
+	 * When extending fixed coverage, append only casters outside the previous
+	 * footprint. Keep the full batch available for a new GPU depth attachment.
+	 *
+	 * @returns Whether this pass needs to draw new rows or clear an old layer.
 	 */
 	public collect(
 		source: MeshPages,
@@ -33,12 +40,22 @@ export class ShadowCasters {
 		cascade: ShadowCascade,
 		camera: CameraView,
 		size: number,
-		hits?: FrustumPages3
-	): void {
-		for (const batch of this.batches) {
-			batch.count = 0;
+		hits?: FrustumPages3,
+		receivers = cascade.receivers,
+		previous?: ReceiverFootprint
+	): boolean {
+		const hadCasters = this.batches.length > 0;
+		if (previous) {
+			for (const batch of this.batches) {
+				this.starts[batch.activeIndex] = batch.count;
+			}
+		} else {
+			for (const batch of this.batches) {
+				batch.count = batch.attributeCount = batch.mirroredCount = batch.tintedCount = 0;
+			}
+			this.batches.length = 0;
 		}
-		this.batches.length = 0;
+
 		const pixels = (2 * size) / cascade.diameter;
 		const distanceSquared = cascade.lodDistance * cascade.lodDistance;
 
@@ -80,7 +97,8 @@ export class ShadowCasters {
 				const radius = selection.radius * factor;
 				if (
 					!meshInFrustum(cascade.planes, ALL_PLANES, x, y, z, radius, selection.bounds, rotation, scale, row) ||
-					!cascade.receivers.intersects(x, y, z, radius, selection.bounds, rotation, scale, row)
+					!receivers.intersects(x, y, z, radius, selection.bounds, rotation, scale, row) ||
+					previous?.intersects(x, y, z, radius, selection.bounds, rotation, scale, row)
 				) {
 					continue;
 				}
@@ -106,12 +124,28 @@ export class ShadowCasters {
 			}
 		}
 
+		let dirty = !previous && hadCasters;
 		for (const batch of this.batches) {
-			markInstanceRange(batch.positions, 0, batch.count * 3);
-			markInstanceRange(batch.attributes, 0, batch.count * batch.layout.stride);
+			const start = this.starts[batch.activeIndex];
+			if (start < batch.count) {
+				markInstanceRange(batch.positions, start * 3, batch.count * 3);
+				markInstanceRange(batch.attributes, start * batch.layout.stride, batch.count * batch.layout.stride);
+				dirty = true;
+			}
 		}
+
+		return dirty;
 	}
 
+	/**
+	 * Pack a surviving caster and classify its transform for the depth shader.
+	 *
+	 * @remarks
+	 * Pages with different component sets can contribute to one model batch.
+	 * Count mirrored scales after culling so a uniform batch can use hardware
+	 * face culling. Only tint alpha can affect a cutout's shadow, so RGB-only
+	 * changes leave the untinted shader available.
+	 */
 	#append(source: MeshPages, model: number, page: MeshPage, row: number, x: number, y: number, z: number): void {
 		const asset = source.models[model];
 		let batch = this.#models.get(asset);
@@ -122,8 +156,19 @@ export class ShadowCasters {
 		}
 		if (!batch.count) {
 			batch.activeIndex = this.batches.length;
+			this.starts[batch.activeIndex] = 0;
 			this.batches.push(batch);
 		}
+		const { rotation, scale, tint } = page;
+		const tinted = tint !== undefined && tint.a[row] !== 1;
+		if (rotation || scale || tinted) {
+			batch.attributeCount++;
+		}
+		if (scale && mirrored(scale.x[row], scale.y[row], scale.z[row])) {
+			batch.mirroredCount++;
+		}
+		batch.tintedCount += Number(tinted);
+
 		const index = batch.count++;
 		const { positions, attributes } = batch;
 		const stride = batch.layout.stride;
@@ -143,9 +188,9 @@ export class ShadowCasters {
 			attributes.data,
 			index * stride,
 			batch.layout,
-			page.rotation,
-			page.scale,
-			page.tint,
+			rotation,
+			scale,
+			tint,
 			row,
 			false,
 			page.animation,

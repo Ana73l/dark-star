@@ -1,0 +1,127 @@
+---
+import { existsSync } from 'node:fs';
+import { Icon } from '@astrojs/starlight/components';
+
+import { demos } from '../../demos.mjs';
+
+const { siteTitleHref } = Astro.locals.starlightRoute;
+const source = 'https://github.com/Ana73l/dark-star/tree/master/examples/ecs';
+---
+
+<div class="gallery not-content">
+	{demos.map(({ slug, title, thumbnailAlt, description, stress }) => {
+		const play = `${siteTitleHref}demos/${slug}/`;
+		const ready = !import.meta.env.DEV || existsSync(`public/demos/${slug}/index.html`);
+
+		return (
+			<article aria-labelledby={slug}>
+				<img src={`${siteTitleHref}examples/${slug}.jpg`} alt={thumbnailAlt} width="1440" height="810" />
+				<div class="details">
+					<h2 id={slug}>{title}</h2>
+					<p>{description}</p>
+					<div class="actions">
+						{ready ? (
+							<>
+								<a class="play" href={play} target="_blank" rel="noopener" aria-label={`Play ${title} in a new tab`}>
+									<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+										<path fill="currentColor" d="M3 2a1 1 0 0 1 1.5-.86l10 6a1 1 0 0 1 0 1.72l-10 6A1 1 0 0 1 3 14z" />
+									</svg>
+									Play
+								</a>
+								{stress && (
+									<a class="stress" href={play + stress.query} target="_blank" rel="noopener">
+										{stress.label}
+										<Icon name="external" size="1rem" />
+									</a>
+								)}
+							</>
+						) : <span>Run <code>pnpm docs:build</code> to play locally.</span>}
+						<a class="source" href={`${source}/${slug}`} aria-label={`View ${title} source on GitHub`}>
+							<Icon name="github" size="1.15rem" />
+							View source
+						</a>
+					</div>
+				</div>
+			</article>
+		);
+	})}
+</div>
+
+<style>
+	.gallery {
+		display: grid;
+		gap: 1.75rem;
+	}
+
+	article {
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.75rem;
+		background: var(--sl-color-gray-6);
+	}
+
+	img {
+		display: block;
+		width: 100%;
+		height: auto;
+		border-radius: 0.75rem 0.75rem 0 0;
+	}
+
+	.details {
+		padding: clamp(1rem, 3vw, 1.5rem);
+	}
+
+	h2 {
+		color: var(--sl-color-white);
+		font-size: var(--sl-text-2xl);
+		line-height: 1.25;
+	}
+
+	p {
+		margin-block: 0.5rem 1.25rem;
+	}
+
+	.actions, a {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.625rem;
+	}
+
+	a {
+		color: var(--sl-color-white);
+		font-weight: 600;
+		font-size: var(--sl-text-sm);
+		text-decoration: none;
+		padding: 0.55rem 0.9rem;
+		border-radius: 0.5rem;
+		border: 1px solid var(--sl-color-gray-5);
+	}
+
+	a:hover {
+		background: var(--sl-color-accent-low);
+		border-color: var(--sl-color-accent);
+	}
+
+	.play {
+		background: var(--sl-color-accent-high);
+		border-color: transparent;
+		color: var(--sl-color-black);
+		padding-inline: 1.25rem;
+	}
+
+	.play:hover {
+		background: var(--sl-color-white);
+		border-color: transparent;
+	}
+
+	.source {
+		border-color: transparent;
+		color: var(--sl-color-text-accent);
+	}
+
+	@media (min-width: 50rem) {
+		.source {
+			margin-inline-start: auto;
+		}
+	}
+</style>

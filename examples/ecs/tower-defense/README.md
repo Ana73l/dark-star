@@ -1,6 +1,6 @@
 # Tower defense
 
-The campaign starts with **525 gold** and **20 seconds** to prepare. Five waves start automatically, with **12 seconds** between waves to build or upgrade. Later waves bring more enemies with more health and speed. Enemies enter at the west gate, follow the switchbacks, and damage the east stronghold if they get through.
+The campaign starts with **525 gold** and **20 seconds** to prepare. The 50 waves start automatically, with **12 seconds** between waves to build or upgrade. Later waves bring more enemies with more health and speed. Enemies enter at the west gate, follow the switchbacks, and damage the east stronghold if they get through.
 
 ## Play
 
@@ -19,14 +19,52 @@ Move the mouse to a screen edge to pan in that direction. Drag to orbit, Shift-d
 
 Switching tabs or windows suspends the game. When the game regains focus, it resumes from where it left off. If **Pause** was already active, the match stays paused until you choose **Resume**.
 
+## Animated waves
+
+Choose **West gate** in the **Sector** menu to watch the first wave arrive. Switch back to **Ironwood** to plan the defense. The wave label identifies the next creature during the countdown.
+
+The campaign plays one wave per entry in the [creature roster](src/config/creatures.ts), from Green Blob to Dragon Evolved. The first five waves keep their original difficulty. After that, each wave adds four more enemies and increases their health, speed and spawn rate.
+
+The [local models](assets/enemies) come from [Quaternius’s Ultimate Monsters pack](https://quaternius.com/packs/ultimatemonsters.html) under [CC0](https://creativecommons.org/publicdomain/zero/1.0/), via [Poly Pizza](https://poly.pizza/bundle/x-5oyGWAmOB6) and [TK Games](https://tkgames.cz/en/asset-knihovna/balik/quaternius-ultimatemonsters/). Each GLB contains the walking, running or flying clip for its creature, with the scale, placement and materials adjusted for the battlefield.
+
+The game registers the roster at startup and loads only the first formation. Later models load when their countdown starts. Each enemy starts at a random point in its clip, so even enemies spawned on the same tick move independently. These offsets only affect the poses. The wave still controls movement speed, health and rewards.
+
+Each wave supplies a repeating `creatures` list. For example, `[Creature.Orc, Creature.Orc, Creature.Demon]` sends two orcs followed by a demon, even when a tick spawns only one enemy. Flying creatures follow the same road and targeting rules as ground units.
+
 ## Graphics and stress testing
 
-Use the **Graphics** menu to choose WebGL2 or WebGPU. Both backends use `@dark-star/render` and share the enemy spatial index with targeting and projectile hits. The renderer tests each camera's frustum and switches enemies to a two-triangle silhouette at 285 units from the camera.
+Use the **Graphics** menu to choose WebGL2 or WebGPU. Both backends use `@dark-star/render` and share the enemy spatial index with targeting and projectile hits. The [model descriptors](src/scene/creature-models.resource.ts) bake bone animation and generate lower-detail meshes at load time. The renderer switches detail at 45, 90, 190 and 560 world units from the camera. Even the farthest level uses the animated model, so **Overview** can be much more demanding than a sector view.
 
 - [200,000 enemies with WebGL2](http://127.0.0.1:4174/?mode=stress&renderer=webgl2&profile=1)
 - [200,000 enemies with WebGPU](http://127.0.0.1:4174/?mode=stress&renderer=webgpu&profile=1)
 
-The stress preset starts with formations on 288 lanes across the 4,096 × 3,072-unit map and seeded towers and blue build pads on the high ground. Compare sector and overview timing at the same resolution. The HUD separates simulation time from the elapsed time for visibility, instance packing, and draw submission, including waits for workers. The `profile` option adds asynchronous GPU render timing when available. Use `enemies=20000` for a smaller stress population.
+Choose **Roadside** to see the stress preset’s five creatures together immediately. The stress preset fills 288 lanes across the 4,096 × 3,072-unit map, with towers and blue build pads on the high ground. The [playback system](src/scene/creature-playback.system.ts) gives every enemy a random starting pose, including reinforcements. It processes the opening formation in batches and then randomizes only new arrivals. Pausing freezes the creatures while the camera remains free to move.
+
+Compare sector and overview timing at the same resolution. The HUD separates simulation time from the elapsed time for visibility, instance packing, and draw submission, including waits for workers. The `profile` option adds asynchronous GPU render timing when available. Use `enemies=20000` for a smaller stress population.
+
+## Build a different match
+
+The [browser entry](src/browser/main.ts) chooses a [battlefield preset](src/config/battlefield.ts) once, before building the world. [Campaign](src/config/campaign.ts) and [stress test](src/config/stress.ts) use the same plugins, systems and phases. A preset supplies the terrain, camera views, starting resources, construction sites and waves.
+
+For a short practice round, keep the campaign map and give the player five seconds to prepare for ten enemies. In the browser entry, pass `preset: practice` to `createShowcase` and keep the existing control bindings and frame loop.
+
+```ts
+import type { BattlefieldPreset } from '../config/battlefield';
+import { campaign } from '../config/campaign';
+
+const practice: BattlefieldPreset = {
+	...campaign,
+	name: 'Practice',
+	startingGold: 900,
+	waves: [{ ...campaign.waves[0], delay: 5, count: 10 }]
+};
+```
+
+[BattlefieldPlugin](src/battlefield.plugin.ts) makes the preset available through the read-only [Battlefield resource](src/config/battlefield.resource.ts) on the main thread. Each world keeps its own gold, base health, match phase and [wave progress](src/enemy-ai/wave-state.component.ts) in singletons, so playing a round leaves the preset ready to reuse.
+
+- **Waves** start after `delay` seconds and spawn `rate` enemies per second across consecutive lanes beginning at `firstPath`. The [wave system](src/enemy-ai/spawn-wave.system.ts) waits for the last enemy to leave before starting the next countdown. Set `count: Infinity` for continuous reinforcements. The `initialEnemies` formation starts on the road in addition to the first wave's spawn count.
+- **Construction** uses the preset's optional `buildArea` for a grid, `pads` for individual sites and `towers` for existing defenses. The [tower prefab](src/prefabs/tower.prefab.ts) gains a `TowerLevel` component for grid purchases. The upgrade system checks for that component on the selected turret.
+- **Movement** runs on workers. Each worker builds the same [path table](src/enemy-ai/path-data.ts) at startup. The lane ID on each enemy selects a path directly, while the waypoint and speed determine where it moves next.
 
 ## World lifecycle
 
@@ -48,13 +86,15 @@ The [browser entry](src/browser/main.ts) drives `world.tick(deltaSeconds)` from 
 
 ## ECS structure
 
+Start with [the prefabs](src/prefabs) to see which components make up each game entity. Each `.prefab.ts` file groups a composition with the fields its spawner initializes. For example, both the [opening formation](src/battlefield.ts) and the [wave system](src/enemy-ai/spawn-wave.system.ts) use `EnemyPrefab` and `enemyFields` from [enemy.prefab.ts](src/prefabs/enemy.prefab.ts).
+
 The battlefield uses a right-handed coordinate system with **+Y up**. Build columns run along +X and rows extend along −Z. Roads, towers and enemies share the XZ ground plane, with elevation stored in `Position3.y`. Enemy models and cannon barrels face local +Z, so yaw turns them around Y and positive pitch raises their noses.
 
-- [Battlefield](src/battlefield.plugin.ts) sets the starting gold, stronghold health and wave configuration for the selected mode. The wave system owns the campaign countdown and dispatches enemies along the lower road.
-- [Building](src/building/building.plugin.ts) validates placement, selects cannons by grid cell, and applies upgrades. Each tower has a base and turret connected by `ChildOf`. The turret follows its base with `withChanged(Position3)`, which skips pages of stationary bases.
+- [Battlefield](src/battlefield.plugin.ts) initializes the match singletons. After the models load, [seedBattlefield](src/battlefield.ts) creates the camera, terrain, defenses and opening formation before workers receive their first snapshot.
+- [Building](src/building/building.plugin.ts) validates placement, selects cannons by grid cell, and applies upgrades. For grid purchases it creates the tower directly in the registry so the cell can record its permanent entity ID before the next request. Each tower has a base and turret connected by `ChildOf`. The turret follows its base with `withChanged(Position3)`, which skips pages of stationary bases.
 - [Path following](src/enemy-ai/follow-path.system.ts) steers enemies and queues `ReachedGoal` when they finish the last segment. The scene commit publishes the tag for the next tick, so the game can resolve arrivals without scanning every enemy a second time.
 - [Enemy targeting](src/combat/enemy-index.ts) uses one `PackedGrid3` from `@dark-star/spatial` for turrets and projectiles. After movement, the index reads enemy centers directly from `Position3`. Each enemy carries the `Point3` tag, so both range checks and projectile hits measure the full 3D distance to its center.
 - [Combat](src/combat/combat.plugin.ts) positions, aims, and rotates turrets before firing from the barrel tip. Projectile hits publish contact data for damage and impact effects. Kills publish rewards for the economy system.
-- [The asset loader](src/scene/battlefield-assets.ts) builds procedural models with `@dark-star/graphics` and loads them through `@dark-star/assets`. A singleton shares the world's model IDs with the systems that spawn enemies, projectiles, and effects.
-- [Camera controls](src/scene/camera.system.ts) steer an `OrbitCamera3` with Y up. The game sets sector and zoom limits while `@dark-star/render` derives the camera transform. [Placement](src/building/select-placement.system.ts) uses `CameraProjection3` to intersect a pointer ray with the XZ plane at the height of the platform or turret.
+- [The asset loader](src/scene/battlefield-assets.ts) preloads the opening formation alongside the procedural scenery through `@dark-star/assets`. The `CreatureModels` resource holds each world’s model and clip IDs. Both spawn paths copy those IDs into `Mesh.asset` and `Animation.clip` on the enemy. The `BattlefieldMeshes` singleton holds IDs for terrain, defenses, projectiles and effects.
+- [Camera controls](src/scene/camera.system.ts) steer an `OrbitCamera3` with Y up. The [camera prefab](src/prefabs/camera.prefab.ts) combines the orbit and lens with the game’s controls. The controls update the orbit and zoom directly while `@dark-star/render` derives the camera transform. [Placement](src/building/select-placement.system.ts) uses `CameraProjection3` to intersect a pointer ray with the XZ plane at the height of the platform or turret.
 - [Browser controls](src/browser/input.ts) read the `@dark-star/input` mouse stream and translate it into camera and placement actions. HUD buttons and menus queue game commands for the next input update.

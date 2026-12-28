@@ -1,10 +1,10 @@
-import { NIL_ID, World, read, system, write } from '@dark-star/ecs';
+import { NIL_ID, entityLookup, read, system, write } from '@dark-star/ecs';
 import { Tint } from '@dark-star/graphics';
 
 import { Damage } from '../combat/damage.component';
 import { FireRate } from '../combat/fire-rate.component';
 import { Range } from '../combat/range.component';
-import { MatchPhase, MatchState } from '../core/match-state.component';
+import { MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
 import { Gold } from '../economy/gold.component';
 import { toLinear } from '../scene/color';
@@ -16,18 +16,33 @@ import { TowerLevel } from './tower-level.component';
 import { TOWER_LEVELS } from './tower-levels';
 import { UpgradeRequested } from './upgrade-requested.event';
 
+const turrets = entityLookup(
+	write(TowerLevel),
+	write(Damage),
+	write(Range),
+	write(FireRate),
+	write(Tint)
+);
+
+/** Only a selected turret with an upgrade rank can spend gold on the next level. */
 export const upgradeTower = system(
-	[World, write(UpgradeRequested), read(SelectedTower), read(MatchState), write(Gold), write(BuildResult)],
-	(world, requests, selected, match, gold, result) => {
+	[
+		turrets,
+		write(UpgradeRequested),
+		read(SelectedTower),
+		read(MatchState),
+		write(Gold),
+		write(BuildResult)
+	],
+	(towers, requests, selected, match, gold, result) => {
 		if (requests.count === 0) {
 			return;
 		}
-		const { registry } = world;
 		requests.each(({ tower }) => {
-			if (!simulating(match) || match.phase === MatchPhase.Stress || tower === NIL_ID || selected.id !== tower) {
+			if (!simulating(match) || tower === NIL_ID || selected.id !== tower) {
 				return;
 			}
-			const level = registry.getComponent(tower, TowerLevel);
+			const level = towers.get(tower, TowerLevel);
 			if (!level) {
 				return;
 			}
@@ -37,12 +52,14 @@ export const upgradeTower = system(
 			}
 
 			const [red, green, blue] = next.tint;
-			registry.setComponent(tower, Damage, { value: next.damage });
-			registry.setComponent(tower, Range, { value: next.range });
-			registry.setComponent(tower, FireRate, { shotsPerSecond: next.shotsPerSecond });
-			registry.setComponent(tower, Tint, {
-				r: toLinear(red), g: toLinear(green), b: toLinear(blue), a: 1
-			});
+			towers.get(tower, Damage)!.value = next.damage;
+			towers.get(tower, Range)!.value = next.range;
+			towers.get(tower, FireRate)!.shotsPerSecond = next.shotsPerSecond;
+			const tint = towers.get(tower, Tint)!;
+			tint.r = toLinear(red);
+			tint.g = toLinear(green);
+			tint.b = toLinear(blue);
+			tint.a = 1;
 			level.rank++;
 			gold.value -= next.cost;
 			result.status = Purchase.Upgraded;
@@ -50,4 +67,5 @@ export const upgradeTower = system(
 		requests.clear();
 	}
 )
-	.after(placeTower);
+	.after(placeTower)
+	.forceOnMainThread();

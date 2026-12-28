@@ -500,7 +500,7 @@ For short views through dense foliage, a single map keeps the same shadow texel 
 
 All cascades share the same depth range along the light direction. This keeps a tall tree in range as its shadow passes from a distant map to a nearby one. Each map still covers its own section of the view, so nearby shadows retain more detail.
 
-Each cascade checks the camera's render layers and searches toward the light for casters outside the camera view. With a spatial index, the renderer submits these frustums alongside the camera queries. It skips a caster when the model's oriented box projects entirely outside the area that can receive its shadow.
+Each cascade checks the camera's render layers and searches toward the light for casters outside the camera view. With a spatial index, the renderer submits these frustums alongside the camera queries. It checks each model's oriented box against the area that can receive its shadow, with a small margin around stationary scenery.
 
 Each cascade chooses a caster's level of detail independently of the visible mesh. Projected LODs use the caster's diameter in shadow texels. For distance LODs, a perspective camera uses the distance where one screen pixel covers the same width as one shadow texel. An orthographic camera uses the midpoint of the cascade's depth range. This keeps the shadow of a stationary tree stable when its visible mesh crosses a distance threshold.
 
@@ -508,7 +508,9 @@ Opaque and alpha-masked surfaces cast shadows. During glTF loading, the renderer
 
 Blended surfaces do not cast shadows. Other light sources, ambient illumination and emissive materials remain visible in shadow.
 
-A stationary view can reuse its maps while the light and casters stay still. Mark fixed casters with `SpatialStatic` to let the renderer cache their depth separately when moving casters share a cascade. A mixed cascade can use one additional depth layer. At four bytes per texel, the primary maps alone take about 1, 8, 48, or 256 MiB per camera from Low through Ultra.
+Mark stationary casters with `SpatialStatic` from `@dark-star/spatial`. As the camera moves, each cascade keeps its light projection while the visible receivers and their filter taps still fit. The renderer adds newly exposed casters to the existing depth map. Moving beyond that coverage, turning the light or editing a fixed caster can require a full redraw.
+
+Moving and animated casters draw over the stationary shadows so their previous silhouettes disappear when they move. A mixed cascade can use one additional depth layer to preserve the stationary shadows. At four bytes per texel, the primary maps alone take about 1, 8, 48, or 256 MiB per camera from Low through Ultra.
 
 ## Backends and models
 

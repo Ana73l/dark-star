@@ -1,81 +1,91 @@
 import { Entity, EntityCommands, Time, query, read, system, write } from '@dark-star/ecs';
 
 import { Enemy } from '../combat/enemy.tag';
+import { Battlefield } from '../config/battlefield.resource';
 import { BaseHealth } from '../core/base-health.component';
 import { MatchPhase, MatchState } from '../core/match-state.component';
-import { BattlefieldMeshes } from '../scene/battlefield-meshes.singleton';
+import { simulating } from '../core/simulating';
+import { EnemyPrefab, enemyFields, setEnemyModel } from '../prefabs/enemy.prefab';
+import { CreatureModels } from '../scene/creature-models.resource';
 
 import { applyGoalDamage } from './apply-goal-damage.system';
-import { WaveConfig } from './wave-config.component';
-import { ENEMY_HEALTH, EnemyPrefab, enemyFields } from './enemy';
-import { CAMPAIGN_LANES, ENEMY_SPEED, getPath, PATH_COUNT } from './path-data';
-import { NEXT_WAVE_DELAY, WAVES } from './waves';
+import { getPath } from './path-data';
+import { WaveState } from './wave-state.component';
 
 const enemies = query().with(Enemy).select(Entity);
 
+/**
+ * Advance the wave clock once per tick and distribute each batch across its assigned lanes.
+ * The next countdown starts only after the last enemy leaves the battlefield.
+ */
 export const spawnWave = system(
-	[write(WaveConfig), write(MatchState), read(Time), read(BaseHealth), EntityCommands, enemies, read(BattlefieldMeshes)],
-	(config, match, time, base, commands, activeEnemies, meshes) => {
-		if (match.paused || match.phase === MatchPhase.Victory || match.phase === MatchPhase.Defeat) {
+	[
+		read(Battlefield),
+		write(WaveState),
+		write(MatchState),
+		read(Time),
+		read(BaseHealth),
+		EntityCommands,
+		enemies,
+		read(CreatureModels)
+	],
+	(battlefield, state, match, time, base, commands, activeEnemies, models) => {
+		if (!simulating(match)) {
 			return;
 		}
-		if (base.current === 0 && match.phase !== MatchPhase.Stress) {
+		if (base.current === 0 && battlefield.loseOnBreach) {
 			match.phase = MatchPhase.Defeat;
 			return;
 		}
+
+		const wave = battlefield.waves[state.index];
 		if (match.phase === MatchPhase.Preparation) {
-			config.countdown = Math.max(0, config.countdown - time.deltaSeconds);
-			if (config.countdown > 0) {
+			state.countdown = Math.max(0, state.countdown - time.deltaSeconds);
+			if (state.countdown > 0) {
 				return;
 			}
-			const wave = WAVES[config.waveId++];
-			config.remaining = wave.count;
-			config.spawnRate = wave.rate;
-			config.nextPath = 0;
-			config.spawnAccumulator = 1 / wave.rate;
+			// Release the first enemy as soon as the countdown expires.
+			state.spawnAccumulator = 1;
 			match.phase = MatchPhase.Assault;
 		}
 
-		const stress = match.phase === MatchPhase.Stress;
-		if (!stress && config.remaining === 0) {
+		if (state.remaining === 0) {
 			for (const [count] of activeEnemies) {
 				if (count > 0) {
 					return;
 				}
 			}
-			if (config.waveId === WAVES.length) {
+
+			const next = battlefield.waves[state.index + 1];
+			if (!next) {
 				match.phase = MatchPhase.Victory;
-			} else {
-				config.countdown = NEXT_WAVE_DELAY;
-				match.phase = MatchPhase.Preparation;
+				return;
 			}
+
+			state.index++;
+			state.remaining = next.count;
+			state.countdown = next.delay;
+			state.spawned = 0;
+			state.spawnAccumulator = 0;
+			match.phase = MatchPhase.Preparation;
 			return;
 		}
 
-		const elapsed = config.spawnAccumulator + time.deltaSeconds;
-		const available = Math.floor(elapsed * config.spawnRate);
-		const count = stress ? available : Math.min(config.remaining, available);
-		config.spawnAccumulator = elapsed - count / config.spawnRate;
+		const available = state.spawnAccumulator + time.deltaSeconds * wave.rate;
+		const count = Math.min(state.remaining, Math.floor(available));
+		state.spawnAccumulator = available - count;
 		if (count === 0) {
 			return;
 		}
 
-		const wave = WAVES[config.waveId - 1];
-		const lanes = stress ? PATH_COUNT : wave.lanes;
-		const first = config.nextPath;
-		const maxHealth = stress ? ENEMY_HEALTH : wave.health;
-		const moveSpeed = stress ? ENEMY_SPEED : wave.speed;
-		config.nextPath = (first + count) % lanes;
-		if (!stress) {
-			config.remaining -= count;
-		}
+		const first = state.spawned;
+		state.spawned += count;
+		state.remaining -= count;
 		commands.spawn(count, EnemyPrefab, enemyFields, (
-			position, rotation, speed, health, reward, path, progress, waypoint, mesh, index
+			position, rotation, speed, health, reward, path, progress, waypoint, mesh, animation, index
 		) => {
-			const offset = (first + index) % lanes;
-			const lane = stress ? offset : PATH_COUNT + Math.floor((CAMPAIGN_LANES - lanes) / 2) + offset;
-			const { waypoints } = getPath(lane);
-			const [from, to] = waypoints;
+			const lane = wave.firstPath + (first + index) % wave.lanes;
+			const [from, to] = getPath(lane).waypoints;
 			position.x = from.x;
 			position.y = from.y;
 			position.z = from.z;
@@ -83,13 +93,13 @@ export const spawnWave = system(
 			rotation.y = to.rotation.y;
 			rotation.z = to.rotation.z;
 			rotation.w = to.rotation.w;
-			speed.value = moveSpeed;
-			health.current = health.max = maxHealth;
-			reward.value = stress ? 2 : 9;
+			speed.value = wave.speed;
+			health.current = health.max = wave.health;
+			reward.value = wave.reward;
 			path.value = lane;
 			progress.value = 0;
 			waypoint.value = 1;
-			mesh.asset = meshes.enemy;
+			setEnemyModel(mesh, animation, models, wave, first + index);
 		});
 	}
 )

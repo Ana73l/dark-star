@@ -10,8 +10,8 @@ import {
 	SECTOR_NAMES
 } from '../enemy-ai/path-data';
 import type { PathWaypoint } from '../enemy-ai/path-data';
+import { BUILD_CELL_SIZE } from '../terrain/build-cells';
 import {
-	BUILD_CELL_SIZE,
 	CAMPAIGN_AREA,
 	CAMPAIGN_ROAD_ELEVATION,
 	CAMPAIGN_ROAD_HALF_CELLS,
@@ -400,34 +400,6 @@ export const createTurretMesh = (): GeometryDescriptor => {
 	mesh.box(-2, 2.3, -0.35, 4, 4.6, 1.65, [0.78, 0.83, 0.83]);
 	mesh.box(-0.55, MUZZLE_LENGTH, -0.45, 1.1, MUZZLE_LENGTH - 1.2, 0.45, [0.99, 0.67, 0.26]);
 	mesh.box(-0.75, MUZZLE_LENGTH, -0.55, 1.5, 1.1, 0.55, [0.88, 0.44, 0.17]);
-
-	return mesh.build();
-};
-
-/**
- * Builds a low-poly enemy for the close camera.
- *
- * @returns Mesh geometry with linear vertex colors.
- */
-export const createEnemyMesh = (): GeometryDescriptor => {
-	const mesh = new BattlefieldGeometry(MODEL_SHADE);
-	mesh.box(-0.73, 1.25, -0.89, 1.46, 2.5, -0.04, [0.26, 0.68, 0.37]);
-	mesh.box(-0.51, 0.55, -0.04, 1.02, 1.34, 0.6, [0.56, 0.91, 0.38]);
-	mesh.box(-0.25, 1.19, 0.03, 0.5, 0.76, 0.28, [0.86, 0.98, 0.56]);
-
-	return mesh.build();
-};
-
-/** Builds a two-triangle enemy silhouette with its nose along local positive Z. */
-export const createDistantEnemyMesh = (): GeometryDescriptor => {
-	const mesh = new BattlefieldGeometry();
-	mesh.quad(
-		[-0.33, 0, 1.25],
-		[0.33, 0, 1.25],
-		[0.86, 0, -1.2],
-		[-0.86, 0, -1.2],
-		[0.44, 0.9, 0.37]
-	);
 
 	return mesh.build();
 };

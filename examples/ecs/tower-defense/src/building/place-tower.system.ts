@@ -1,9 +1,10 @@
-import { World, read, system, write } from '@dark-star/ecs';
+import { NIL_ID, World, read, system, write } from '@dark-star/ecs';
 import { Position3 } from '@dark-star/transforms3';
 
-import { MatchPhase, MatchState } from '../core/match-state.component';
+import { MatchState } from '../core/match-state.component';
+import { simulating } from '../core/simulating';
 import { Gold } from '../economy/gold.component';
-import { cellCenter } from '../terrain/campaign-terrain';
+import { cellCenter } from '../terrain/build-cells';
 import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
 
 import { BuildGrid, CellStatus } from './build-grid';
@@ -12,7 +13,7 @@ import { BuildPad } from './build-pad.tag';
 import { BuildPreview } from './build-preview.component';
 import { BuildResult, Purchase } from './build-result.component';
 import { selectPlacement } from './select-placement.system';
-import { createTower } from './tower';
+import { createTower, createUpgradeableTower } from './tower';
 import { TOWER_COST } from './tower-levels';
 
 export const placeTower = system(
@@ -28,17 +29,13 @@ export const placeTower = system(
 	(main, requests, gold, result, match, grid, preview) => {
 		const { registry } = main;
 		requests.each(({ column, row, pad }) => {
-			if (
-				match.paused ||
-				match.phase === MatchPhase.Victory ||
-				match.phase === MatchPhase.Defeat
-			) {
+			if (!simulating(match)) {
 				result.status = Purchase.Paused;
 				return;
 			}
 
-			const stress = match.phase === MatchPhase.Stress;
-			const cell = stress
+			const onPad = pad !== NIL_ID;
+			const cell = onPad
 				? registry.hasComponent(pad, BuildPad)
 					? CellStatus.Open
 					: CellStatus.Occupied
@@ -52,12 +49,12 @@ export const placeTower = system(
 				return;
 			}
 
-			if (stress) {
+			if (onPad) {
 				const { x, y, z } = registry.getComponent(pad, Position3)!;
 				createTower(main, x, y, z, Math.PI / 2);
 				registry.destroyEntity(pad);
 			} else {
-				const tower = createTower(
+				const tower = createUpgradeableTower(
 					main,
 					cellCenter(column),
 					DEFENSE_HEIGHT,

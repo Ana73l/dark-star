@@ -1,30 +1,38 @@
 import { AssetStatus } from '@dark-star/assets';
 import { Assets } from '@dark-star/assets/ecs';
 import { Entity, EntityCommands, Startup, query, read, system, write } from '@dark-star/ecs';
-import { ActiveCamera, CameraUp, Mesh, OrbitCamera3, PerspectiveCamera3, Tint } from '@dark-star/graphics';
-import { CameraProjection3 } from '@dark-star/render';
+import { ActiveCamera, Animation, CameraUp, Mesh, OrbitCamera3, PerspectiveCamera3, Tint } from '@dark-star/graphics';
+import { AnimationClips, CameraProjection3 } from '@dark-star/render';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 import { expect, it } from 'vitest';
 
 import { createShowcase } from '../src/bootstrap';
 import { BuildGrid, CellStatus } from '../src/building/build-grid';
+import { BuildPad } from '../src/building/build-pad.tag';
 import { BuildPreview } from '../src/building/build-preview.component';
 import { BuildResult } from '../src/building/build-result.component';
 import { SelectedTower } from '../src/building/selected-tower.component';
+import { TowerLevel } from '../src/building/tower-level.component';
 import { TURRET_HEIGHT } from '../src/building/tower';
 import { Enemy } from '../src/combat/enemy.tag';
-import { WaveConfig } from '../src/enemy-ai/wave-config.component';
+import { Turret } from '../src/combat/turret.component';
+import { campaign } from '../src/config/campaign';
+import { Creature } from '../src/config/creatures';
+import { WaveState } from '../src/enemy-ai/wave-state.component';
 import { ScenePhase } from '../src/phases';
 import { loadBattlefieldMeshes } from '../src/scene/battlefield-assets';
 import { BattlefieldMeshes } from '../src/scene/battlefield-meshes.singleton';
 import { pointAtElevation } from '../src/scene/camera';
 import { CameraAction, CameraInput } from '../src/scene/camera-input.event';
+import { CreatureModels } from '../src/scene/creature-models.resource';
 import { Impact } from '../src/scene/impact.component';
-import { PlacementCursor, PlacementGrid } from '../src/scene/overlay.system';
-import { cellCenter } from '../src/terrain/campaign-terrain';
+import { PlacementCursor, PlacementGrid } from '../src/scene/placement.tag';
+import { cellCenter } from '../src/terrain/build-cells';
 import { DEFENSE_HEIGHT } from '../src/terrain/defense-terrain';
 
-it('uses world-local asset IDs for the terrain, wave spawns and both levels of enemy detail', async () => {
+import './local-models';
+
+it('uses world-local asset IDs for the terrain, creatures and their movement clips', async () => {
 	const { builder, renderer } = createShowcase();
 	let unrelated = 0;
 	const reserveAsset = system([write(Assets)], (assets) => {
@@ -41,11 +49,17 @@ it('uses world-local asset IDs for the terrain, wave spawns and both levels of e
 
 	expect(unrelated).toBeGreaterThan(0);
 	expect(ids.terrain).toBeGreaterThan(unrelated);
-	expect(ids.enemy).not.toBe(ids.distantEnemy);
+	const creatures = world.resources.get(CreatureModels);
+	const clips = world.resources.get(AnimationClips);
+	expect(new Set(creatures.map(model => model.asset)).size).toBe(Object.keys(Creature).length);
+	const blob = creatures[Creature.GreenBlob];
+	expect(assets.status(blob.asset)).toBe(AssetStatus.Ready);
+	expect(assets.status(blob.clips.move)).toBe(AssetStatus.Ready);
+	expect(clips.owner(blob.clips.move)).toBe(blob.asset);
+	expect(clips.duration(blob.clips.move)).toBeGreaterThan(0);
+	expect(assets.status(creatures[Creature.Orc].asset)).toBe(AssetStatus.Unloaded);
 	for (const id of [
 		ids.terrain,
-		ids.enemy,
-		ids.distantEnemy,
 		ids.towerBase,
 		ids.turret,
 		ids.impact,
@@ -54,17 +68,18 @@ it('uses world-local asset IDs for the terrain, wave spawns and both levels of e
 		expect(assets.status(id)).toBe(AssetStatus.Ready);
 	}
 	expect(ids.pad).toBe(0);
-	write(WaveConfig).resolve(world).countdown = 0;
+	write(WaveState).resolve(world).countdown = 0;
 	await world.tick(1 / 60);
 
-	const enemies = query().with(Enemy, Mesh).select(read(Mesh)).resolve(world);
-	const models: number[] = [];
-	enemies.each((mesh) => {
-		models.push(mesh.asset);
-	});
-	expect(models).toEqual([ids.enemy]);
+	const enemies = query().with(Enemy, Mesh, Animation).select(read(Mesh), read(Animation)).resolve(world);
+	const [count, meshes, animations] = [...enemies][0];
+	expect(count).toBe(1);
+	expect(meshes.asset[0]).toBe(blob.asset);
+	expect(animations.activeClip[0]).toBe(blob.clips.move);
+	expect(animations.speed[0]).toBeGreaterThan(0);
+	expect(animations.loop[0]).toBeTruthy();
 	// Without a canvas the renderer still installs its loaders, but submits no draws.
-	expect(renderer.stats(world).countInstances(ids.enemy)).toBe(0);
+	expect(renderer.stats(world).countInstances(blob.asset)).toBe(0);
 });
 
 it('publishes late gameplay commands to scene systems before the automatic tick-end commit', async () => {
@@ -144,6 +159,40 @@ it('picks the same XZ cell at platform and turret heights after orbiting and pan
 	write(BuildResult).resolve(world).mode = 0;
 	await click(DEFENSE_HEIGHT + TURRET_HEIGHT);
 	expect(read(SelectedTower).resolve(world).id).toBe(tower);
+});
+
+it('picks a pad on the campaign map even when the build grid is enabled', async () => {
+	const site = { x: campaign.camera.overview.x, z: campaign.camera.overview.z };
+	const { builder } = createShowcase({ preset: { ...campaign, pads: [site] } });
+	await using world = await builder.useThreads(1).build();
+	await world.tick(1 / 60);
+
+	const pads = query().with(BuildPad).select(Entity).resolve(world);
+	const pad = [...pads][0][1][0];
+	const models = read(BattlefieldMeshes).resolve(world);
+	expect(models.buildGrid).toBeGreaterThan(0);
+	expect(models.pad).toBeGreaterThan(0);
+	expect(world.registry.getComponent(pad, Mesh)?.asset).toBe(models.pad);
+
+	const cameras = query().with(ActiveCamera).select(Entity).resolve(world);
+	const camera = [...cameras][0][1][0];
+	const aspect = 16 / 9;
+	const view = new CameraProjection3().set(
+		world.registry.getComponent(camera, Position3)!,
+		world.registry.getComponent(camera, Rotation3)!,
+		world.registry.getComponent(camera, PerspectiveCamera3)!,
+		aspect
+	);
+	const { x, y } = view.project(site.x, DEFENSE_HEIGHT, site.z)!;
+	write(BuildResult).resolve(world).mode = 1;
+	await world.execute([write(CameraInput)], (inputs) => {
+		inputs.emit({ action: CameraAction.Click, x, y, aspect, height: 720 });
+	});
+	await world.tick(1 / 60);
+
+	expect(world.registry.exists(pad)).toBe(false);
+	const turrets = query().with(Turret).without(TowerLevel).select(Entity).resolve(world);
+	expect([...turrets][0][0]).toBe(1);
 });
 
 it('keeps the active camera, impact quads and placement overlay in sync with the current tick', async () => {

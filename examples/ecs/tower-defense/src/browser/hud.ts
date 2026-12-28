@@ -7,20 +7,21 @@ import { BuildResult, Purchase } from '../building/build-result.component';
 import { SelectedTower } from '../building/selected-tower.component';
 import { TowerLevel } from '../building/tower-level.component';
 import { TOWER_COST, TOWER_LEVELS } from '../building/tower-levels';
+import type { CameraLayout } from '../config/battlefield';
+import { Battlefield } from '../config/battlefield.resource';
+import { creatures } from '../config/creatures';
 import { BaseHealth } from '../core/base-health.component';
 import { MatchPhase, MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
 import { Gold } from '../economy/gold.component';
-import { WaveConfig } from '../enemy-ai/wave-config.component';
-import { SECTOR_NAMES } from '../enemy-ai/path-data';
-import { FIRST_WAVE_DELAY, NEXT_WAVE_DELAY, WAVES } from '../enemy-ai/waves';
+import { WaveState } from '../enemy-ai/wave-state.component';
 import { isOverview } from '../scene/camera';
 import { CameraControls } from '../scene/camera-controls.component';
-import { CAMPAIGN_SECTOR } from '../terrain/campaign-terrain';
 
 import { BrowserControls } from './input';
 
 const activeCamera = query().with(ActiveCamera, CameraControls).select(read(CameraControls));
+
 const buildMessages: Record<number, string> = {
 	[Purchase.Built]: 'Cannon built.',
 	[Purchase.Upgraded]: 'Cannon upgraded.',
@@ -95,12 +96,16 @@ export const getHudControls = () => {
 };
 
 /** Configure the static controls once while the match is starting. */
-export const bindHud = (controls: ReturnType<typeof getHudControls>, stress: boolean, signal: AbortSignal) => {
+export const bindHud = (
+	controls: ReturnType<typeof getHudControls>,
+	camera: CameraLayout,
+	signal: AbortSignal
+) => {
 	const { sector, overview, restart } = controls;
-	sector.replaceChildren(...SECTOR_NAMES.map((name, index) => new Option(name, String(index))));
-	sector.value = String(CAMPAIGN_SECTOR);
-	sector.disabled = !stress;
-	element('sector-control').hidden = !stress;
+	sector.replaceChildren(...camera.sectors.map(({ name }, index) => new Option(name, String(index))));
+	sector.value = String(camera.initialSector);
+	sector.disabled = camera.sectors.length < 2;
+	element('sector-control').hidden = sector.disabled;
 	overview.disabled = false;
 	text(element('build-cost'), `${TOWER_COST} gold`);
 	restart.addEventListener('click', () => location.reload(), { signal });
@@ -115,7 +120,8 @@ export const createHudUpdate = () => system(
 		read(BrowserControls),
 		read(BaseHealth),
 		read(Gold),
-		read(WaveConfig),
+		read(Battlefield),
+		read(WaveState),
 		read(MatchState),
 		read(BuildResult),
 		read(BuildPreview),
@@ -123,7 +129,7 @@ export const createHudUpdate = () => system(
 		activeCamera,
 		entityLookup(read(TowerLevel))
 	],
-	(input, base, gold, wave, match, purchase, preview, selected, cameras, towers) => {
+	(input, base, gold, battlefield, wave, match, purchase, preview, selected, cameras, towers) => {
 		const hud = input.hud;
 		if (!hud) {
 			return;
@@ -134,13 +140,14 @@ export const createHudUpdate = () => system(
 			restart, goldText, integrity, health, feedback, towerPanel, levelDisplay,
 			damageDisplay, rangeDisplay, rateDisplay
 		} = hud;
-		const stress = match.phase === MatchPhase.Stress;
+		const { name, waves } = battlefield;
 		const ended = match.phase === MatchPhase.Victory || match.phase === MatchPhase.Defeat;
 		const preparing = match.phase === MatchPhase.Preparation;
 		const playing = simulating(match);
 		const placing = !!purchase.mode && playing;
 		disable(pause, ended);
-		disable(build, !playing);
+		const canBuild = !!battlefield.buildArea || battlefield.pads.length > 0;
+		disable(build, !playing || !canBuild);
 		text(pause, match.paused ? 'Resume' : 'Pause');
 		if (build.ariaPressed !== String(placing)) {
 			build.ariaPressed = String(placing);
@@ -151,15 +158,16 @@ export const createHudUpdate = () => system(
 			if (sector.value !== value) {
 				sector.value = value;
 			}
-			text(overview, isOverview(controls.zoom, stress) ? 'Return to battlefield' : 'Overview');
+			text(overview, isOverview(controls) ? 'Return to battlefield' : 'Overview');
 		});
 
-		const waveNumber = wave.waveId + (preparing ? 1 : 0);
-		text(waveLabel, stress ? 'Stress test' : `Ironwood · Wave ${waveNumber} of ${WAVES.length}`);
+		const formation = waves[wave.index].creatures;
+		const label = formation.length === 1 ? creatures[formation[0]].name : name;
+		text(waveLabel, waves.length === 1 ? name : `${label} · Wave ${wave.index + 1} of ${waves.length}`);
 		hide(countdown, !preparing);
 		hide(restart, !ended);
 		if (preparing) {
-			countdown.max = wave.waveId === 0 ? FIRST_WAVE_DELAY : NEXT_WAVE_DELAY;
+			countdown.max = waves[wave.index].delay;
 			countdown.value = wave.countdown;
 		}
 		if (ended) {
@@ -169,7 +177,7 @@ export const createHudUpdate = () => system(
 		} else if (preparing) {
 			text(mission, `Next wave in ${Math.ceil(wave.countdown)}s`);
 		} else {
-			text(mission, stress ? 'Battlefield stress test' : 'Assault underway');
+			text(mission, battlefield.objective);
 		}
 
 		text(goldText, gold.value.toLocaleString());
@@ -182,9 +190,9 @@ export const createHudUpdate = () => system(
 		}
 		const placement = purchase.mode
 			? placementHints[preview.cell] ||
-			  (stress ? buildMessages[Purchase.ChoosePad] : buildMessages[Purchase.Blocked])
+			  (battlefield.buildArea ? buildMessages[Purchase.Blocked] : buildMessages[Purchase.ChoosePad])
 			: '';
-		const hint = preparing && wave.waveId === 0 ? 'Build cannons before the first wave.' : '';
+		const hint = canBuild && preparing && wave.index === 0 ? 'Build cannons before the first wave.' : '';
 		text(feedback, ended ? '' : buildMessages[purchase.status] || placement || hint);
 
 		const level = selected.id === NIL_ID ? null : towers.get(selected.id, TowerLevel);

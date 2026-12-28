@@ -13,6 +13,7 @@ coverage/
 playwright-report/
 test-results/
 /apps/docs/.astro/
+/apps/docs/public/demos/
 /apps/docs/src/content/docs/api/
 /apps/docs/src/content/docs/guides/
 

@@ -1,4 +1,4 @@
-import { NIL_ID, query, read, system, tag, write } from '@dark-star/ecs';
+import { NIL_ID, query, read, system, write } from '@dark-star/ecs';
 import { Mesh, Tint } from '@dark-star/graphics';
 import { Position3 } from '@dark-star/transforms3';
 
@@ -7,16 +7,14 @@ import { BuildPreview } from '../building/build-preview.component';
 import { BuildResult } from '../building/build-result.component';
 import { SelectedTower } from '../building/selected-tower.component';
 import { MatchPhase, MatchState } from '../core/match-state.component';
-import { cellCenter } from '../terrain/campaign-terrain';
+import { cellCenter } from '../terrain/build-cells';
 import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
 
 import { BattlefieldMeshes } from './battlefield-meshes.singleton';
 import { isOverview } from './camera';
 import { toLinear } from './color';
 import { CameraControls } from './camera-controls.component';
-
-export const PlacementGrid = tag();
-export const PlacementCursor = tag();
+import { PlacementCursor, PlacementGrid } from './placement.tag';
 
 const cameras = query().with(CameraControls).select(read(CameraControls));
 const grids = query().with(PlacementGrid, Mesh).select(write(Mesh));
@@ -28,7 +26,7 @@ const available = [toLinear(0.22), 1, toLinear(0.46)];
 const occupied = [1, toLinear(0.23), toLinear(0.19)];
 const selection = [1, toLinear(0.78), toLinear(0.34)];
 
-/** Keep the two campaign overlays alive and clear their mesh IDs while hidden. */
+/** Keep the two placement overlays alive and clear their mesh IDs while hidden. */
 export const updatePlacement = system(
 	[
 		cameras,
@@ -41,14 +39,10 @@ export const updatePlacement = system(
 		read(SelectedTower)
 	],
 	(cameras, grids, cursors, meshes, match, build, preview, selected) => {
-		if (match.phase === MatchPhase.Stress) {
-			return;
-		}
-
 		const active = match.phase === MatchPhase.Preparation || match.phase === MatchPhase.Assault;
 		cameras.each((controls) => {
 			const showGrid =
-				active && !!build.mode && !match.paused && !isOverview(controls.zoom, false);
+				active && !!build.mode && !match.paused && !isOverview(controls);
 			grids.each((mesh) => {
 				mesh.asset = showGrid ? meshes.buildGrid : 0;
 			});

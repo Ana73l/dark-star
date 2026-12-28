@@ -1,6 +1,6 @@
 # Documentation site
 
-Readers can move from a task in the Guide to a method in the API Reference or an explanation in Architecture. Astro Starlight builds all three sections into one GitHub Pages site.
+The Starlight site publishes the Guide, playable Examples, Plugins, supporting libraries, API Reference and Architecture on GitHub Pages.
 
 ## Run locally
 
@@ -11,6 +11,16 @@ pnpm docs:dev
 ```
 
 To check the published layout locally, run `pnpm docs:build` to generate the static site in `apps/docs/dist`, then run `pnpm docs:preview`. Open the URL printed by Astro, including the `/dark-star/` path.
+
+## Publish a playable example
+
+1. Put the example in `examples/ecs/<slug>/` and give its package a `build` script. Use Vite's `base: './'` so modules, models and workers resolve relative to the demo. The build should produce `dist/index.html` with one module entry.
+2. Add the title, slug, description and thumbnail alt text to [demos.mjs](demos.mjs). An optional stress-test link can launch a second mode of the same bundle.
+3. Save a 16:9 screenshot at `apps/docs/public/examples/<slug>.jpg`. The gallery derives the play URL and GitHub source folder from the slug.
+
+`pnpm docs:build` builds the listed examples and their workspace dependencies. It stages the production files in the generated `apps/docs/public/demos/` directory, which Astro copies into the Pages artifact. Keep hand-authored files outside this directory. `pnpm docs:dev` reuses existing example builds at startup. After changing a game, rebuild it and restart the docs server.
+
+Each demo runs in its own tab. On GitHub Pages, the [service worker](demo-support/isolation-worker.js) adds cross-origin isolation headers to demo pages and their workers. The first launch may reload once before the game starts. If registration is unavailable, the ECS falls back to one thread. Keep assets on the same origin or serve them with compatible cross-origin headers.
 
 ## Edit content
 

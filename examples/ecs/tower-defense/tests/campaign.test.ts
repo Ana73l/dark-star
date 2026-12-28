@@ -21,6 +21,8 @@ import { Health } from '../src/combat/health.component';
 import { Range } from '../src/combat/range.component';
 import { Target } from '../src/combat/target.component';
 import { Turret } from '../src/combat/turret.component';
+import { campaign } from '../src/config/campaign';
+import { stressTest } from '../src/config/stress';
 import { BaseHealth } from '../src/core/base-health.component';
 import { MatchPhase, MatchState } from '../src/core/match-state.component';
 import { PauseRequested } from '../src/core/pause-requested.event';
@@ -28,29 +30,30 @@ import { Gold } from '../src/economy/gold.component';
 import { Reward } from '../src/economy/reward.component';
 import { PathId } from '../src/enemy-ai/path-id.component';
 import { ReachedGoal } from '../src/enemy-ai/reached-goal.tag';
-import { WaveConfig } from '../src/enemy-ai/wave-config.component';
+import { WaveState } from '../src/enemy-ai/wave-state.component';
 import { WaypointIndex } from '../src/enemy-ai/waypoint-index.component';
 import { getPath, getRoad, LANES_PER_ROAD } from '../src/enemy-ai/path-data';
-import { NEXT_WAVE_DELAY } from '../src/enemy-ai/waves';
 import { MoveSpeed } from '../src/movement/move-speed.component';
 import { Lifetime } from '../src/projectiles/lifetime.component';
 import { Projectile } from '../src/projectiles/projectile.tag';
 import { BattlefieldMeshes } from '../src/scene/battlefield-meshes.singleton';
 import { Impact } from '../src/scene/impact.component';
-import { cellCenter } from '../src/terrain/campaign-terrain';
+import { cellCenter } from '../src/terrain/build-cells';
 import { DEFENSE_HEIGHT } from '../src/terrain/defense-terrain';
+
+import './local-models';
 
 const STEP = 1 / 64;
 
 it('seeds the stress preset and its world-local models before the first tick', async () => {
-	const { builder } = createShowcase({ stressEnemies: 32 });
+	const { builder } = createShowcase({ preset: stressTest(32) });
 	await using world = await builder.useThreads(1).build();
 	const enemies = query().with(Enemy).select(Entity).resolve(world);
 	const meshes = read(BattlefieldMeshes).resolve(world);
-	expect(read(MatchState).resolve(world).phase).toBe(MatchPhase.Stress);
+	expect(read(MatchState).resolve(world).phase).toBe(MatchPhase.Assault);
 	expect(read(Gold).resolve(world).value).toBe(1200);
 	expect(read(BaseHealth).resolve(world).current).toBe(200_000);
-	expect(read(WaveConfig).resolve(world).spawnRate).toBeGreaterThan(0);
+	expect(read(WaveState).resolve(world).remaining).toBe(Infinity);
 	expect(meshes.pad).toBeGreaterThan(0);
 	expect(meshes.buildGrid).toBe(0);
 	expect([...enemies].reduce((total, [count]) => total + count, 0)).toBe(32);
@@ -77,7 +80,7 @@ it('uses the world tick delta for the wave countdown and respects pause', async 
 	const world = await createGame().useThreads(1).build();
 	try {
 		const match = write(MatchState).resolve(world);
-		const wave = write(WaveConfig).resolve(world);
+		const wave = write(WaveState).resolve(world);
 		const enemies = query().with(Enemy).select(Entity).resolve(world);
 		wave.countdown = 2 * STEP;
 		match.paused = 1;
@@ -92,7 +95,7 @@ it('uses the world tick delta for the wave countdown and respects pause', async 
 		expect(match.phase).toBe(MatchPhase.Preparation);
 		await world.tick(1.5 * STEP);
 		expect(match.phase).toBe(MatchPhase.Assault);
-		expect(wave.waveId).toBe(1);
+		expect(wave.index).toBe(0);
 		expect([...enemies][0][0]).toBe(1);
 	} finally {
 		await world.dispose();
@@ -161,7 +164,7 @@ it('marks arrivals at the last waypoint and charges the base exactly once on the
 	const { registry } = world;
 	const base = read(BaseHealth).resolve(world);
 	const initialHealth = base.current;
-	write(WaveConfig).resolve(world).countdown = 0;
+	write(WaveState).resolve(world).countdown = 0;
 	await world.tick(STEP);
 	const enemies = query().with(Enemy).select(Entity).resolve(world);
 	const [, ids] = [...enemies][0];
@@ -295,12 +298,13 @@ it('lets shots travel and turrets settle during an intermission', async () => {
 		registry.setComponent(shot, Velocity3, { x: 10, y: 0, z: 0 });
 		registry.setComponent(shot, Lifetime, { seconds: 0.25 });
 		const match = write(MatchState).resolve(world);
-		const wave = write(WaveConfig).resolve(world);
+		const wave = write(WaveState).resolve(world);
 		match.phase = MatchPhase.Assault;
-		wave.waveId = 1;
+		wave.remaining = 0;
 		await world.tick(STEP);
 		expect(match.phase).toBe(MatchPhase.Preparation);
-		expect(wave.countdown).toBe(NEXT_WAVE_DELAY);
+		expect(wave.index).toBe(1);
+		expect(wave.countdown).toBe(campaign.waves[1].delay);
 		expect(2 * (rotation.y * rotation.z - rotation.w * rotation.x)).toBeCloseTo(Math.sin(turret.currentPitch));
 
 		await world.tick(2 * STEP);
@@ -356,7 +360,7 @@ it('stops fast enemies at a waypoint so they can turn on the next tick', async (
 	const world = await createGame().useThreads(1).build();
 	try {
 		const { registry } = world;
-		write(WaveConfig).resolve(world).countdown = 0;
+		write(WaveState).resolve(world).countdown = 0;
 		await world.tick(STEP);
 		const enemies = query().with(Enemy).select(Entity).resolve(world);
 		const [, ids] = [...enemies][0];
