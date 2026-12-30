@@ -17,6 +17,8 @@ p, h2, dl, dd { margin: 0; }
 
 .performance {
 	position: absolute;
+	box-sizing: border-box;
+	max-width: 32vw;
 	top: clamp(16px, 3vw, 40px);
 	left: clamp(16px, 3vw, 44px);
 	padding: 12px 15px 14px;
@@ -70,6 +72,19 @@ p, h2, dl, dd { margin: 0; }
 	border-radius: 5px;
 	background: #16201ce8;
 }
+.controls label {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	padding-left: 8px;
+	border-radius: 5px;
+	background: #16201ce8;
+}
+.controls .shadow-control {
+	padding: 6px 8px;
+	cursor: pointer;
+}
+#shadows { margin: 0; accent-color: #e1b364; cursor: pointer; }
 .controls a {
 	display: inline-block;
 	border-radius: 5px;
@@ -106,7 +121,16 @@ p, h2, dl, dd { margin: 0; }
 .action small { margin-top: 2px; color: #ffe0a0; font-weight: 500; }
 #feedback { width: fit-content; margin: 0 auto 7px; padding: 4px 8px; border-radius: 5px; background: #101813db; color: #f9e3ad; }
 #feedback:empty { visibility: hidden; }
-.camera-help { margin-top: 5px; text-align: center; color: #c6d1ce; text-shadow: 0 1px 4px #101616; font-size: .72rem; }
+.camera-help {
+	width: fit-content;
+	margin: 5px auto 0;
+	padding: 3px 8px;
+	border-radius: 5px;
+	text-align: center;
+	color: #c6d1ce;
+	background: #101813db;
+	font-size: .72rem;
+}
 .tower-panel {
 	width: min(92%, 322px);
 	box-sizing: border-box;
@@ -121,14 +145,32 @@ p, h2, dl, dd { margin: 0; }
 .tower-panel .action { width: 100%; }
 
 @media (max-width: 1000px) {
-	.mission { top: clamp(120px, 18dvh, 154px); min-width: min(220px, 90vw); }
-	.controls { max-width: min(40vw, 300px); }
+	body {
+		display: grid;
+		grid-template-columns: minmax(0, 360px) min(44vw, 300px);
+		justify-content: space-between;
+		align-items: start;
+		gap: 6px;
+		padding: 8px;
+	}
+	canvas { position: absolute; inset: 0; }
+	.performance, .mission, .controls {
+		position: relative;
+		inset: auto;
+		min-width: 0;
+		max-width: none;
+		transform: none;
+	}
+	.mission { grid-column: 1; }
+	.controls { grid-area: 1 / 2 / span 2 / 3; }
+	.controls label, .controls select { min-width: 0; }
 }
 @media (max-width: 560px) {
-	.performance { top: 10px; left: 10px; max-width: 48vw; padding: 8px; }
+	.performance { padding: 8px; }
+	.performance h1 { font-size: clamp(1rem, 5vw, 1.5rem); }
 	.performance p { font-size: .72rem; }
-	.controls { top: 10px; right: 10px; gap: 4px; }
-	.mission { top: 126px; padding: 7px 11px; }
+	.controls { gap: 4px; font-size: .78rem; }
+	.mission { padding: 7px 11px; }
 	.command-dock { bottom: 8px; }
 	.command-bar { gap: 4px; padding: 8px; }
 }

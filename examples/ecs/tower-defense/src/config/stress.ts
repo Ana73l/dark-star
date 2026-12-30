@@ -1,43 +1,65 @@
 import { assert } from '@dark-star/ecs';
+import { ShadowQuality } from '@dark-star/render';
 
 import {
-	BATTLEFIELD_DEPTH,
-	BATTLEFIELD_WIDTH,
-	getRoad,
 	offsetRoad,
 	ROAD_HALF_WIDTH,
-	SECTOR_NAMES,
+	STRESS_ROADS,
+	STRONGHOLD,
 	sectorLanes
 } from '../enemy-ai/path-data';
 import { createStressTerrainMesh } from '../scene/geometry';
+import { MEADOW_HEIGHT } from '../terrain/defense-terrain';
+import { createStressScenery } from '../terrain/stress-scenery';
 
 import type { BattlefieldPreset, BuildSite, CameraLayout, TowerSite } from './battlefield';
 import { Creature } from './creatures';
 
 export const MAX_ENEMIES = 200_000;
 const SPEED = 10;
-const SITES_PER_SEGMENT = 4;
+const SITES_PER_BANK = 44;
+const BATTERY_SPACING = 11;
+const CANNON_SLOTS = [4, 10];
+const SITE_OFFSET = ROAD_HALF_WIDTH + 11;
 
-/** Alternate batteries and empty pads along both sides of each road. */
+/**
+ * Space defenses by distance along each bank. The outside of a hairpin is
+ * much longer than the inside, so a fixed count per bend crowds the inner pads.
+ */
 const placeDefenses = () => {
 	const towers: TowerSite[] = [];
 	const pads: BuildSite[] = [];
 
-	for (let sector = 0; sector < SECTOR_NAMES.length; sector++) {
+	for (const { waypoints } of STRESS_ROADS) {
 		for (const side of [-1, 1]) {
-			const flank = offsetRoad(getRoad(sector), side * (ROAD_HALF_WIDTH + 11));
-			for (let index = 1; index < flank.length; index++) {
-				const from = flank[index - 1];
-				const to = flank[index];
-				for (let slot = 0; slot < SITES_PER_SEGMENT; slot++) {
-					const fraction = (slot + 0.5) / SITES_PER_SEGMENT;
-					const x = from.x + (to.x - from.x) * fraction;
-					const z = from.z + (to.z - from.z) * fraction;
-					if (slot === 2 && (side === 1 || index % 2 === 0)) {
-						towers.push({ x, z, yaw: side === 1 ? 0 : Math.PI });
-					} else {
-						pads.push({ x, z });
-					}
+			const bank = offsetRoad(waypoints, side * SITE_OFFSET);
+			const distances = [0];
+			for (let index = 1; index < bank.length; index++) {
+				const a = bank[index - 1];
+				const b = bank[index];
+				distances.push(distances[index - 1] + Math.hypot(b.x - a.x, b.z - a.z));
+			}
+
+			const spacing = distances[distances.length - 1] / SITES_PER_BANK;
+			let segment = 1;
+			for (let slot = 0; slot < SITES_PER_BANK; slot++) {
+				const distance = (slot + 0.5) * spacing;
+				while (distance > distances[segment]) {
+					segment++;
+				}
+
+				const a = bank[segment - 1];
+				const b = bank[segment];
+				const start = distances[segment - 1];
+				const fraction = (distance - start) / (distances[segment] - start);
+				const x = a.x + (b.x - a.x) * fraction;
+				const z = a.z + (b.z - a.z) * fraction;
+				const battery = slot % BATTERY_SPACING;
+				if (CANNON_SLOTS.includes(battery)) {
+					const yaw = Math.atan2(side * (a.z - b.z), side * (b.x - a.x));
+					towers.push({ x, z, yaw });
+				} else {
+					pads.push({ x, z });
 				}
 			}
 		}
@@ -45,31 +67,43 @@ const placeDefenses = () => {
 	return { towers, pads };
 };
 
-const INITIAL_SECTOR = 3;
-const sectors = SECTOR_NAMES.map((name, sector) => {
-	const flank = offsetRoad(getRoad(sector), 12 - ROAD_HALF_WIDTH);
-	const from = flank[3];
-	const to = flank[4];
+const sectors = STRESS_ROADS.map(({ name, waypoints: road }) => {
+	const from = road[4];
+	const to = road[5];
 
 	return {
 		name,
-		x: from.x + (to.x - from.x) * 0.23,
-		z: from.z + (to.z - from.z) * 0.23,
-		zoom: 188,
-		yaw: Math.PI / 2 - 1.34,
-		pitch: 0.96
+		x: (from.x + to.x) / 2,
+		z: (from.z + to.z) / 2,
+		zoom: 235,
+		yaw: Math.atan2(from.z - to.z, to.x - from.x) + 0.24,
+		pitch: 1.03
 	};
 });
 
+const northwestPass = STRESS_ROADS[0].waypoints;
+const [portal] = northwestPass;
+const roadside = offsetRoad(northwestPass, ROAD_HALF_WIDTH - 12);
+const southGate = {
+	name: 'South gate',
+	x: STRONGHOLD.x + STRONGHOLD.halfWidth / 2,
+	z: STRONGHOLD.z + STRONGHOLD.halfWidth + 34,
+	zoom: 270,
+	yaw: 0.38,
+	pitch: 0.82
+};
 const camera: CameraLayout = {
 	sectors: [
+		southGate,
+		{ name: 'Stronghold', x: STRONGHOLD.x, z: STRONGHOLD.z, zoom: 940, yaw: 0.21, pitch: 1.04 },
 		...sectors,
-		{ ...sectors[INITIAL_SECTOR], name: 'Roadside', zoom: 26, yaw: 1.3, pitch: 0.38 }
+		{ name: 'Northwest gate', x: portal.x + 16, z: portal.z, zoom: 250, yaw: 1.12, pitch: 0.62 },
+		{ name: 'Roadside', x: roadside[0].x + 245, z: roadside[0].z, zoom: 26, yaw: 1.3, pitch: 0.38 }
 	],
-	initialSector: INITIAL_SECTOR,
-	overview: { x: BATTLEFIELD_WIDTH / 2, z: -BATTLEFIELD_DEPTH / 2, zoom: 4000 },
+	initialSector: 0,
+	overview: { x: STRONGHOLD.x, z: STRONGHOLD.z, zoom: 5200 },
 	overviewThreshold: 1400,
-	groundHeight: 0
+	groundHeight: MEADOW_HEIGHT
 };
 
 /** Replenish the initial formation at the rate enemies would finish an undefended road. */
@@ -81,13 +115,15 @@ export const stressTest = (population = MAX_ENEMIES): BattlefieldPreset => {
 
 	return {
 		name: 'Stress test',
-		objective: 'Battlefield stress test',
+		objective: 'Defend the stronghold',
 		startingGold: 1200,
 		baseHealth: 200_000,
 		loseOnBreach: false,
 		initialEnemies: population,
 		...placeDefenses(),
 		terrain: createStressTerrainMesh,
+		scenery: createStressScenery,
+		shadows: { ...ShadowQuality.Disabled, distance: 620, mapSize: 2048 },
 		camera,
 		waves: [{
 			creatures: [

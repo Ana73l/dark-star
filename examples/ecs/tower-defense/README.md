@@ -21,9 +21,11 @@ Switching tabs or windows suspends the game. When the game regains focus, it res
 
 ## Animated waves
 
-Choose **West gate** in the **Sector** menu to watch the first wave arrive. Switch back to **Ironwood** to plan the defense. The wave label identifies the next creature during the countdown.
+Choose **West gate** in the **Sector** menu to watch enemies emerge from the portal, or **Stronghold** to see the last stretch across the bridge. Return to **Ironwood** to plan the defense. The wave label identifies the next creature during the countdown.
 
-The campaign plays one wave per entry in the [creature roster](src/config/creatures.ts), from Green Blob to Dragon Evolved. The first five waves keep their original difficulty. After that, each wave adds four more enemies and increases their health, speed and spawn rate.
+The [Ironwood map](src/terrain/ironwood.ts) combines [modular terrain and scenery](assets/README.md) with a 12-unit construction grid. Each road tile spans five cells on a side. Three lanes fit within the middle cell, leaving the grass beside the road available for cannons. The [route](src/terrain/campaign-terrain.ts) determines which tiles turn, which cells the road occupies and how enemies climb the bridge. Groves reserve the central nine cells of their tiles.
+
+The campaign plays one wave per entry in the [creature roster](src/config/creatures.ts), from Green Blob to Dragon Evolved. The first five waves have individual settings. After that, each wave adds four more enemies and increases their health, speed and spawn rate.
 
 The [local models](assets/enemies) come from [Quaternius’s Ultimate Monsters pack](https://quaternius.com/packs/ultimatemonsters.html) under [CC0](https://creativecommons.org/publicdomain/zero/1.0/), via [Poly Pizza](https://poly.pizza/bundle/x-5oyGWAmOB6) and [TK Games](https://tkgames.cz/en/asset-knihovna/balik/quaternius-ultimatemonsters/). Each GLB contains the walking, running or flying clip for its creature, with the scale, placement and materials adjusted for the battlefield.
 
@@ -38,7 +40,13 @@ Use the **Graphics** menu to choose WebGL2 or WebGPU. Both backends use `@dark-s
 - [200,000 enemies with WebGL2](http://127.0.0.1:4174/?mode=stress&renderer=webgl2&profile=1)
 - [200,000 enemies with WebGPU](http://127.0.0.1:4174/?mode=stress&renderer=webgpu&profile=1)
 
-Choose **Roadside** to see the stress preset’s five creatures together immediately. The stress preset fills 288 lanes across the 4,096 × 3,072-unit map, with towers and blue build pads on the high ground. The [playback system](src/scene/creature-playback.system.ts) gives every enemy a random starting pose, including reinforcements. It processes the opening formation in batches and then randomizes only new arrivals. Pausing freezes the creatures while the camera remains free to move.
+The stress test starts with 200,000 enemies closing in on a single castle. Two [winding roads](src/enemy-ai/path-data.ts) lead from each corner of the 4,096 × 3,072-unit map to separate gates across the moat. Each road carries 36 lanes. Enemies that breach any of the eight gates damage the same stronghold, and reinforcements keep coming even when its health reaches zero.
+
+The opening view looks down on the **South gate**. Choose **Stronghold** in the **Sector** menu to see the whole castle, or click **Overview** to trace the routes from all four corners. Click the map to inspect a bend, then select a blue pad to build a cannon. The [defenses](src/config/stress.ts) include 128 fixed cannons and 576 build pads spread along both banks of the roads.
+
+Choose **Northwest gate** to watch reinforcements arrive or **Roadside** for a close look at the five creatures. The [playback system](src/scene/creature-playback.system.ts) gives every enemy a random starting pose, including reinforcements. It processes the opening formation in batches and then randomizes only new arrivals. Pausing freezes the creatures while the camera remains free to move.
+
+Toggle **Shadows** during play to compare the same view with and without shadows from scenery and cannons. Shadows start off in the stress test and on in the campaign. Use `shadows=on` or `shadows=off` in the URL to override the default. Enemies stay out of the shadow pass in both modes.
 
 Compare sector and overview timing at the same resolution. The HUD separates simulation time from the elapsed time for visibility, instance packing, and draw submission, including waits for workers. The `profile` option adds asynchronous GPU render timing when available. Use `enemies=20000` for a smaller stress population.
 
@@ -95,6 +103,6 @@ The battlefield uses a right-handed coordinate system with **+Y up**. Build colu
 - [Path following](src/enemy-ai/follow-path.system.ts) steers enemies and queues `ReachedGoal` when they finish the last segment. The scene commit publishes the tag for the next tick, so the game can resolve arrivals without scanning every enemy a second time.
 - [Enemy targeting](src/combat/enemy-index.ts) uses one `PackedGrid3` from `@dark-star/spatial` for turrets and projectiles. After movement, the index reads enemy centers directly from `Position3`. Each enemy carries the `Point3` tag, so both range checks and projectile hits measure the full 3D distance to its center.
 - [Combat](src/combat/combat.plugin.ts) positions, aims, and rotates turrets before firing from the barrel tip. Projectile hits publish contact data for damage and impact effects. Kills publish rewards for the economy system.
-- [The asset loader](src/scene/battlefield-assets.ts) preloads the opening formation alongside the procedural scenery through `@dark-star/assets`. The `CreatureModels` resource holds each world’s model and clip IDs. Both spawn paths copy those IDs into `Mesh.asset` and `Animation.clip` on the enemy. The `BattlefieldMeshes` singleton holds IDs for terrain, defenses, projectiles and effects.
+- [The asset loader](src/scene/battlefield-assets.ts) preloads the opening formation and the selected map’s models through `@dark-star/assets`. It groups static scenery by model and spawns each group in a single batch. Both maps share the cannon models and meadow tiles. In the stress test, props switch to a simplified model when their projected diameter falls to 24 pixels or less. The `CreatureModels` resource holds each world’s model and clip IDs. Both spawn paths copy those IDs into `Mesh.asset` and `Animation.clip` on the enemy. The `BattlefieldMeshes` singleton holds IDs for terrain, defenses, projectiles and effects.
 - [Camera controls](src/scene/camera.system.ts) steer an `OrbitCamera3` with Y up. The [camera prefab](src/prefabs/camera.prefab.ts) combines the orbit and lens with the game’s controls. The controls update the orbit and zoom directly while `@dark-star/render` derives the camera transform. [Placement](src/building/select-placement.system.ts) uses `CameraProjection3` to intersect a pointer ray with the XZ plane at the height of the platform or turret.
 - [Browser controls](src/browser/input.ts) read the `@dark-star/input` mouse stream and translate it into camera and placement actions. HUD buttons and menus queue game commands for the next input update.

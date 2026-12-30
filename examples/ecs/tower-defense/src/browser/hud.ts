@@ -76,6 +76,7 @@ export const getHudControls = () => {
 		overview: element<HTMLButtonElement>('overview'),
 		sector: element<HTMLSelectElement>('sector'),
 		backendChoice: element<HTMLSelectElement>('backend'),
+		shadows: element<HTMLInputElement>('shadows'),
 		mode: element<HTMLAnchorElement>('mode'),
 		status: element('status'),
 		metrics: element('metrics'),

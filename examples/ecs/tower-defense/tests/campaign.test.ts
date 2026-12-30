@@ -1,6 +1,9 @@
 import { Entity, NIL_ID, query, read, write } from '@dark-star/ecs';
 import { Point3 } from '@dark-star/geometry3';
+import { Mesh, ShadowCaster3, ShadowReceiver3 } from '@dark-star/graphics';
 import { Acceleration3, Velocity3 } from '@dark-star/kinematics3';
+import { ShadowSettings3 } from '@dark-star/render';
+import { SpatialStatic } from '@dark-star/spatial';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 import { expect, it } from 'vitest';
 
@@ -32,7 +35,7 @@ import { PathId } from '../src/enemy-ai/path-id.component';
 import { ReachedGoal } from '../src/enemy-ai/reached-goal.tag';
 import { WaveState } from '../src/enemy-ai/wave-state.component';
 import { WaypointIndex } from '../src/enemy-ai/waypoint-index.component';
-import { getPath, getRoad, LANES_PER_ROAD } from '../src/enemy-ai/path-data';
+import { getPath, LANES_PER_ROAD, STRESS_ROADS } from '../src/enemy-ai/path-data';
 import { MoveSpeed } from '../src/movement/move-speed.component';
 import { Lifetime } from '../src/projectiles/lifetime.component';
 import { Projectile } from '../src/projectiles/projectile.tag';
@@ -55,6 +58,12 @@ it('seeds the stress preset and its world-local models before the first tick', a
 	expect(read(BaseHealth).resolve(world).current).toBe(200_000);
 	expect(read(WaveState).resolve(world).remaining).toBe(Infinity);
 	expect(meshes.pad).toBeGreaterThan(0);
+	expect(meshes.towerBase).toBeGreaterThan(0);
+	expect(meshes.turret).toBeGreaterThan(0);
+	expect(read(ShadowSettings3).resolve(world).enabled).toBe(false);
+	const props = query().with(SpatialStatic, Mesh, ShadowCaster3, ShadowReceiver3).select(Entity);
+	expect([...props.resolve(world)].length).toBeGreaterThan(0);
+	expect([...query().with(Enemy, ShadowCaster3).select(Entity).resolve(world)]).toHaveLength(0);
 	expect(meshes.buildGrid).toBe(0);
 	expect([...enemies].reduce((total, [count]) => total + count, 0)).toBe(32);
 
@@ -65,7 +74,7 @@ it('seeds the stress preset and its world-local models before the first tick', a
 });
 
 it('keeps both outer lanes at the road elevation as a stress sector climbs', () => {
-	const road = getRoad(0);
+	const road = STRESS_ROADS[0].waypoints;
 	const climb = road.findIndex((point, index) => index > 0 && point.y > road[index - 1].y);
 	expect(climb).toBeGreaterThan(0);
 	const right = getPath(0).waypoints[climb];
@@ -339,14 +348,21 @@ it('charges for cannon upgrades and updates the live turret stats', async () => 
 		expect(position.z).toBe(-cellCenter(row));
 		const gold = read(Gold).resolve(world);
 		expect(gold.value).toBe(450);
+		const models = read(BattlefieldMeshes).resolve(world);
+		expect(registry.getComponent(tower, Mesh)!.asset).toBe(models.turret);
 		await world.execute([write(SelectedTower), write(UpgradeRequested)], (selected, requests) => {
 			selected.id = tower;
 			requests.emit({ tower });
+		});
+		await world.tick(STEP);
+		expect(registry.getComponent(tower, Mesh)!.asset).toBe(models.reinforcedTurret);
+		await world.execute([write(UpgradeRequested)], (requests) => {
 			requests.emit({ tower });
 			requests.emit({ tower });
 		});
 		await world.tick(STEP);
 		expect(gold.value).toBe(140);
+		expect(registry.getComponent(tower, Mesh)!.asset).toBe(models.heavyTurret);
 		expect(registry.getComponent(tower, TowerLevel)!.rank).toBe(2);
 		expect(registry.getComponent(tower, Damage)!.value).toBe(38);
 		expect(registry.getComponent(tower, Range)!.value).toBe(164);

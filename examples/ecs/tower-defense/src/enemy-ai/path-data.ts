@@ -12,9 +12,13 @@ export const LANES_PER_ROAD = 36;
 export const LANE_SPACING = 4;
 export const ROAD_HALF_WIDTH = LANES_PER_ROAD * LANE_SPACING / 2 + 2;
 
-export const SECTOR_NAMES = [
-	'North Gate', 'High Pass', 'Stonebridge', 'Ironwood', 'River Watch', 'Windbreak', 'South Ridge', 'Lowlands'
-] as const;
+export const STRONGHOLD = {
+	x: BATTLEFIELD_WIDTH / 2,
+	z: -BATTLEFIELD_DEPTH / 2,
+	halfWidth: 300
+} as const;
+
+export const GATE_SETBACK = 8;
 
 type EnemyPath = Readonly<{
 	waypoints: readonly DirectedWaypoint[];
@@ -71,36 +75,49 @@ export const offsetRoad = (waypoints: readonly PathWaypoint[], offset: number): 
 		return { x: point.x + (firstX + secondX) * scale, y: point.y, z: point.z + (firstZ + secondZ) * scale };
 	});
 
-const STATIONS = [64, 408, 760, 1090, 1440, 1800, 2160, 2525, 2840, 3200, 3610, 4016];
-const BENDS = [
-	[0, -78, -78, 22, 80, 45, -56, -78, -15, 76, 46, 30],
-	[45, 56, -42, -72, -26, 72, 79, -26, -71, -60, 22, 54],
-	[-52, 38, 76, 9, -60, -60, 10, 77, 67, 5, -64, -12],
-	[36, -28, -70, -70, 38, 79, -7, -77, -39, 39, 61, 10]
-];
+// Design one pair of approaches in distances from the keep. Mirroring the pair
+// gives each corner the same travel times and each wall two separate gates.
+const CORNERS = [
+	{ name: 'Northwest', x: -1, z: -1 },
+	{ name: 'Northeast', x: 1, z: -1 },
+	{ name: 'Southeast', x: 1, z: 1 },
+	{ name: 'Southwest', x: -1, z: 1 }
+] as const;
+
+const GATE_OFFSET = STRONGHOLD.halfWidth / 2;
+const BREACH = STRONGHOLD.halfWidth + GATE_SETBACK;
 const ROAD_ELEVATION = 20;
-const DECKS = [0, 0, 0, 0.5, 1.5, 1.5, 0, 0, 1, 1, 0, 0];
+// Each station gives the offsets along X and Z, then the rise above the road deck.
+const PASS = [
+	[1650, 1380, 0], [1120, 1380, 0], [970, 1230, 0.5], [970, 740, 1.5],
+	[830, 600, 1.5], [680, 600, 1], [540, 740, 0.5], [540, 1240, 0],
+	[400, 1380, 1], [290, 1380, 1], [GATE_OFFSET, 1240, 0], [GATE_OFFSET, BREACH, 0]
+] as const;
+const RIDGE = [
+	[1900, 1190, 0], [1900, 265, 0], [1790, 155, 0.5], [1680, 155, 1.5],
+	[1570, 265, 1.5], [1570, 892, 1], [1460, 1002, 0.5], [1350, 1002, 0],
+	[1240, 892, 1], [1240, 300, 1], [1090, GATE_OFFSET, 0], [BREACH, GATE_OFFSET, 0]
+] as const;
 
-const ROADS = SECTOR_NAMES.map((_, index) => {
-	const centerZ = -(index + 0.5) * (BATTLEFIELD_DEPTH / SECTOR_NAMES.length);
-	const bends = BENDS[index % BENDS.length];
-	const direction = index < BENDS.length ? 1 : -1;
+/** The deck, defenses, scenery and enemy paths all follow these same centerlines. */
+export const STRESS_ROADS = CORNERS.flatMap(corner => [PASS, RIDGE].map(route => ({
+	name: corner.name + (route === PASS ? ' pass' : ' ridge'),
+	waypoints: route.map(([x, z, rise]) => ({
+		x: STRONGHOLD.x + corner.x * x,
+		y: ROAD_ELEVATION + rise,
+		z: STRONGHOLD.z + corner.z * z
+	}))
+})));
 
-	return STATIONS.map((x, station) => ({
-		x,
-		y: ROAD_ELEVATION + DECKS[station] * (0.8 + index * 0.06),
-		z: centerZ - direction * bends[station]
-	}));
-});
-
-const defineLanes = (road: readonly PathWaypoint[], count: number) =>
+const defineLanes = (road: readonly PathWaypoint[], count: number, spacing = LANE_SPACING) =>
 	Array.from({ length: count }, (_, lane) => {
-		const offset = (lane - (count - 1) / 2) * LANE_SPACING;
+		const offset = (lane - (count - 1) / 2) * spacing;
 		return definePath(offsetRoad(road, offset));
 	});
 
-const sectorPaths = ROADS.flatMap((road) => defineLanes(road, LANES_PER_ROAD));
-const switchbackPaths = defineLanes(getCampaignRoad(), 14);
+const sectorPaths = STRESS_ROADS.flatMap(road => defineLanes(road.waypoints, LANES_PER_ROAD));
+// The outside lane stays inside the rounded corner of the ten-unit-wide road.
+const switchbackPaths = defineLanes(getCampaignRoad(), 3, 3.25);
 
 // Every thread constructs this table in the same order. Only the lane ID travels with an enemy.
 const paths = [...sectorPaths, ...switchbackPaths];
@@ -116,5 +133,4 @@ export const switchbackLanes = {
 	lanes: switchbackPaths.length
 } as const;
 
-export const getRoad = (sector: number): readonly PathWaypoint[] => ROADS[sector];
 export const getPath = (pathId: number): EnemyPath => paths[pathId];

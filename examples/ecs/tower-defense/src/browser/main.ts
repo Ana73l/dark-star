@@ -18,7 +18,7 @@ const enemies = query().with(Enemy).select(Entity);
 /** Connects DOM input and animation timing to the ECS match and presentation. */
 export const startShowcase = async (): Promise<void> => {
 	const controls = getHudControls();
-	const { canvas, backendChoice, mode, status, metrics } = controls;
+	const { canvas, backendChoice, shadows, mode, status, metrics } = controls;
 
 	const url = new URL(location.href);
 	const backendName = url.searchParams.get('renderer') ?? 'webgl2';
@@ -27,6 +27,7 @@ export const startShowcase = async (): Promise<void> => {
 
 	backendChoice.value = backendName;
 	const alternate = new URL(url);
+	alternate.searchParams.delete('shadows');
 	if (stress) {
 		alternate.searchParams.delete('mode');
 		alternate.searchParams.delete('enemies');
@@ -54,6 +55,16 @@ export const startShowcase = async (): Promise<void> => {
 			backendChoice.addEventListener('change', () => {
 				url.searchParams.set('renderer', backendChoice.value);
 				location.href = url.href;
+			}, { signal });
+
+			shadows.checked = url.searchParams.has('shadows')
+				? url.searchParams.get('shadows') === 'on'
+				: map.shadows.enabled;
+			input.shadows = shadows.checked;
+			shadows.addEventListener('change', () => {
+				input.shadows = shadows.checked;
+				url.searchParams.set('shadows', shadows.checked ? 'on' : 'off');
+				history.replaceState(null, '', url.href);
 			}, { signal });
 
 			input.hud = controls;

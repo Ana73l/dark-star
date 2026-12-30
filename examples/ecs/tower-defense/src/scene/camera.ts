@@ -134,7 +134,9 @@ export const focusGround = (
 	let closest = Infinity;
 	const { sectors } = layout;
 	for (let index = 0, count = sectors.length; index < count; index++) {
-		const distance = Math.abs(sectors[index].z - point.z);
+		const dx = sectors[index].x - point.x;
+		const dz = sectors[index].z - point.z;
+		const distance = dx * dx + dz * dz;
 		if (distance < closest) {
 			closest = distance;
 			controls.sector = index;

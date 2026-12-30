@@ -5,6 +5,8 @@ export const BattlefieldMeshes = singleton({
 	terrain: u32,
 	towerBase: u32,
 	turret: u32,
+	reinforcedTurret: u32,
+	heavyTurret: u32,
 	pad: u32,
 	projectile: u32,
 	impact: u32,

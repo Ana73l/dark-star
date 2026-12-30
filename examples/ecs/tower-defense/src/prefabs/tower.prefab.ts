@@ -1,5 +1,5 @@
 import { from, prefab } from '@dark-star/ecs';
-import { Mesh, Tint } from '@dark-star/graphics';
+import { Mesh, ShadowCaster3, ShadowReceiver3, Tint } from '@dark-star/graphics';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 
 import { ChildOf } from '../building/child-of.relationship';
@@ -18,13 +18,17 @@ const stats = TOWER_LEVELS[0];
 const TowerBasePrefab = prefab()
 	.with(TowerBase)
 	.with(Position3)
-	.with(Mesh);
+	.with(Mesh)
+	.with(ShadowCaster3)
+	.with(ShadowReceiver3);
 
 /** Spawning a tower creates a rotating turret and a separate stationary base. */
 export const TowerPrefab = prefab()
 	.with(Position3)
 	.with(Rotation3)
 	.with(Mesh)
+	.with(ShadowCaster3)
+	.with(ShadowReceiver3)
 	.with(Tint, { r: 1, g: 1, b: 1, a: 1 })
 	.with(Range, { value: stats.range })
 	.with(Target)

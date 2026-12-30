@@ -1,5 +1,6 @@
 import { NIL_ID, read, resource, system, write, type EntityId, type EventStreamWriter } from '@dark-star/ecs';
 import { hasModifier, InputEventSequence, InputModifier, MouseEventKind, MouseInputEvent } from '@dark-star/input';
+import { ShadowSettings3 } from '@dark-star/render';
 
 import { BuildModeRequested } from '../building/build-mode-requested.event';
 import { SelectedTower } from '../building/selected-tower.component';
@@ -20,6 +21,7 @@ class BrowserControlState {
 	hud?: ReturnType<typeof getHudControls>;
 	canvas?: HTMLCanvasElement;
 	readonly cameraActions: { action: number; x: number; sequence: number }[] = [];
+	shadows?: boolean;
 	pauseRequests = 0;
 	buildRequests = 0;
 	upgradeTarget: EntityId = NIL_ID;
@@ -91,11 +93,15 @@ const emitPointer = (
 /** Publishes HUD commands and translates the tick's mouse events into battlefield actions. */
 export const applyBrowserInput = system(
 	[read(MouseInputEvent), write(BrowserControls), write(CameraInput), write(PauseRequested),
-		write(BuildModeRequested), write(UpgradeRequested)],
-	(mouse, input, view, pauses, builds, upgrades) => {
+		write(BuildModeRequested), write(UpgradeRequested), write(ShadowSettings3)],
+	(mouse, input, view, pauses, builds, upgrades, shadows) => {
 		const canvas = input.canvas;
 		if (canvas === undefined) {
 			return;
+		}
+		if (input.shadows !== undefined) {
+			shadows.enabled = input.shadows;
+			input.shadows = undefined;
 		}
 		if (input.pauseRequests > 0) {
 			if (input.pauseRequests % 2 !== 0) {

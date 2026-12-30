@@ -1,4 +1,6 @@
-import type { GeometryDescriptor } from '@dark-star/graphics';
+import type { ComponentData } from '@dark-star/ecs';
+import type { MeshDescriptor, ModelDescriptor } from '@dark-star/graphics';
+import type { ShadowSettings3 } from '@dark-star/render';
 
 import type { Creature } from './creatures';
 
@@ -56,6 +58,20 @@ export interface TowerSite extends BuildSite {
 	readonly yaw: number;
 }
 
+/** Group static placements by model so one asset and one batch spawn supply all copies. */
+export interface SceneryBatch {
+	readonly source: ModelDescriptor;
+	readonly ground: boolean;
+	readonly instances: {
+		x: number;
+		y: number;
+		z: number;
+		yaw: number;
+		scale: number;
+		brightness: number;
+	}[];
+}
+
 /** Immutable starting conditions. Each world owns its live match, economy and wave state. */
 export interface BattlefieldPreset {
 	readonly name: string;
@@ -66,7 +82,9 @@ export interface BattlefieldPreset {
 	readonly initialEnemies: number;
 	readonly waves: readonly [Wave, ...Wave[]];
 	readonly camera: CameraLayout;
-	readonly terrain: () => GeometryDescriptor;
+	readonly terrain: () => MeshDescriptor;
+	readonly scenery: () => SceneryBatch[];
+	readonly shadows: ComponentData<typeof ShadowSettings3>;
 	/** Fixed defenses and empty construction pads are independent of grid placement. */
 	readonly towers: readonly TowerSite[];
 	readonly pads: readonly BuildSite[];

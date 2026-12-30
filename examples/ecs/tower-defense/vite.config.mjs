@@ -16,6 +16,8 @@ export default defineConfig({
 	base: './',
 	build: {
 		target: 'es2022',
+		// Preserve file extensions for the asset manager, even for small props.
+		assetsInlineLimit: file => file.endsWith('.glb') ? false : undefined,
 		rollupOptions: {
 			input: {
 				app: fileURLToPath(new URL('./index.html', import.meta.url)),

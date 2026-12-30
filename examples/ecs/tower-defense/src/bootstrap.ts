@@ -4,7 +4,7 @@ import { Geometry3 } from '@dark-star/geometry3';
 import { Graphics } from '@dark-star/graphics';
 import { BrowserMouse } from '@dark-star/input';
 import { Kinematics3 } from '@dark-star/kinematics3';
-import { Render, RenderPhase, type RenderOptions } from '@dark-star/render';
+import { Render, RenderPhase, ShadowSettings3, type RenderOptions } from '@dark-star/render';
 import { Spatial3 } from '@dark-star/spatial';
 import { Transforms3 } from '@dark-star/transforms3';
 
@@ -81,6 +81,7 @@ export const createShowcase = (
 		.registerSystem(createFaceCamera(renderer), RenderPhase)
 		.registerSystem(createCreaturePlayback(renderer), RenderPhase)
 		.addPlugin(renderer)
+		.registerComponent(ShadowSettings3, preset.shadows)
 		.registerSystem(disposeBrowserControls, Dispose);
 
 	return { builder, renderer };

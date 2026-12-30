@@ -1,5 +1,5 @@
 import { NIL_ID, entityLookup, read, system, write } from '@dark-star/ecs';
-import { Tint } from '@dark-star/graphics';
+import { Mesh, Tint } from '@dark-star/graphics';
 
 import { Damage } from '../combat/damage.component';
 import { FireRate } from '../combat/fire-rate.component';
@@ -7,6 +7,7 @@ import { Range } from '../combat/range.component';
 import { MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
 import { Gold } from '../economy/gold.component';
+import { BattlefieldMeshes } from '../scene/battlefield-meshes.singleton';
 import { toLinear } from '../scene/color';
 
 import { BuildResult, Purchase } from './build-result.component';
@@ -21,6 +22,7 @@ const turrets = entityLookup(
 	write(Damage),
 	write(Range),
 	write(FireRate),
+	write(Mesh),
 	write(Tint)
 );
 
@@ -32,9 +34,10 @@ export const upgradeTower = system(
 		read(SelectedTower),
 		read(MatchState),
 		write(Gold),
-		write(BuildResult)
+		write(BuildResult),
+		read(BattlefieldMeshes)
 	],
-	(towers, requests, selected, match, gold, result) => {
+	(towers, requests, selected, match, gold, result, meshes) => {
 		if (requests.count === 0) {
 			return;
 		}
@@ -61,6 +64,10 @@ export const upgradeTower = system(
 			tint.b = toLinear(blue);
 			tint.a = 1;
 			level.rank++;
+			const model = level.rank === 1 ? meshes.reinforcedTurret : meshes.heavyTurret;
+			if (model) {
+				towers.get(tower, Mesh)!.asset = model;
+			}
 			gold.value -= next.cost;
 			result.status = Purchase.Upgraded;
 		});

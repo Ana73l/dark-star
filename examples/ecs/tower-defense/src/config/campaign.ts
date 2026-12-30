@@ -1,37 +1,41 @@
-import { SECTOR_NAMES, switchbackLanes } from '../enemy-ai/path-data';
+import { ShadowQuality } from '@dark-star/render';
+
+import { switchbackLanes } from '../enemy-ai/path-data';
 import { createCampaignTerrainMesh } from '../scene/geometry';
 import { BUILD_CELL_SIZE } from '../terrain/build-cells';
 import {
 	CAMPAIGN_AREA,
-	CAMPAIGN_SECTOR,
 	getCampaignRoad,
-	isCampaignRoadCell
+	isCampaignBlocked
 } from '../terrain/campaign-terrain';
 import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
+import { createIronwood } from '../terrain/ironwood';
 
 import type { BattlefieldPreset, Wave } from './battlefield';
 import { roster, type Creature } from './creatures';
 
 const [opening, ...later] = roster;
-const name = SECTOR_NAMES[CAMPAIGN_SECTOR];
-const [gate] = getCampaignRoad();
+const name = 'Ironwood';
+const road = getCampaignRoad();
+const gate = road[0];
+const keep = road[road.length - 1];
 const x = (CAMPAIGN_AREA.column + CAMPAIGN_AREA.columns / 2) * BUILD_CELL_SIZE;
 const z = -(CAMPAIGN_AREA.row + CAMPAIGN_AREA.rows / 2) * BUILD_CELL_SIZE;
 const BETWEEN_WAVES = 12;
 const PREPARATION = 20;
 const OPENING_LEVELS = [
-	{ count: 30, rate: 2.6, lanes: 6, health: 24, speed: 16 },
-	{ count: 54, rate: 3.8, lanes: 10, health: 28, speed: 17 },
-	{ count: 80, rate: 5, lanes: 14, health: 36, speed: 19 },
-	{ count: 108, rate: 6.3, lanes: 14, health: 46, speed: 21 },
-	{ count: 138, rate: 7.6, lanes: 14, health: 58, speed: 22 }
+	{ count: 30, rate: 2.1, health: 24, speed: 16 },
+	{ count: 54, rate: 3, health: 28, speed: 17 },
+	{ count: 80, rate: 4, health: 36, speed: 19 },
+	{ count: 108, rate: 5, health: 46, speed: 21 },
+	{ count: 138, rate: 6.1, health: 58, speed: 22 }
 ];
-const WAVE_GROWTH = { count: 4, rate: 0.2, health: 12, speed: 0.4 };
+const WAVE_GROWTH = { count: 4, rate: 0.16, health: 12, speed: 0.4 };
 
 /**
  * After the opening waves, increase health and formation size together so
  * the damage needed per wave grows with the gold available for upgrades.
- * A faster release rate keeps the time to deploy each formation near 20 seconds.
+ * A faster release rate keeps the time to deploy each formation near 24 seconds.
  */
 const wave = (creature: Creature, index: number): Wave => {
 	const last = OPENING_LEVELS[OPENING_LEVELS.length - 1];
@@ -39,7 +43,6 @@ const wave = (creature: Creature, index: number): Wave => {
 	const settings = OPENING_LEVELS[index] ?? {
 		count: last.count + steps * WAVE_GROWTH.count,
 		rate: last.rate + steps * WAVE_GROWTH.rate,
-		lanes: last.lanes,
 		health: last.health + steps * WAVE_GROWTH.health,
 		speed: last.speed + steps * WAVE_GROWTH.speed
 	};
@@ -47,7 +50,7 @@ const wave = (creature: Creature, index: number): Wave => {
 	return {
 		...settings,
 		creatures: [creature],
-		firstPath: switchbackLanes.firstPath + Math.floor((switchbackLanes.lanes - settings.lanes) / 2),
+		...switchbackLanes,
 		delay: index === 0 ? PREPARATION : BETWEEN_WAVES,
 		reward: 9
 	};
@@ -63,11 +66,14 @@ export const campaign: BattlefieldPreset = {
 	towers: [],
 	pads: [],
 	terrain: createCampaignTerrainMesh,
-	buildArea: { ...CAMPAIGN_AREA, blocked: isCampaignRoadCell },
+	scenery: createIronwood,
+	shadows: { ...ShadowQuality.Medium, distance: 1350, mapSize: 2048 },
+	buildArea: { ...CAMPAIGN_AREA, blocked: isCampaignBlocked },
 	camera: {
 		sectors: [
-			{ name, x, z, zoom: 650, yaw: 0, pitch: 1.24 },
-			{ name: 'West gate', x: gate.x + 48, z: gate.z, zoom: 26, yaw: 1.18, pitch: 0.38 }
+			{ name, x: x + 24, z, zoom: 720, yaw: 0, pitch: 1.1 },
+			{ name: 'West gate', x: gate.x + 13, z: gate.z, zoom: 125, yaw: 0.92, pitch: 0.42 },
+			{ name: 'Stronghold', x: keep.x + 34, z: keep.z, zoom: 270, yaw: -0.92, pitch: 0.68 }
 		],
 		initialSector: 0,
 		overview: { x, z, zoom: 860 },

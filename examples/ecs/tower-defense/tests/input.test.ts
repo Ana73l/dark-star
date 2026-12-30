@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { Startup, assert, read, system, write } from '@dark-star/ecs';
+import { ShadowSettings3 } from '@dark-star/render';
 
 import createGame from '../src/bootstrap';
 import { applyBrowserInput, BrowserControls, createHudInput } from '../src/browser/input';
@@ -74,6 +75,8 @@ it('maps plugin input and HUD commands in capture order and clears interrupted g
 		dispatch('mousemove', { clientX: 120, clientY: 105, movementX: 10, movementY: 5, shiftKey: true });
 		dispatch('mouseup', { clientX: 120, clientY: 105 });
 		dispatch('wheel', { deltaMode: 1, deltaX: 0, deltaY: 2 });
+		expect(read(ShadowSettings3).resolve(world).enabled).toBe(true);
+		input.shadows = false;
 		pause.dispatchEvent(new Event('click'));
 		await world.tick();
 		expect(frames[0]).toEqual([
@@ -81,9 +84,13 @@ it('maps plugin input and HUD commands in capture order and clears interrupted g
 			[CameraAction.Pan, 10, 5], [CameraAction.Zoom, 32, 0]
 		]);
 		expect(read(MatchState).resolve(world).paused).toBe(1);
+		expect(read(ShadowSettings3).resolve(world).enabled).toBe(false);
+
+		input.shadows = true;
 
 		dispatch('mousemove', { clientX: 400, movementX: 280, movementY: 0 });
 		await world.tick();
+		expect(read(ShadowSettings3).resolve(world).enabled).toBe(true);
 		expect(frames[1]).toEqual([[CameraAction.EdgeScroll, 1, 0]]);
 
 		dispatch('pointerleave', { pointerType: 'mouse' });

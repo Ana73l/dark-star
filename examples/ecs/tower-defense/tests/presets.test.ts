@@ -21,17 +21,80 @@ import { BaseHealth } from '../src/core/base-health.component';
 import { MatchPhase, MatchState } from '../src/core/match-state.component';
 import { Gold } from '../src/economy/gold.component';
 import { Reward } from '../src/economy/reward.component';
+import {
+	BATTLEFIELD_DEPTH,
+	BATTLEFIELD_WIDTH,
+	GATE_SETBACK,
+	getPath,
+	LANES_PER_ROAD,
+	STRESS_ROADS,
+	STRONGHOLD,
+	type PathWaypoint
+} from '../src/enemy-ai/path-data';
 import { PathId } from '../src/enemy-ai/path-id.component';
 import { WaveState } from '../src/enemy-ai/wave-state.component';
 import { MoveSpeed } from '../src/movement/move-speed.component';
 import { CameraControls } from '../src/scene/camera-controls.component';
 import { CameraAction, CameraInput } from '../src/scene/camera-input.event';
 import { CreatureModels } from '../src/scene/creature-models.resource';
+import { BUILD_CELL_SIZE } from '../src/terrain/build-cells';
+import { CAMPAIGN_AREA, CAMPAIGN_ROAD_ELEVATION, TILE_SIZE } from '../src/terrain/campaign-terrain';
 
 import './local-models';
 
 const build = (preset: BattlefieldPreset) => createShowcase({ preset }).builder.useThreads(1).build();
 const enemies = query().with(Enemy).select(Entity);
+
+it('keeps every campaign lane on reserved cells and crosses the river on the bridge', () => {
+	const { column, columns } = CAMPAIGN_AREA;
+	const bank = (column + columns) * BUILD_CELL_SIZE;
+	const { lanes, firstPath } = campaign.waves[0];
+	expect(lanes).toBe(3);
+	for (const wave of campaign.waves) {
+		expect(wave.lanes).toBe(lanes);
+		expect(wave.firstPath).toBe(firstPath);
+	}
+
+	for (let lane = 0; lane < lanes; lane++) {
+		const { waypoints } = getPath(firstPath + lane);
+		for (let index = 1; index < waypoints.length; index++) {
+			const start = waypoints[index - 1];
+			const end = waypoints[index];
+			const length = Math.hypot(end.x - start.x, end.z - start.z);
+			const steps = Math.ceil(length / (BUILD_CELL_SIZE / 2));
+			for (let step = 0; step < steps; step++) {
+				const x = start.x + (end.x - start.x) * step / steps;
+				const z = start.z + (end.z - start.z) * step / steps;
+				if (x < bank) {
+					const column = Math.floor(x / BUILD_CELL_SIZE);
+					const row = Math.floor(-z / BUILD_CELL_SIZE);
+					expect(campaign.buildArea!.blocked(column, row)).toBe(true);
+				}
+			}
+		}
+
+		const crossing = waypoints.filter(point => point.x >= bank);
+		expect(crossing[0].y).toBe(CAMPAIGN_ROAD_ELEVATION);
+		expect(Math.max(...crossing.map(point => point.y))).toBeCloseTo(CAMPAIGN_ROAD_ELEVATION + 9.05);
+		expect(crossing.at(-1)).toMatchObject({ x: bank + TILE_SIZE, y: CAMPAIGN_ROAD_ELEVATION });
+	}
+});
+
+it('delivers all three lanes across the bridge and charges one breach per enemy', async () => {
+	const wave = { ...campaign.waves[0], count: 3, delay: 0, rate: 3, speed: 500 };
+	await using world = await build({ ...campaign, waves: [wave] });
+	await world.tick(1);
+	expect([...enemies.resolve(world)][0][0]).toBe(wave.count);
+
+	// At this speed each tick reaches the next waypoint, including the bridge slopes.
+	const { waypoints } = getPath(wave.firstPath);
+	for (let tick = 0; tick <= waypoints.length; tick++) {
+		await world.tick(1);
+	}
+
+	expect(read(BaseHealth).resolve(world).current).toBe(campaign.baseHealth - wave.count);
+	expect([...enemies.resolve(world)]).toHaveLength(0);
+});
 
 it('uses each local enemy model exactly once in the campaign', async () => {
 	const directory = new URL('../assets/enemies/', import.meta.url);
@@ -86,6 +149,93 @@ it('randomizes same-tick spawns without changing existing animation offsets', as
 	expect(updated.slice(0, count)).toEqual(offsets);
 	expect(new Set(updated.slice(count)).size).toBeGreaterThan(1);
 	expect(updated.every(offset => offset >= 0 && offset <= duration)).toBe(true);
+});
+
+it('routes two roads from each corner to separate gates of one central stronghold', () => {
+	expect(STRONGHOLD.x).toBe(BATTLEFIELD_WIDTH / 2);
+	expect(STRONGHOLD.z).toBe(-BATTLEFIELD_DEPTH / 2);
+	const corners = [0, 0, 0, 0];
+	const gates = new Set<string>();
+
+	for (const { waypoints } of STRESS_ROADS) {
+		const [start] = waypoints;
+		const dx = start.x - STRONGHOLD.x;
+		const dz = start.z - STRONGHOLD.z;
+		expect(Math.abs(dx)).toBeGreaterThan(BATTLEFIELD_WIDTH / 3);
+		expect(Math.abs(dz)).toBeGreaterThan(BATTLEFIELD_DEPTH / 3);
+		corners[(dx > 0 ? 1 : 0) + (dz > 0 ? 2 : 0)]++;
+
+		const end = waypoints.at(-1)!;
+		const x = Math.abs(end.x - STRONGHOLD.x);
+		const z = Math.abs(end.z - STRONGHOLD.z);
+		expect(Math.max(x, z)).toBe(STRONGHOLD.halfWidth + GATE_SETBACK);
+		expect(Math.min(x, z)).toBe(STRONGHOLD.halfWidth / 2);
+		gates.add(`${end.x},${end.z}`);
+	}
+	expect(corners).toEqual([2, 2, 2, 2]);
+	expect(gates.size).toBe(8);
+});
+
+it('charges the same base exactly once for each undefended stress lane', async () => {
+	const preset = stressTest();
+	const [wave] = preset.waves;
+	await using world = await build({
+		...preset,
+		towers: [],
+		initialEnemies: 0,
+		waves: [{ ...wave, count: wave.lanes, rate: wave.lanes, speed: BATTLEFIELD_WIDTH }]
+	});
+
+	await world.tick(1);
+	const paths = new Set<number>();
+	const formation = query().with(Enemy, PathId).select(read(PathId));
+	for (const [count, ids] of formation.resolve(world)) {
+		for (let row = 0; row < count; row++) {
+			paths.add(ids.value[row]);
+		}
+	}
+	expect(paths.size).toBe(wave.lanes);
+
+	const longest = Math.max(...STRESS_ROADS.map(road => road.waypoints.length));
+	for (let tick = 0; tick <= longest; tick++) {
+		await world.tick(1);
+	}
+	expect(read(BaseHealth).resolve(world).current).toBe(preset.baseHealth - wave.lanes);
+	expect([...enemies.resolve(world)]).toHaveLength(0);
+});
+
+it('keeps scenery clear of the stress formations and every construction site', () => {
+	const preset = stressTest();
+	expect(preset.initialEnemies).toBe(200_000);
+	expect(preset.waves[0].lanes).toBe(288);
+	expect(preset.towers).toHaveLength(128);
+	expect(preset.pads).toHaveLength(576);
+
+	const sites = [...preset.towers, ...preset.pads];
+	const props = preset.scenery().filter(batch => !batch.ground).flatMap(batch => batch.instances);
+	for (const { x, z } of sites) {
+		const occupied = props.some(prop => Math.abs(prop.x - x) < 6 && Math.abs(prop.z - z) < 6);
+		expect(occupied).toBe(false);
+	}
+
+	// Test each trapezoid between the outer lanes, including the angled end lines.
+	const leftOf = (a: PathWaypoint, b: PathWaypoint, x: number, z: number) =>
+		(b.x - a.x) * (z - a.z) >= (b.z - a.z) * (x - a.x);
+	for (let sector = 0; sector < STRESS_ROADS.length; sector++) {
+		const first = sector * LANES_PER_ROAD;
+		const north = getPath(first + LANES_PER_ROAD - 1).waypoints;
+		const south = getPath(first).waypoints;
+		for (let index = 1; index < north.length; index++) {
+			const a = north[index - 1];
+			const b = north[index];
+			const c = south[index];
+			const d = south[index - 1];
+			const obstacle = props.find(({ x, z }) =>
+				leftOf(a, b, x, z) && leftOf(b, c, x, z) && leftOf(c, d, x, z) && leftOf(d, a, x, z)
+			);
+			expect(obstacle).toBeUndefined();
+		}
+	}
 });
 
 it('staggers each stress-test creature across the opening formation and reinforcements', async () => {
