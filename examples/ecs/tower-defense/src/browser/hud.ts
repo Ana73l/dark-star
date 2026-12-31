@@ -1,3 +1,4 @@
+import { AssetStatus } from '@dark-star/assets';
 import { NIL_ID, assert, entityLookup, query, read, system } from '@dark-star/ecs';
 import { ActiveCamera } from '@dark-star/graphics';
 
@@ -17,6 +18,7 @@ import { Gold } from '../economy/gold.component';
 import { WaveState } from '../enemy-ai/wave-state.component';
 import { isOverview } from '../scene/camera';
 import { CameraControls } from '../scene/camera-controls.component';
+import { WaveLoad } from '../scene/wave-load.resource';
 
 import { BrowserControls } from './input';
 
@@ -104,7 +106,7 @@ export const bindHud = (
 	preset: BattlefieldPreset,
 	signal: AbortSignal
 ) => {
-	const { sector, overview, restart, menu, cameraHelp } = controls;
+	const { sector, overview, menu, cameraHelp } = controls;
 	const { camera } = preset;
 	controls.build.hidden = !preset.buildArea && !preset.pads.length;
 	const pan = camera.orbit ? 'Drag to orbit · Shift-drag to pan' : 'Drag to pan';
@@ -134,7 +136,6 @@ export const bindHud = (
 	element('sector-control').hidden = sector.disabled;
 	overview.disabled = false;
 	text(element('build-cost'), `${TOWER_COST} gold`);
-	restart.addEventListener('click', () => location.reload(), { signal });
 };
 
 /**
@@ -148,6 +149,7 @@ export const createHudUpdate = () => system(
 		read(Gold),
 		read(Battlefield),
 		read(WaveState),
+		read(WaveLoad),
 		read(MatchState),
 		read(BuildResult),
 		read(BuildPreview),
@@ -155,7 +157,7 @@ export const createHudUpdate = () => system(
 		activeCamera,
 		entityLookup(read(TowerLevel))
 	],
-	(input, base, gold, battlefield, wave, match, purchase, preview, selected, cameras, towers) => {
+	(input, base, gold, battlefield, wave, load, match, purchase, preview, selected, cameras, towers) => {
 		const hud = input.hud;
 		if (!hud) {
 			return;
@@ -169,6 +171,7 @@ export const createHudUpdate = () => system(
 		const { name, waves } = battlefield;
 		const ended = match.phase === MatchPhase.Victory || match.phase === MatchPhase.Defeat;
 		const preparing = match.phase === MatchPhase.Preparation;
+		const failed = preparing && load.status === AssetStatus.Failed;
 		const playing = simulating(match);
 		const placing = !!purchase.mode && playing;
 		disable(pause, ended);
@@ -192,18 +195,23 @@ export const createHudUpdate = () => system(
 		const formation = waves[wave.index].creatures;
 		const label = formation.length === 1 ? creatures[formation[0]].name : name;
 		text(waveLabel, waves.length === 1 ? name : `${label} · Wave ${wave.index + 1} of ${waves.length}`);
-		hide(countdown, !preparing);
-		hide(restart, !ended);
-		if (preparing) {
+		hide(countdown, !preparing || wave.countdown === 0);
+		hide(restart, !ended && !failed);
+		if (ended || failed) {
+			text(restart, failed ? 'Retry download' : 'Play again');
+		}
+		if (preparing && wave.countdown > 0) {
 			countdown.max = waves[wave.index].delay;
 			countdown.value = wave.countdown;
 		}
 		if (ended) {
 			text(mission, match.phase === MatchPhase.Victory ? 'Stronghold held' : 'Stronghold lost');
+		} else if (failed) {
+			text(mission, 'Could not load the next wave');
 		} else if (match.paused) {
 			text(mission, 'Paused');
 		} else if (preparing) {
-			text(mission, `Next wave in ${Math.ceil(wave.countdown)}s`);
+			text(mission, wave.countdown > 0 ? `Next wave in ${Math.ceil(wave.countdown)}s` : 'Loading next wave…');
 		} else {
 			text(mission, battlefield.objective);
 		}

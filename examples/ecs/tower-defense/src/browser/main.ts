@@ -1,3 +1,4 @@
+import { AssetStatus } from '@dark-star/assets';
 import { Entity, Startup, assert, query, read, system, write } from '@dark-star/ecs';
 import { RenderBackend } from '@dark-star/render';
 
@@ -8,6 +9,7 @@ import { Battlefield } from '../config/battlefield.resource';
 import { campaign } from '../config/campaign';
 import { MAX_ENEMIES, stressTest } from '../config/stress';
 import { CreatureModels } from '../scene/creature-models.resource';
+import { WaveLoad } from '../scene/wave-load.resource';
 
 import { startFrameLoop } from './frame-loop';
 import { bindHud, createHudUpdate, getHudControls } from './hud';
@@ -94,11 +96,19 @@ export const startShowcase = async (): Promise<void> => {
 		const { signal } = world.resources.get(BrowserControls).session;
 		const output = renderer.stats(world);
 		const models = world.resources.get(CreatureModels);
+		const load = world.resources.get(WaveLoad);
 		const activeEnemies = enemies.resolve(world);
 		let reportStart = 0;
 		let frames = 0;
 		let simulation = 0;
 		let submission = 0;
+		controls.restart.addEventListener('click', () => {
+			if (load.status === AssetStatus.Failed) {
+				load.status = AssetStatus.Unloaded;
+			} else if (load.status === AssetStatus.Ready) {
+				location.reload();
+			}
+		}, { signal });
 		window.addEventListener('pagehide', (event) => {
 			if (!event.persisted) {
 				void world.dispose();

@@ -1,6 +1,6 @@
-import type { AssetId } from '@dark-star/assets';
+import { AssetStatus, type AssetId } from '@dark-star/assets';
 import { Assets } from '@dark-star/assets/ecs';
-import { EntityCommands, SystemLocal, read, system, write, type BulkSpawnInitializer, type EntityCommandBuffer } from '@dark-star/ecs';
+import { EntityCommands, read, system, write, type BulkSpawnInitializer, type EntityCommandBuffer } from '@dark-star/ecs';
 import { mesh, unlit, type GeometryDescriptor } from '@dark-star/graphics';
 
 import { BuildGrid } from '../building/build-grid';
@@ -18,6 +18,7 @@ import {
 	createBuildGridMesh,
 	createPadMesh
 } from './geometry';
+import { WaveLoad } from './wave-load.resource';
 
 const towerModel = (name: string) => new URL(`../../assets/towers/${name}.glb`, import.meta.url).href;
 const paint = unlit({ doubleSided: true });
@@ -90,21 +91,33 @@ export const loadBattlefieldMeshes = system(
 	}
 );
 
-const loadedWave = SystemLocal(() => ({ index: 0 }));
-
 /**
- * Load the next formation when its countdown starts. The world awaits this
- * work between waves, so even a zero-delay wave has its clips before spawning.
+ * Start one load when the countdown begins or the player requests a retry.
+ * Returning the promise would stall the frame loop. Only the world-local
+ * resource survives into the callbacks, so they never retain a component view.
  */
 export const loadWaveModels = system(
-	[read(Battlefield), read(WaveState), read(CreatureModels), write(Assets), loadedWave],
-	(battlefield, wave, models, assets, loaded) => {
-		if (wave.index === loaded.index) {
+	[read(Battlefield), read(WaveState), read(CreatureModels), write(Assets), write(WaveLoad)],
+	(battlefield, wave, models, assets, load) => {
+		const { index } = wave;
+		if (index === load.index && load.status !== AssetStatus.Unloaded) {
 			return;
 		}
 
-		loaded.index = wave.index;
-		const formation = battlefield.waves[wave.index].creatures;
-		return assets.preload(formation.map(id => models[id]));
+		load.index = index;
+		load.status = AssetStatus.Loading;
+		const formation = battlefield.waves[index].creatures;
+		void assets.preload(formation.map(id => models[id])).then(
+			() => {
+				if (load.index === index) {
+					load.status = AssetStatus.Ready;
+				}
+			},
+			() => {
+				if (load.index === index) {
+					load.status = AssetStatus.Failed;
+				}
+			}
+		);
 	}
 );

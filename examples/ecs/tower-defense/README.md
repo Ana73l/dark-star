@@ -32,7 +32,9 @@ The campaign plays one wave per entry in the [creature roster](src/config/creatu
 
 The [local models](assets/enemies) come from [Quaternius’s Ultimate Monsters pack](https://quaternius.com/packs/ultimatemonsters.html) under [CC0](https://creativecommons.org/publicdomain/zero/1.0/), via [Poly Pizza](https://poly.pizza/bundle/x-5oyGWAmOB6) and [TK Games](https://tkgames.cz/en/asset-knihovna/balik/quaternius-ultimatemonsters/). Each GLB contains the walking, running or flying clip for its creature, with the scale, placement and materials adjusted for the battlefield.
 
-The game registers the roster at startup and loads only the first formation. Later models load when their countdown starts. Each enemy starts at a random point in its clip, so even enemies spawned on the same tick move independently. These offsets only affect the poses. The wave still controls movement speed, health and rewards.
+The game registers the roster at startup and loads only the first formation. Each later wave loads its models and movement clips while the countdown runs. If the countdown finishes first, the player can still build, upgrade and move the camera until the formation is ready. If a load fails, **Retry download** keeps the current match intact.
+
+Each enemy starts at a random point in its clip, so even enemies spawned on the same tick move independently. These offsets only affect the poses. The wave still controls movement speed, health and rewards.
 
 Each wave supplies a repeating `creatures` list. For example, `[Creature.Orc, Creature.Orc, Creature.Demon]` sends two orcs followed by a demon, even when a tick spawns only one enemy. Flying creatures follow the same road and targeting rules as ground units.
 

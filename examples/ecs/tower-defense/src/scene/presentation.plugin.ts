@@ -5,6 +5,7 @@ import { CameraPicking } from './camera';
 import { CameraInput } from './camera-input.event';
 import { controlCamera } from './camera.system';
 import { CreatureModels } from './creature-models.resource';
+import { WaveLoad } from './wave-load.resource';
 import { expireImpacts, showImpacts } from './effects.system';
 import { Impact } from './impact.component';
 import { CameraControls } from './camera-controls.component';
@@ -20,6 +21,7 @@ export const PresentationPlugin = plugin((builder) => {
 		.registerComponent(CameraControls)
 		.registerResource(CameraPicking)
 		.registerResource(CreatureModels)
+		.registerResource(WaveLoad)
 		.registerEvent(CameraInput)
 		.registerSystem(controlCamera)
 		.registerSystem(expireImpacts)

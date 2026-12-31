@@ -1,3 +1,4 @@
+import { AssetStatus } from '@dark-star/assets';
 import { Entity, EntityCommands, Time, query, read, system, write } from '@dark-star/ecs';
 
 import { Enemy } from '../combat/enemy.tag';
@@ -7,6 +8,7 @@ import { MatchPhase, MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
 import { EnemyPrefab, enemyFields, setEnemyModel } from '../prefabs/enemy.prefab';
 import { CreatureModels } from '../scene/creature-models.resource';
+import { WaveLoad } from '../scene/wave-load.resource';
 
 import { applyGoalDamage } from './apply-goal-damage.system';
 import { getPath } from './path-data';
@@ -27,9 +29,10 @@ export const spawnWave = system(
 		read(BaseHealth),
 		EntityCommands,
 		enemies,
-		read(CreatureModels)
+		read(CreatureModels),
+		read(WaveLoad)
 	],
-	(battlefield, state, match, time, base, commands, activeEnemies, models) => {
+	(battlefield, state, match, time, base, commands, activeEnemies, models, load) => {
 		if (!simulating(match)) {
 			return;
 		}
@@ -41,10 +44,10 @@ export const spawnWave = system(
 		const wave = battlefield.waves[state.index];
 		if (match.phase === MatchPhase.Preparation) {
 			state.countdown = Math.max(0, state.countdown - time.deltaSeconds);
-			if (state.countdown > 0) {
+			if (state.countdown > 0 || load.status !== AssetStatus.Ready) {
 				return;
 			}
-			// Release the first enemy as soon as the countdown expires.
+			// Time waiting for models never builds up a backlog of spawns.
 			state.spawnAccumulator = 1;
 			match.phase = MatchPhase.Assault;
 		}

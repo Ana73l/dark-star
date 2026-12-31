@@ -1,8 +1,10 @@
 import { readdir } from 'node:fs/promises';
+import { AssetStatus } from '@dark-star/assets';
+import { Assets } from '@dark-star/assets/ecs';
 import { Entity, Time, query, read, write } from '@dark-star/ecs';
 import { ActiveCamera, Animation, Mesh, OrbitCamera3 } from '@dark-star/graphics';
 import { AnimationClips } from '@dark-star/render';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { createShowcase } from '../src/bootstrap';
 import { BuildGrid } from '../src/building/build-grid';
@@ -37,6 +39,7 @@ import { MoveSpeed } from '../src/movement/move-speed.component';
 import { CameraControls } from '../src/scene/camera-controls.component';
 import { CameraAction, CameraInput } from '../src/scene/camera-input.event';
 import { CreatureModels } from '../src/scene/creature-models.resource';
+import { WaveLoad } from '../src/scene/wave-load.resource';
 import { BUILD_CELL_SIZE } from '../src/terrain/build-cells';
 import { CAMPAIGN_AREA, CAMPAIGN_ROAD_ELEVATION, TILE_SIZE } from '../src/terrain/campaign-terrain';
 
@@ -106,6 +109,7 @@ it('uses each local enemy model exactly once in the campaign', async () => {
 it('starts exactly one campaign wave per local monster with its own movement clip', async () => {
 	await using world = await build(campaign);
 	const models = world.resources.get(CreatureModels);
+	const load = world.resources.get(WaveLoad);
 	const wave = write(WaveState).resolve(world);
 	const rows = enemies.resolve(world);
 	const clips = world.resources.get(AnimationClips);
@@ -113,6 +117,7 @@ it('starts exactly one campaign wave per local monster with its own movement cli
 	expect(new Set(models.map(model => model.asset)).size).toBe(roster.length);
 
 	for (const creature of roster) {
+		await vi.waitFor(() => expect(load.status).toBe(AssetStatus.Ready), { interval: 1 });
 		wave.countdown = 0;
 		wave.remaining = 1;
 		await world.tick(1 / 60);
@@ -128,6 +133,77 @@ it('starts exactly one campaign wave per local monster with its own movement cli
 	}
 	expect(read(MatchState).resolve(world).phase).toBe(MatchPhase.Victory);
 }, 20_000);
+
+it('keeps ticking through a slow download and waits for every model before spawning', async () => {
+	const next = { ...campaign.waves[1], creatures: [Creature.PinkBlob, Creature.ChickenBlob], delay: 2 };
+	await using world = await build({ ...campaign, waves: [campaign.waves[0], next] });
+	const wave = write(WaveState).resolve(world);
+	const match = write(MatchState).resolve(world);
+	const models = world.resources.get(CreatureModels);
+	const assets = world.resources.get(Assets);
+	const load = world.resources.get(WaveLoad);
+	const download = Promise.withResolvers<void>();
+	const localFetch = globalThis.fetch;
+	const requests = vi.fn(async (url: URL) => {
+		if (url.pathname.endsWith('/chicken-blob.glb')) {
+			await download.promise;
+		}
+		return localFetch(url);
+	});
+	vi.stubGlobal('fetch', requests);
+
+	match.phase = MatchPhase.Assault;
+	wave.remaining = 0;
+	await world.tick(1 / 60);
+	expect(wave.index).toBe(1);
+	expect(load.status).toBe(AssetStatus.Loading);
+	await world.tick(1);
+	expect(wave.countdown).toBe(1);
+	await vi.waitFor(() => expect(assets.status(models[Creature.PinkBlob].clips.move)).toBe(AssetStatus.Ready));
+	await world.tick(1);
+	await world.tick(5);
+	expect(wave.countdown).toBe(0);
+	expect(match.phase).toBe(MatchPhase.Preparation);
+	expect(wave.spawned).toBe(0);
+	expect([...enemies.resolve(world)]).toHaveLength(0);
+	expect(requests).toHaveBeenCalledTimes(2);
+
+	download.resolve();
+	await vi.waitFor(() => expect(load.status).toBe(AssetStatus.Ready));
+	expect(assets.status(models[Creature.ChickenBlob].clips.move)).toBe(AssetStatus.Ready);
+	await world.tick(1 / 60);
+	expect(match.phase).toBe(MatchPhase.Assault);
+	expect(wave.spawned).toBe(1);
+	expect(requests).toHaveBeenCalledTimes(2);
+});
+
+it('allows a failed zero-delay wave to retry without restarting or spawning early', async () => {
+	const next = { ...campaign.waves[1], delay: 0 };
+	await using world = await build({ ...campaign, waves: [campaign.waves[0], next] });
+	const wave = write(WaveState).resolve(world);
+	const match = write(MatchState).resolve(world);
+	const load = world.resources.get(WaveLoad);
+	const requests = vi.fn(globalThis.fetch).mockRejectedValueOnce(new Error('Offline'));
+	vi.stubGlobal('fetch', requests);
+
+	match.phase = MatchPhase.Assault;
+	wave.remaining = 0;
+	await world.tick(1 / 60);
+	await vi.waitFor(() => expect(load.status).toBe(AssetStatus.Failed));
+	await world.tick(1);
+	expect(requests).toHaveBeenCalledOnce();
+	expect(match.phase).toBe(MatchPhase.Preparation);
+	expect(wave.spawned).toBe(0);
+
+	load.status = AssetStatus.Unloaded;
+	await world.tick(1 / 60);
+	await vi.waitFor(() => expect(load.status).toBe(AssetStatus.Ready));
+	await world.tick(1 / 60);
+	expect(requests).toHaveBeenCalledTimes(2);
+	expect(wave.index).toBe(1);
+	expect(wave.spawned).toBe(1);
+	expect(match.phase).toBe(MatchPhase.Assault);
+});
 
 it('randomizes same-tick spawns without changing existing animation offsets', async () => {
 	await using world = await build({
