@@ -77,6 +77,7 @@ const initialCapacity = 10;
  */
 class TouchState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> {
 	readonly #nextSequence: () => number;
+	/** Reusable payloads indexed in capture order. */
 	readonly #pendingEvents: TouchInputRow[] = [];
 	#pendingEventCount = 0;
 
@@ -86,11 +87,12 @@ class TouchState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 	#needsPublish = false;
 	#detachListeners?: () => void;
 
-	/** Only initialization and capacity changes require sending a buffer to workers. */
-	#bufferChange?: ArrayBufferLike;
+	/** Published count and contact slots share a buffer with the main world's writer. */
 	#count!: Uint32Array;
 	#contacts!: TouchContact[];
 	#writer!: InstanceType<typeof ContactWriter>;
+	/** Only initialization and capacity changes require sending a buffer to workers. */
+	#bufferChange?: ArrayBufferLike;
 
 	constructor(nextSequence: () => number) {
 		this.#nextSequence = nextSequence;
@@ -346,9 +348,10 @@ class TouchState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 	 */
 	public publishEvents(events: EventStreamWriter<typeof TouchInputEvent.schema>): void {
 		events.clear();
+		const pending = this.#pendingEvents;
 		const count = this.#pendingEventCount;
 		for (let index = 0; index < count; index++) {
-			events.emit(this.#pendingEvents[index]);
+			events.emit(pending[index]);
 		}
 		this.#pendingEventCount = 0;
 	}

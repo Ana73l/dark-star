@@ -66,6 +66,21 @@ describe('Pointer devices', () => {
 		expect(world.resources.get(Mouse).pressed(MouseButton.Primary)).toBe(false);
 	});
 
+	it('keeps mouse movement at a button change when only the viewport position changed', async () => {
+		await using world = await createWorld().addPlugin(BrowserMouse()).build();
+		const events = world.events.get(MouseInputEvent)!;
+		pointer('pointerdown', { pointerType: 'mouse', buttons: 1 });
+		pointer('pointermove', { pointerType: 'mouse', buttons: 3, clientX: 20 });
+		pointer('pointermove', { pointerType: 'mouse', buttons: 1, clientX: 20 });
+		await world.tick();
+
+		expect(events.count).toBe(4);
+		expect(events.get(1)).toMatchObject({ kind: MouseEventKind.Pressed, button: MouseButton.Secondary });
+		expect(events.get(2)).toMatchObject({ kind: MouseEventKind.Moved, x: 20, deltaX: 0 });
+		expect(events.get(3)).toMatchObject({ kind: MouseEventKind.Released, button: MouseButton.Secondary });
+		expect(world.resources.get(Mouse).deltaX).toBe(0);
+	});
+
 	it('preserves simultaneous mouse buttons without creating motion for stationary changes', async () => {
 		await using world = await createWorld().addPlugin(BrowserMouse()).build();
 		const mouse = world.resources.get(Mouse);
@@ -232,15 +247,19 @@ describe('Pen', () => {
 
 		const start = pointer('pointerdown', { ...pen, buttons: 1, pressure: 0.5, tiltX: -45, altKey: true });
 		pointer('pointermove', { ...pen, buttons: 1, pressure: 0.75, tiltY: 70 });
-		pointer('pointermove', { ...pen, buttons: 3, pressure: 1, clientX: 16 });
+		const moved = pointer('pointermove', { ...pen, buttons: 3, pressure: 1, clientX: 16, tiltX: 25, shiftKey: true });
 		await world.tick();
-		expect(events.count).toBe(3);
+		expect(events.count).toBe(4);
 		expect(events.get(0)).toMatchObject({
 			kind: PenEventKind.Pressed, button: PenButton.Tip, pressure: 0.5, tiltX: -45,
 			modifiers: InputModifier.Alt, timestamp: start
 		});
 		expect(events.get(1)).toMatchObject({ kind: PenEventKind.Moved, pressure: 0.75, tiltY: 70 });
 		expect(events.get(2)).toMatchObject({ kind: PenEventKind.Pressed, button: PenButton.Barrel, x: 16 });
+		expect(events.get(3)).toMatchObject({
+			kind: PenEventKind.Moved, x: 16, pressure: 1, tiltX: 25, modifiers: InputModifier.Shift,
+			timestamp: moved, sequence: events.get(2).sequence + 1
+		});
 		expect(state.held(PenButton.Tip)).toBe(true);
 		expect(state.pressed(PenButton.Barrel)).toBe(true);
 		expect(state.hovering).toBe(false);
@@ -263,6 +282,88 @@ describe('Pen', () => {
 		await world.tick();
 		expect(state.hovering).toBe(false);
 		expect(events.get(0).kind).toBe(PenEventKind.LeftTarget);
+	});
+
+	it('reports motion once after a moving release and skips it for stationary button changes', async () => {
+		await using world = await createWorld().addPlugin(BrowserPen()).build();
+		const events = world.events.get(PenInputEvent)!;
+		const state = world.resources.get(Pen);
+		pointer('pointerdown', { ...pen, buttons: 1 });
+		pointer('pointermove', { ...pen, buttons: 1, clientY: 28 });
+		pointer('pointermove', { ...pen, buttons: 3, clientY: 28 });
+		pointer('pointermove', { ...pen, buttons: 1, clientY: 29.5, pressure: 0.75 });
+		await world.tick();
+
+		expect(events.count).toBe(5);
+		expect(events.get(1)).toMatchObject({ kind: PenEventKind.Moved, y: 28 });
+		expect(events.get(2)).toMatchObject({ kind: PenEventKind.Pressed, button: PenButton.Barrel, y: 28 });
+		expect(events.get(3)).toMatchObject({ kind: PenEventKind.Released, button: PenButton.Barrel, y: 29.5 });
+		expect(events.get(4)).toMatchObject({ kind: PenEventKind.Moved, y: 29.5, pressure: 0.75 });
+		expect(state.deltaY).toBe(6.5);
+
+		pointer('pointermove', { ...pen, buttons: 3, clientY: 29.5, movementX: 1 });
+		await world.tick();
+		expect(events.count).toBe(2);
+		expect(events.get(0)).toMatchObject({ kind: PenEventKind.Pressed, button: PenButton.Barrel });
+		expect(events.get(1).kind).toBe(PenEventKind.Moved);
+		expect(state.deltaX).toBe(0);
+	});
+
+	it.each(['lostpointercapture', 'pointercancel', 'blur'])(
+		'keeps a stroke canceled when the pen moves with the tip down after %s',
+		async (interruption) => {
+			const canvas = surface();
+			await using world = await createWorld().addPlugin(BrowserPen({ target: canvas })).build();
+			const state = world.resources.get(Pen);
+			const events = world.events.get(PenInputEvent)!;
+			pointer('pointerdown', { ...pen, buttons: 1 }, canvas);
+			await world.tick();
+
+			if (interruption === 'blur') {
+				window.dispatchEvent(new Event('blur'));
+			} else {
+				pointer(interruption, pen, canvas);
+			}
+			pointer('pointermove', { ...pen, buttons: 1, clientX: 30 }, canvas);
+			await world.tick();
+			expect(events.count).toBe(2);
+			expect(events.get(0).kind).toBe(PenEventKind.Canceled);
+			expect(events.get(1)).toMatchObject({ kind: PenEventKind.Moved, x: 30 });
+			expect(state.held(PenButton.Tip)).toBe(false);
+			expect(state.pressed(PenButton.Tip)).toBe(false);
+			expect(state.released(PenButton.Tip)).toBe(true);
+
+			// The pen lifts outside the surface, so it never delivers a pointerup here.
+			pointer('pointerleave', { ...pen, buttons: 1 }, canvas);
+			await world.tick();
+			expect(state.held(PenButton.Tip)).toBe(false);
+			expect(state.released(PenButton.Tip)).toBe(false);
+
+			pointer('pointerdown', { ...pen, buttons: 1 }, canvas);
+			await world.tick();
+			expect(state.pressed(PenButton.Tip)).toBe(true);
+			expect(state.held(PenButton.Tip)).toBe(true);
+		}
+	);
+
+	it('resumes hover without a second release when a canceled pen lifts on the surface', async () => {
+		const canvas = surface();
+		await using world = await createWorld().addPlugin(BrowserPen({ target: canvas })).build();
+		const state = world.resources.get(Pen);
+		const events = world.events.get(PenInputEvent)!;
+		pointer('pointerdown', { ...pen, buttons: 1 }, canvas);
+		pointer('lostpointercapture', pen, canvas);
+		pointer('pointermove', { ...pen, buttons: 3, pressure: 0.5 }, canvas);
+		await world.tick();
+		expect(state.held(PenButton.Tip)).toBe(false);
+		expect(state.pressed(PenButton.Barrel)).toBe(false);
+
+		pointer('pointerup', pen, canvas);
+		await world.tick();
+		expect(events.count).toBe(0);
+		expect(state.pressure).toBe(0);
+		expect(state.hovering).toBe(true);
+		expect(state.released(PenButton.Tip)).toBe(false);
 	});
 
 	it('distinguishes releases from interruption and detaches both devices on disposal', async () => {

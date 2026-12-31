@@ -24,6 +24,10 @@ export type PenEventKind = (typeof PenEventKind)[keyof typeof PenEventKind];
  * Each sample includes its own pressure and tilt so a stroke can vary in
  * thickness within a tick. Use `sequence` to order samples relative to the
  * other input streams and `timestamp` to measure the interval between samples.
+ *
+ * A button change during movement produces the button transitions followed
+ * by one `Moved` record at the same timestamp. After `Canceled`, movement
+ * can update the pen position, but only a new press can begin a stroke.
  */
 export const PenInputEvent = event({
 	/** Transition or sample from `PenEventKind`. */

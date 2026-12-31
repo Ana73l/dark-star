@@ -106,6 +106,8 @@ Use `read(KeyboardInputEvent)` for individual key transitions and `read(MouseInp
 
 A finger can touch down and lift between ticks, leaving `touch.count` at zero. Read `TouchInputEvent` for both edges. `TouchEventKind` distinguishes `Pressed`, `Moved`, `Released` and `Canceled`. Read `PenInputEvent` for pressure and tilt at each sample. `PenEventKind` also includes `LeftTarget`. A cancellation ends the interaction without completing a tap or stroke.
 
+When a pen button changes during movement, the stream reports the button change first and then one `Moved` sample. After `Canceled`, the pen can still move across the surface. Wait for a new tip or eraser press before drawing again.
+
 Mouse, touch and pen events include the modifier keys held when each event arrived. Import `hasModifier` and `InputModifier`, then use `hasModifier(modifiers[row], InputModifier.Shift)` when iterating the event columns. The other flags are `Control`, `Alt`, and `Meta`. This also works with `BrowserMouse()` alone. Cancellation records carry zero modifiers.
 
 `MouseEventKind.LeftTarget` records a mouse `pointerleave` from the configured element. It carries viewport coordinates and modifiers, with zero movement deltas. Use it to clear hover or stop edge scrolling. During a captured drag, the browser can defer the leave event until capture ends.

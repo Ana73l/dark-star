@@ -11,10 +11,13 @@ import { Touch } from './touch.resource';
  * still active at publication. The stream also retains completed taps and
  * cancellations in capture order.
  */
-export const publishTouch = system([write(Touch), write(TouchInputEvent)], (touch, events) => {
-	touch.publish();
-	touch.publishEvents(events);
-})
+export const publishTouch = system(
+	[write(Touch), write(TouchInputEvent)],
+	(touch, events) => {
+		touch.publish();
+		touch.publishEvents(events);
+	}
+)
 	.forceOnMainThread()
 	.meta({
 		name: '@dark-star/input/publishTouch',

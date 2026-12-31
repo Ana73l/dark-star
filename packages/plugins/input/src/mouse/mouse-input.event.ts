@@ -33,8 +33,10 @@ export type MouseEventKind = (typeof MouseEventKind)[keyof typeof MouseEventKind
  * Mouse samples, button transitions, and pointer lifecycle events captured since the previous publication.
  *
  * @remarks Use `read(MouseInputEvent)` after `publishMouse` to read rows in
- * capture order. Each movement or scroll event produces its own row. Compare
- * `sequence` across device streams for cross-device order.
+ * capture order. When a button changes while the mouse moves, its transition
+ * precedes the movement row. The movement deltas retain the browser's values
+ * even when only the viewport coordinates changed. Compare `sequence` across
+ * device streams for cross-device order.
  */
 export const MouseInputEvent = event({
 	/** Sample or transition from `MouseEventKind`. */

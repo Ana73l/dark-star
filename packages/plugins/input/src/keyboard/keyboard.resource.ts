@@ -1,4 +1,6 @@
-import { resource, type DataFromSchema, type EventStreamWriter, type ResourceChanges, type ResourceLifecycle } from '@dark-star/ecs';
+import {
+	resource, type DataFromSchema, type EventStreamWriter, type ResourceChanges, type ResourceLifecycle
+} from '@dark-star/ecs';
 
 import { ButtonFlag, publishButtons, recordButton, releaseButtons } from '../button-state';
 import { allocateInputBuffer } from '../input-buffer';
@@ -21,96 +23,100 @@ type KeyboardInputRow = DataFromSchema<{
  * through the backing buffer they receive during initialization.
  */
 class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> {
-    /** Published flag bytes indexed by physical key ID. */
-    #keys!: Uint8Array;
-    /** Main-thread held state and transitions accumulated from DOM events. */
-    #pending!: Uint8Array;
-    /** Snapshot buffer waiting to be sent to worker instances during initialization. */
-    #initialBuffer?: ArrayBufferLike;
-    /** Removes the keyboard and focus listeners using the references used to attach them. */
-    #detachListeners?: () => void;
-    /** Whether pending input changed or the published snapshot still contains one-tick edges. */
-    #needsPublish = false;
-
+	readonly #nextSequence: () => number;
 	/** Reusable payloads indexed in capture order. */
 	readonly #pendingEvents: KeyboardInputRow[] = [];
 	#pendingEventCount = 0;
-	readonly #nextSequence: () => number;
+
+	/** Main-thread held state and transitions accumulated from DOM events. */
+	#pending!: Uint8Array;
+	/** Whether pending input changed or the published snapshot still contains one-tick edges. */
+	#needsPublish = false;
+	/** Removes the keyboard and focus listeners using the references used to attach them. */
+	#detachListeners?: () => void;
+
+	/** Published flag bytes indexed by physical key ID. */
+	#keys!: Uint8Array;
+	/** Snapshot buffer waiting to be sent to worker instances during initialization. */
+	#initialBuffer?: ArrayBufferLike;
 
 	constructor(nextSequence: () => number) {
 		this.#nextSequence = nextSequence;
 	}
 
-    /**
-     * Reads the key's down state at publication.
-     *
-     * @param key - Physical key from `KeyboardKey`.
-     * @returns True while the key remains held, including ticks without new events.
-     */
-    public held(key: KeyboardKey): boolean {
-        return (this.#keys[key] & ButtonFlag.Held) !== 0;
-    }
+	/**
+	 * Reads the key's down state at publication.
+	 *
+	 * @param key - Physical key from `KeyboardKey`.
+	 * @returns True while the key remains held, including ticks without new events.
+	 */
+	public held(key: KeyboardKey): boolean {
+		return (this.#keys[key] & ButtonFlag.Held) !== 0;
+	}
 
-    /**
-     * Reports whether the key went down at least once since the previous publication.
-     *
-     * @remarks
-     * Browser auto-repeat is ignored. A key pressed and released within the same
-     * interval reports both transitions, with `held` reflecting the final state.
-     *
-     * @param key - Physical key from `KeyboardKey`.
-     * @returns True when the current snapshot contains a press edge.
-     */
-    public pressed(key: KeyboardKey): boolean {
-        return (this.#keys[key] & ButtonFlag.Pressed) !== 0;
-    }
+	/**
+	 * Reports whether the key went down at least once since the previous publication.
+	 *
+	 * @remarks
+	 * Browser auto-repeat is ignored. A key pressed and released within the same
+	 * interval reports both transitions, with `held` reflecting the final state.
+	 *
+	 * @param key - Physical key from `KeyboardKey`.
+	 * @returns True when the current snapshot contains a press edge.
+	 */
+	public pressed(key: KeyboardKey): boolean {
+		return (this.#keys[key] & ButtonFlag.Pressed) !== 0;
+	}
 
-    /**
-     * Reports whether the key went up at least once since the previous publication.
-     *
-     * @param key - Physical key from `KeyboardKey`.
-     * @returns True when a keyup event or focus loss released the key.
-     */
-    public released(key: KeyboardKey): boolean {
-        return (this.#keys[key] & ButtonFlag.Released) !== 0;
-    }
+	/**
+	 * Reports whether the key went up at least once since the previous publication.
+	 *
+	 * @param key - Physical key from `KeyboardKey`.
+	 * @returns True when a keyup event or focus loss released the key.
+	 */
+	public released(key: KeyboardKey): boolean {
+		return (this.#keys[key] & ButtonFlag.Released) !== 0;
+	}
 
-    /**
-     * @internal
-     *
-     * Allocates one flag byte per key in the pending and published buffers.
-     */
-    public init(): void {
-        const buffer = allocateInputBuffer(keyboardKeyCount);
-        this.applyChanges(buffer);
-        this.#initialBuffer = buffer;
-        this.#pending = new Uint8Array(keyboardKeyCount);
-    }
+	/**
+	 * @internal
+	 *
+	 * Allocates one flag byte per key in the pending and published buffers.
+	 */
+	public init(): void {
+		const buffer = allocateInputBuffer(keyboardKeyCount);
+		this.applyChanges(buffer);
+		this.#initialBuffer = buffer;
+		this.#pending = new Uint8Array(keyboardKeyCount);
+	}
 
-    /**
-     * @internal
-     *
-     * Starts collecting keyboard events after the main world initializes the resource.
-     *
-     * @param element - Optional focused surface for key events. Defaults to the window.
-     */
-    public attach(element?: HTMLElement): void {
-        if (typeof window === 'undefined') {
-            return;
-        }
+	/**
+	 * @internal
+	 *
+	 * Starts collecting keyboard events after the main world initializes the resource.
+	 *
+	 * @param element - Optional focused surface for key events. Defaults to the window.
+	 */
+	public attach(element?: HTMLElement): void {
+		if (typeof window === 'undefined') {
+			return;
+		}
 
-        this.#detachListeners?.();
-        const view = window;
-        const target: GlobalEventHandlers = element ?? view;
+		this.#detachListeners?.();
+		const view = window;
+		const target: GlobalEventHandlers = element ?? view;
+
 		/** Records the first keydown in a press and ignores repeated keydown events. */
 		const onKeyDown = (event: KeyboardEvent): void => {
 			if (!event.repeat) {
 				this.#record(event.code, true, event.timeStamp);
 			}
 		};
+
 		const onKeyUp = (event: KeyboardEvent): void => {
 			this.#record(event.code, false, event.timeStamp);
 		};
+
 		/** Releases held keys when the surface stops receiving keyup events. */
 		const releaseKeys = (event: Event): void => {
 			const timestamp = event.timeStamp;
@@ -118,6 +124,7 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
 				this.#needsPublish = true;
 			}
 		};
+
 		const onFocusOut = (event: FocusEvent): void => {
 			const next = event.relatedTarget;
 			if (!(next instanceof Node) || !element?.contains(next)) {
@@ -125,47 +132,48 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
 			}
 		};
 
-        this.#detachListeners = () => {
-            target.removeEventListener('keydown', onKeyDown);
-            target.removeEventListener('keyup', onKeyUp);
-            view.removeEventListener('blur', releaseKeys);
-            element?.removeEventListener('focusout', onFocusOut);
-        };
-        target.addEventListener('keydown', onKeyDown);
-        target.addEventListener('keyup', onKeyUp);
-        view.addEventListener('blur', releaseKeys);
-        element?.addEventListener('focusout', onFocusOut);
-    }
+		this.#detachListeners = () => {
+			target.removeEventListener('keydown', onKeyDown);
+			target.removeEventListener('keyup', onKeyUp);
+			view.removeEventListener('blur', releaseKeys);
+			element?.removeEventListener('focusout', onFocusOut);
+		};
 
-    /**
-     * @internal
-     *
-     * Hands the snapshot buffer to the ECS resource synchronizer once.
-     *
-     * @returns The initial buffer, or undefined after it has been drained.
-     */
-    public drainChanges(): ArrayBufferLike | undefined {
-        const buffer = this.#initialBuffer;
-        this.#initialBuffer = undefined;
-        return buffer;
-    }
+		target.addEventListener('keydown', onKeyDown);
+		target.addEventListener('keyup', onKeyUp);
+		view.addEventListener('blur', releaseKeys);
+		element?.addEventListener('focusout', onFocusOut);
+	}
 
-    /**
-     * @internal
-     *
-     * Creates a typed view over the published keyboard state.
-     *
-     * @param buffer - Backing buffer holding one flag byte per key ID.
-     */
-    public applyChanges(buffer: ArrayBufferLike): void {
-        this.#keys = new Uint8Array(buffer);
-    }
+	/**
+	 * @internal
+	 *
+	 * Hands the snapshot buffer to the ECS resource synchronizer once.
+	 *
+	 * @returns The initial buffer, or undefined after it has been drained.
+	 */
+	public drainChanges(): ArrayBufferLike | undefined {
+		const buffer = this.#initialBuffer;
+		this.#initialBuffer = undefined;
+		return buffer;
+	}
 
-    /**
-     * @internal
-     *
-     * Detaches the DOM listeners, if this instance attached them.
-     */
+	/**
+	 * @internal
+	 *
+	 * Creates a typed view over the published keyboard state.
+	 *
+	 * @param buffer - Backing buffer holding one flag byte per key ID.
+	 */
+	public applyChanges(buffer: ArrayBufferLike): void {
+		this.#keys = new Uint8Array(buffer);
+	}
+
+	/**
+	 * @internal
+	 *
+	 * Detaches the DOM listeners, if this instance attached them.
+	 */
 	public dispose(): void {
 		this.#detachListeners?.();
 		this.#detachListeners = undefined;
@@ -173,20 +181,20 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
 		this.#pendingEventCount = 0;
 	}
 
-    /**
-     * @internal
-     *
-     * Updates the published snapshot from the main thread.
-     *
-     * @remarks
-     * Held flags carry forward. Published press and release flags schedule another
-     * update on the next tick to expire those transitions, even if input is idle.
-     */
-    public publish(): void {
-        if (this.#needsPublish) {
-            this.#needsPublish = publishButtons(this.#pending, this.#keys);
-        }
-    }
+	/**
+	 * @internal
+	 *
+	 * Updates the published snapshot from the main thread.
+	 *
+	 * @remarks
+	 * Held flags carry forward. Published press and release flags schedule another
+	 * update on the next tick to expire those transitions, even if input is idle.
+	 */
+	public publish(): void {
+		if (this.#needsPublish) {
+			this.#needsPublish = publishButtons(this.#pending, this.#keys);
+		}
+	}
 
 	/**
 	 * @internal
@@ -204,6 +212,8 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
 	}
 
 	/**
+	 * @private
+	 *
 	 * Resolves a browser key code and records a transition for the next tick.
 	 *
 	 * @param code - The physical key code supplied by the browser.
@@ -218,6 +228,11 @@ class KeyboardState implements ResourceLifecycle, ResourceChanges<ArrayBufferLik
 		}
 	}
 
+	/**
+	 * @private
+	 *
+	 * Retains the key and capture order in a reusable row until the next publication.
+	 */
 	#queueEvent(kind: KeyboardEventKind, key: number, timestamp: number): void {
 		const index = this.#pendingEventCount++;
 		const row = this.#pendingEvents[index] ??= { kind: 0, key: 0, timestamp: 0, sequence: 0 };

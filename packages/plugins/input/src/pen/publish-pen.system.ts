@@ -11,13 +11,16 @@ import { Pen } from './pen.resource';
  * while the stream preserves pressure, tilt and button transitions between
  * publications. Both are readable on ECS workers.
  */
-export const publishPen = system([write(Pen), write(PenInputEvent)], (pen, events) => {
-	pen.publish();
-	pen.publishEvents(events);
-})
+export const publishPen = system(
+	[write(Pen), write(PenInputEvent)],
+	(pen, events) => {
+		pen.publish();
+		pen.publishEvents(events);
+	}
+)
 	.forceOnMainThread()
 	.meta({
 		name: '@dark-star/input/publishPen',
 		displayName: 'Publish Pen Input',
-		description: 'Publishes the pen snapshot and pen samples and button transitions for the current tick.'
+		description: 'Publishes the pen snapshot, stroke samples and button transitions for the current tick.'
 	});

@@ -1,6 +1,8 @@
-import { resource, type DataFromSchema, type EventStreamWriter, type ResourceChanges, type ResourceLifecycle } from '@dark-star/ecs';
+import {
+	resource, type DataFromSchema, type EventStreamWriter, type ResourceChanges, type ResourceLifecycle
+} from '@dark-star/ecs';
 
-import { ButtonFlag, publishButtons, recordButton, releaseButtons } from '../button-state';
+import { ButtonFlag, isStationaryButtonChange, publishButtons, recordButton, releaseButtons } from '../button-state';
 import { allocateInputBuffer } from '../input-buffer';
 import { InputEventSequence } from '../input-event-sequence.resource';
 import { readModifiers } from '../input-modifier';
@@ -49,27 +51,28 @@ const mouseButtonMasks = [1, 4, 2, 8, 16] as const;
  * the pointer and button views in a single backing buffer shared with ECS workers.
  */
 class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> {
-	/** Published position, movement, and wheel values at the start of the backing buffer. */
-	#pointer!: Float64Array;
-	/** Published flag bytes immediately following the pointer values. */
-	#buttons!: Uint8Array;
+	readonly #nextSequence: () => number;
+	/** Reusable payloads indexed in capture order. */
+	readonly #pendingEvents: MouseInputRow[] = [];
+	#pendingEventCount = 0;
+
 	/** Latest coordinates and accumulated deltas from main-thread events. */
 	#pendingPointer!: Float64Array;
 	/** Main-thread button states and transitions waiting for publication. */
 	#pendingButtons!: Uint8Array;
-	/** Snapshot buffer waiting to be sent to worker instances during initialization. */
-	#initialBuffer?: ArrayBufferLike;
-	/** Removes mouse, wheel, and focus listeners using their original references. */
-	#detachListeners?: () => void;
 	/** Whether a pointer sample arrived or previously published deltas need clearing. */
 	#needsPointerPublish = false;
 	/** Whether button state changed or previously published edges need clearing. */
 	#needsButtonPublish = false;
+	/** Removes mouse, wheel, and focus listeners using their original references. */
+	#detachListeners?: () => void;
 
-	/** Reusable payloads indexed in capture order. */
-	readonly #pendingEvents: MouseInputRow[] = [];
-	#pendingEventCount = 0;
-	readonly #nextSequence: () => number;
+	/** Published position, movement, and wheel values at the start of the backing buffer. */
+	#pointer!: Float64Array;
+	/** Published flag bytes immediately following the pointer values. */
+	#buttons!: Uint8Array;
+	/** Snapshot buffer waiting to be sent to worker instances during initialization. */
+	#initialBuffer?: ArrayBufferLike;
 
 	constructor(nextSequence: () => number) {
 		this.#nextSequence = nextSequence;
@@ -214,12 +217,17 @@ class MouseState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> 
 				return;
 			}
 
-			this.#recordPosition(event);
 			const { movementX, movementY, timeStamp, buttons } = event;
-			if (heldMask && buttons !== heldMask) {
+			const buttonsChanged = heldMask !== 0 && buttons !== heldMask;
+			const stationary = buttonsChanged && isStationaryButtonChange(
+				event, this.#pendingPointer[Pointer.X], this.#pendingPointer[Pointer.Y]
+			);
+
+			this.#recordPosition(event);
+			if (buttonsChanged) {
 				heldMask = buttons;
 				this.#recordButtons(event, heldMask);
-				if (!movementX && !movementY) {
+				if (stationary) {
 					return;
 				}
 			}

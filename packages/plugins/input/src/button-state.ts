@@ -16,6 +16,21 @@ export const ButtonFlag = {
 } as const;
 
 /**
+ * @internal
+ *
+ * Checks whether a pointermove only changed the buttons. Browsers can report
+ * new viewport coordinates with zero movement deltas, while relative motion
+ * can leave the viewport position unchanged under pointer lock.
+ *
+ * @param event - Pointer sample carrying a button change.
+ * @param x - Previous horizontal position in viewport CSS pixels.
+ * @param y - Previous vertical position in viewport CSS pixels.
+ * @returns Whether both the position and relative motion indicate a stationary pointer.
+ */
+export const isStationaryButtonChange = (event: PointerEvent, x: number, y: number): boolean =>
+	!event.movementX && !event.movementY && event.clientX === x && event.clientY === y;
+
+/**
  * Records a key or button transition in the main thread's pending state.
  *
  * @remarks

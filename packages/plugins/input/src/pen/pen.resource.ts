@@ -2,7 +2,7 @@ import {
 	resource, type DataFromSchema, type EventStreamWriter, type ResourceChanges, type ResourceLifecycle
 } from '@dark-star/ecs';
 
-import { ButtonFlag, publishButtons, recordButton, releaseButtons } from '../button-state';
+import { ButtonFlag, isStationaryButtonChange, publishButtons, recordButton, releaseButtons } from '../button-state';
 import { allocateInputBuffer } from '../input-buffer';
 import { InputEventSequence } from '../input-event-sequence.resource';
 import { readModifiers } from '../input-modifier';
@@ -37,6 +37,7 @@ const contactMask = penButtonMasks[PenButton.Tip] | penButtonMasks[PenButton.Era
  */
 class PenState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> {
 	readonly #nextSequence: () => number;
+	/** Reusable payloads indexed in capture order. */
 	readonly #pendingEvents: PenInputRow[] = [];
 	#pendingEventCount = 0;
 
@@ -45,6 +46,7 @@ class PenState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> {
 	#pendingButtons!: Uint8Array;
 	#needsPublish = false;
 	#inRange = false;
+	/** Only a press on this surface can begin tracking a set of held buttons. */
 	#heldMask = 0;
 	#detachListeners?: () => void;
 
@@ -194,18 +196,34 @@ class PenState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> {
 				return;
 			}
 
+			// Only pointerdown starts an interaction. A move can still report
+			// depressed buttons after capture loss or window blur.
+			const buttonsChanged = this.#heldMask !== 0 && this.#heldMask !== event.buttons;
+			const stationary = buttonsChanged && isStationaryButtonChange(
+				event, this.#pending[Sample.X], this.#pending[Sample.Y]
+			);
+
 			this.#recordSample(event);
-			if (this.#heldMask !== event.buttons && this.#recordButtons(event)) {
-				return;
+			if (buttonsChanged) {
+				const changed = this.#recordButtons(event);
+				if (changed && stationary) {
+					return;
+				}
 			}
 
 			this.#queueEvent(PenEventKind.Moved, event.timeStamp, readModifiers(event));
 		};
 
 		const onPointerUp = (event: PointerEvent): void => {
-			if (event.pointerType === 'pen' && event.isPrimary && this.#heldMask) {
-				capturedPointer = undefined;
-				this.#recordSample(event);
+			if (event.pointerType !== 'pen' || !event.isPrimary || (!this.#heldMask && !this.#inRange)) {
+				return;
+			}
+
+			// A pen that moved back onto the surface can resume hovering on
+			// release even if the original stroke was canceled.
+			capturedPointer = undefined;
+			this.#recordSample(event);
+			if (this.#heldMask) {
 				this.#recordButtons(event);
 			}
 		};
@@ -339,9 +357,10 @@ class PenState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> {
 	 */
 	public publishEvents(events: EventStreamWriter<typeof PenInputEvent.schema>): void {
 		events.clear();
+		const pending = this.#pendingEvents;
 		const count = this.#pendingEventCount;
 		for (let index = 0; index < count; index++) {
-			events.emit(this.#pendingEvents[index]);
+			events.emit(pending[index]);
 		}
 		this.#pendingEventCount = 0;
 	}
@@ -372,8 +391,11 @@ class PenState implements ResourceLifecycle, ResourceChanges<ArrayBufferLike> {
 	/**
 	 * @private
 	 *
-	 * Compares the DOM button mask on every transition. Pressing the barrel
-	 * button during a stroke can produce a pointermove instead of a pointerdown.
+	 * Records each button transition within an active interaction. Pressing the
+	 * barrel button during a stroke can produce a pointermove. Queue its button
+	 * changes first so a following movement sample sees the new button state.
+	 *
+	 * @returns Whether a tracked button changed state.
 	 */
 	#recordButtons(event: PointerEvent): boolean {
 		this.#heldMask = event.buttons;

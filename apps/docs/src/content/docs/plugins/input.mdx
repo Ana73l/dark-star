@@ -302,7 +302,9 @@ The record carries the leave position in viewport CSS pixels, the modifiers held
 
 ### Interrupting mouse input
 
-`MouseEventKind.Released` reports a tracked button going up. When several buttons are held, the browser can report a button change during `pointermove`. The plugin preserves each button transition even if the pointer stays still. `MouseEventKind.Canceled` reports a mouse `pointercancel`, capture loss before a normal `pointerup`, or window blur. Window blur can cancel mouse input while the pointer is hovering with every button up.
+`MouseEventKind.Released` reports a tracked button going up. When several buttons are held, the browser can report a button change during `pointermove`. The plugin records the transition first, followed by one `Moved` record if the mouse also moved. Its `x` and `y` can change even when the browser reports zero `deltaX` and `deltaY`.
+
+`MouseEventKind.Canceled` reports a mouse `pointercancel`, capture loss before a normal `pointerup`, or window blur. Window blur can cancel mouse input while the pointer is hovering with every button up.
 
 A cancellation publishes one record for the device. It carries the last pointer coordinates and zero movement deltas and modifiers. Each previously held button reports a release edge through `mouse.released()` for that tick. Use the event kind when handling gestures. For example, a click detector can check its distance or time threshold on `Released` and discard the pending click on `Canceled`.
 
@@ -358,7 +360,9 @@ A pen can change pressure without moving across the surface. Read the samples in
 | `timestamp` | `f64` | Browser event time in milliseconds. |
 | `sequence` | `f64` | Capture order across devices in this world. |
 
-Use `LeftTarget` to hide the brush preview. `Canceled` interrupts a stroke on pointer cancellation, early capture loss or window blur. The snapshot reports a release edge for each held control.
+When the barrel button changes as the pen moves, the stream reports the button transition followed by one `Moved` record. Both carry the same timestamp and coordinates, so a drawing tool can update its brush settings before drawing that point. A button change alone produces only the transition.
+
+Use `LeftTarget` to hide the brush preview. `Canceled` interrupts a stroke on pointer cancellation, early capture loss or window blur. The snapshot reports a release edge for each held control. The pen can keep sending `Moved` samples while its tip is still down. Wait for a new tip or eraser press to start another stroke.
 
 ### Pointer modifiers
 
