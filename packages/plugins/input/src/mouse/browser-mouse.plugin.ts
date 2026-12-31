@@ -32,6 +32,8 @@ const defaultBrowserMouse = browserMouse();
  * The system created by {@link attachMouse} connects the device during
  * {@link Startup}, and {@link publishMouse} runs in {@link InputPhase}.
  * An element target captures mouse drags and prevents native wheel scrolling.
+ * Mouse Pointer Events keep compatibility clicks from touches and pens out
+ * of the mouse stream. Install the corresponding device plugins to read them.
  *
  * @param options - Input surface to use in the main world. Defaults to the browser window.
  * @returns The plugin descriptor to pass to `addPlugin()`.

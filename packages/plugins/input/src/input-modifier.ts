@@ -1,4 +1,4 @@
-/** Modifier flags captured with a browser mouse event. */
+/** Modifier flags captured with mouse, touch and pen events. */
 export const InputModifier = {
 	/** Shift was held. */
 	Shift: 1,
@@ -14,11 +14,22 @@ export const InputModifier = {
 export type InputModifier = (typeof InputModifier)[keyof typeof InputModifier];
 
 /**
- * Checks whether a modifier key was held when a mouse event was captured.
+ * Checks whether a modifier key was held when a pointer or wheel event was captured.
  *
  * @param modifiers - The event’s `modifiers` value.
  * @param modifier - The key to check.
  */
-export function hasModifier(modifiers: number, modifier: InputModifier): boolean {
-	return (modifiers & modifier) !== 0;
-}
+export const hasModifier = (modifiers: number, modifier: InputModifier): boolean =>
+	(modifiers & modifier) !== 0;
+
+/**
+ * @internal
+ *
+ * Samples the browser's modifier flags at capture time. The keyboard snapshot
+ * can already reflect later key transitions by the time a system reads the event.
+ */
+export const readModifiers = (event: MouseEvent): number =>
+	(event.shiftKey ? InputModifier.Shift : 0)
+	| (event.ctrlKey ? InputModifier.Control : 0)
+	| (event.altKey ? InputModifier.Alt : 0)
+	| (event.metaKey ? InputModifier.Meta : 0);

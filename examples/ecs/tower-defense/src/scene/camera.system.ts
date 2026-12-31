@@ -6,10 +6,11 @@ import { Battlefield } from '../config/battlefield.resource';
 
 import {
 	CameraPicking,
+	dragGround,
 	focusGround,
 	focusSector,
 	isOverview,
-	pan,
+	maximumZoom,
 	rotate,
 	scrollEdge,
 	showOverview,
@@ -38,20 +39,25 @@ export const controlCamera = query()
 					return;
 				}
 
-				inputs.each(({ action, x, y, aspect }) => {
+				inputs.each((input) => {
+					const { action, x, y, aspect } = input;
 					switch (action) {
 						case CameraAction.Orbit:
-							rotate(orbit, x, y);
+							if (layout.orbit) {
+								rotate(orbit, x, y);
+							}
 							break;
 						case CameraAction.Pan:
-							pan(orbit, controls, x, y);
+							dragGround(orbit, controls, layout, lens.fovY, input);
 							break;
 						case CameraAction.Zoom:
-							zoom(controls, x);
+							zoom(controls, x, layout.minZoom, maximumZoom(orbit, layout, lens.fovY, aspect || 1));
 							break;
 						case CameraAction.EdgeScroll:
-							controls.edgeX = x;
-							controls.edgeY = y;
+							if (layout.edgeScroll) {
+								controls.edgeX = x;
+								controls.edgeY = y;
+							}
 							break;
 						case CameraAction.Sector:
 							focusSector(orbit, controls, layout, x);

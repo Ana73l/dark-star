@@ -22,20 +22,53 @@ export interface Wave {
 	readonly reward: number;
 }
 
-/** The map supplies the orbit views offered by its sector menu and overview button. */
+/** An orbit pose restored by the sector menu or the reset control. */
+export interface CameraSector {
+	readonly name: string;
+	readonly x: number;
+	readonly z: number;
+	/** Omit to open at the map's maximum zoom distance, including after a resize. */
+	readonly zoom?: number;
+	readonly yaw: number;
+	readonly pitch: number;
+}
+
+/** Extents on the ground plane, including any scenery needed to frame the route. */
+export interface CameraBounds {
+	readonly minX: number;
+	readonly maxX: number;
+	readonly minZ: number;
+	readonly maxZ: number;
+}
+
+/** A map-wide view where selecting a location returns to a closer view of the ground. */
+export interface CameraOverview {
+	readonly x: number;
+	readonly z: number;
+	readonly zoom: number;
+	/** Above this distance, a click navigates instead of selecting or building a tower. */
+	readonly threshold: number;
+	/** Camera pose when inspecting a point selected in the overview. */
+	readonly focus: Pick<CameraSector, 'yaw' | 'pitch'> & { readonly zoom: number };
+}
+
+/** Camera capabilities shared by pointer controls, framing and the HUD. */
 export interface CameraLayout {
-	readonly sectors: readonly {
-		readonly name: string;
-		readonly x: number;
-		readonly z: number;
-		readonly zoom: number;
-		readonly yaw: number;
-		readonly pitch: number;
-	}[];
+	readonly sectors: readonly CameraSector[];
 	readonly initialSector: number;
-	readonly overview: { readonly x: number; readonly z: number; readonly zoom: number };
-	readonly overviewThreshold: number;
 	readonly groundHeight: number;
+	/** Closest orbit distance, measured before portrait framing. */
+	readonly minZoom: number;
+	/** Omit to fit the bounds at the current aspect ratio. */
+	readonly maxZoom?: number;
+	/** Fixed views constrain the visible ground. Free orbits constrain the pivot. */
+	readonly bounds: CameraBounds;
+	/** Enables rotation by dragging. Fixed views use the sector's yaw and pitch. */
+	readonly orbit: boolean;
+	/** Allows a mouse near the canvas boundary to pan continuously. */
+	readonly edgeScroll: boolean;
+	/** Omit to offer a reset to the initial sector instead of a separate overview. */
+	readonly overview?: CameraOverview;
 }
 
 /** Cells inside this rectangle are buildable unless the terrain reserves them. */

@@ -1,18 +1,21 @@
-import { NIL_ID, read, resource, system, write, type EntityId, type EventStreamWriter } from '@dark-star/ecs';
-import { hasModifier, InputEventSequence, InputModifier, MouseEventKind, MouseInputEvent } from '@dark-star/input';
+import { NIL_ID, read, resource, system, write, type EntityId } from '@dark-star/ecs';
+import { hasModifier, InputEventSequence, InputModifier, MouseEventKind, MouseInputEvent, TouchInputEvent } from '@dark-star/input';
 import { ShadowSettings3 } from '@dark-star/render';
 
 import { BuildModeRequested } from '../building/build-mode-requested.event';
 import { SelectedTower } from '../building/selected-tower.component';
 import { UpgradeRequested } from '../building/upgrade-requested.event';
+import { Battlefield } from '../config/battlefield.resource';
 import { PauseRequested } from '../core/pause-requested.event';
 import { updatePause } from '../core/update-pause.system';
 import { CameraAction, CameraInput } from '../scene/camera-input.event';
 
 import type { getHudControls } from './hud';
+import { emitPan, emitPointer, TouchGesture } from './touch';
 
 const EDGE_SCROLL_MARGIN = 26;
 const CLICK_RADIUS = 5;
+
 type MouseColumns = Record<keyof typeof MouseInputEvent.schema, ArrayLike<number>>;
 
 class BrowserControlState {
@@ -25,7 +28,10 @@ class BrowserControlState {
 	pauseRequests = 0;
 	buildRequests = 0;
 	upgradeTarget: EntityId = NIL_ID;
+	readonly gesture = new TouchGesture();
+	touchRow?: ReturnType<typeof TouchInputEvent.createReadonlyInstance>;
 	heldButtons = 0;
+	dragging = false;
 	downX = 0;
 	downY = 0;
 	edgeX = 0;
@@ -43,7 +49,7 @@ export const disposeBrowserControls = system([write(BrowserControls)], (input) =
 	input.canvas = undefined;
 });
 
-/** Queue DOM input until the action phase can merge it with mouse events in capture order. */
+/** Queue DOM input until the action phase can merge it with pointer events in capture order. */
 export const createHudInput = (
 	controls: Pick<ReturnType<typeof getHudControls>, 'canvas' | 'pause' | 'build' | 'upgrade' | 'overview' | 'sector'>
 ) => system(
@@ -74,27 +80,14 @@ export const createHudInput = (
 const edgeStrength = (position: number, size: number): number =>
 	Math.max(0, 1 - (size - position) / EDGE_SCROLL_MARGIN) - Math.max(0, 1 - position / EDGE_SCROLL_MARGIN);
 
-const emitPointer = (
-	events: EventStreamWriter<typeof CameraInput.schema>,
-	rect: DOMRect,
-	action: number,
-	x: number,
-	y: number
-): void => {
-	events.emit({
-		action,
-		x: (x - rect.left) / rect.width * 2 - 1,
-		y: 1 - (y - rect.top) / rect.height * 2,
-		aspect: rect.width / rect.height,
-		height: rect.height
-	});
-};
-
-/** Publishes HUD commands and translates the tick's mouse events into battlefield actions. */
+/** Merge mouse, touch and HUD camera actions using the world's capture sequence. */
 export const applyBrowserInput = system(
-	[read(MouseInputEvent), write(BrowserControls), write(CameraInput), write(PauseRequested),
-		write(BuildModeRequested), write(UpgradeRequested), write(ShadowSettings3)],
-	(mouse, input, view, pauses, builds, upgrades, shadows) => {
+	[
+		read(MouseInputEvent), read(TouchInputEvent), read(Battlefield), write(BrowserControls),
+		write(CameraInput), write(PauseRequested), write(BuildModeRequested), write(UpgradeRequested),
+		write(ShadowSettings3)
+	],
+	(mouse, touches, battlefield, input, view, pauses, builds, upgrades, shadows) => {
 		const canvas = input.canvas;
 		if (canvas === undefined) {
 			return;
@@ -121,7 +114,7 @@ export const applyBrowserInput = system(
 		}
 
 		const actions = input.cameraActions;
-		if (mouse.count === 0) {
+		if (mouse.count === 0 && touches.count === 0) {
 			for (const action of actions) {
 				view.emit(action);
 			}
@@ -136,17 +129,58 @@ export const applyBrowserInput = system(
 		let hover: number | undefined;
 		let hoverX = 0;
 		let hoverY = 0;
+		const layout = battlefield.camera;
+		const gesture = input.gesture;
+		const touchCount = touches.count;
+		let touchIndex = 0;
+		let lastMouse = -1;
+		if (touchCount > 0) {
+			if (input.touchRow) {
+				touches.getInto(0, input.touchRow);
+			} else {
+				input.touchRow = touches.get(0);
+			}
+		}
+
+		// Mouse movement can be frequent. Keep its batch loop and advance a
+		// single reusable touch view only when the next finger event is due.
+		const flushBefore = (sequence: number): void => {
+			const touch = input.touchRow;
+			while (touch && touchIndex < touchCount && touch.sequence < sequence) {
+				while (hudAction < actions.length && actions[hudAction].sequence < touch.sequence) {
+					gesture.flush(view, rect);
+					view.emit(actions[hudAction++]);
+				}
+				hover = undefined;
+				if (input.edgeX || input.edgeY) {
+					input.edgeX = input.edgeY = 0;
+					edgeChanged = true;
+				}
+				gesture.handle(view, rect, layout.orbit, touch.kind, touch.id, touch.x, touch.y);
+				if (++touchIndex < touchCount) {
+					touches.getInto(touchIndex, touch);
+				}
+			}
+			if (touchCount) {
+				gesture.flush(view, rect);
+			}
+			while (hudAction < actions.length && actions[hudAction].sequence < sequence) {
+				view.emit(actions[hudAction++]);
+			}
+		};
+
 		for (const [count, columns] of mouse) {
 			// The mouse event schema uses only numeric columns.
 			const { kind, button, x, y, deltaX, deltaY, modifiers, sequence } = columns as MouseColumns;
 			for (let row = 0; row < count; row++) {
-				// HUD camera commands and pointer actions share capture order.
-				while (hudAction < actions.length && actions[hudAction].sequence < sequence[row]) {
-					view.emit(actions[hudAction++]);
+				lastMouse = sequence[row];
+				if (touchIndex < touchCount || hudAction < actions.length) {
+					flushBefore(sequence[row]);
 				}
 				switch (kind[row]) {
 					case MouseEventKind.Pressed:
 						if (input.heldButtons === 0) {
+							input.dragging = false;
 							input.downX = x[row];
 							input.downY = y[row];
 						}
@@ -155,7 +189,8 @@ export const applyBrowserInput = system(
 					case MouseEventKind.Released: {
 						const wasHeld = input.heldButtons !== 0;
 						input.heldButtons &= ~(1 << button[row]);
-						if (wasHeld && input.heldButtons === 0 && Math.hypot(x[row] - input.downX, y[row] - input.downY) <= CLICK_RADIUS) {
+						if (wasHeld && !input.dragging && input.heldButtons === 0
+							&& Math.hypot(x[row] - input.downX, y[row] - input.downY) <= CLICK_RADIUS) {
 							hover = undefined;
 							emitPointer(view, rect, CameraAction.Click, x[row], y[row]);
 						}
@@ -164,7 +199,8 @@ export const applyBrowserInput = system(
 					case MouseEventKind.Moved: {
 						const localX = x[row] - rect.left;
 						const localY = y[row] - rect.top;
-						const inside = localX >= 0 && localX <= rect.width && localY >= 0 && localY <= rect.height;
+						const inside = layout.edgeScroll && !input.heldButtons
+							&& localX >= 0 && localX <= rect.width && localY >= 0 && localY <= rect.height;
 						const edgeX = inside ? edgeStrength(localX, rect.width) : 0;
 						const edgeY = inside ? edgeStrength(localY, rect.height) : 0;
 						if (edgeX !== input.edgeX || edgeY !== input.edgeY) {
@@ -174,8 +210,17 @@ export const applyBrowserInput = system(
 						}
 						if (input.heldButtons !== 0) {
 							hover = undefined;
-							const action = hasModifier(modifiers[row], InputModifier.Shift) ? CameraAction.Pan : CameraAction.Orbit;
-							view.emit({ action, x: deltaX[row], y: deltaY[row] });
+							const dx = input.dragging ? deltaX[row] : x[row] - input.downX;
+							const dy = input.dragging ? deltaY[row] : y[row] - input.downY;
+							if (!input.dragging && Math.hypot(dx, dy) <= CLICK_RADIUS) {
+								break;
+							}
+							input.dragging = true;
+							if (layout.orbit && !hasModifier(modifiers[row], InputModifier.Shift)) {
+								view.emit({ action: CameraAction.Orbit, x: dx, y: dy });
+							} else {
+								emitPan(view, rect, x[row], y[row], dx, dy);
+							}
 						} else if (edgeX !== 0 || edgeY !== 0) {
 							hover = undefined;
 						} else if (placing) {
@@ -187,7 +232,7 @@ export const applyBrowserInput = system(
 					}
 					case MouseEventKind.Scrolled:
 						hover = undefined;
-						view.emit({ action: CameraAction.Zoom, x: deltaY[row] });
+						view.emit({ action: CameraAction.Zoom, x: deltaY[row], aspect: rect.width / rect.height });
 						break;
 					case MouseEventKind.LeftTarget:
 					case MouseEventKind.Canceled:
@@ -206,8 +251,14 @@ export const applyBrowserInput = system(
 			}
 		}
 
-		for (; hudAction < actions.length; hudAction++) {
-			view.emit(actions[hudAction]);
+		flushBefore(Infinity);
+		const help = input.hud?.cameraHelp;
+		if (help) {
+			const usingTouch = touchCount > 0 && input.touchRow && input.touchRow.sequence > lastMouse;
+			const hint = usingTouch ? help.dataset.touch : help.dataset.mouse;
+			if (hint && help.textContent !== hint) {
+				help.textContent = hint;
+			}
 		}
 		actions.length = 0;
 		if (edgeChanged) {

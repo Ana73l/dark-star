@@ -2,7 +2,7 @@ import { AssetsPlugin } from '@dark-star/assets/ecs';
 import { Dispose, Startup, createWorld } from '@dark-star/ecs';
 import { Geometry3 } from '@dark-star/geometry3';
 import { Graphics } from '@dark-star/graphics';
-import { BrowserMouse } from '@dark-star/input';
+import { BrowserMouse, BrowserTouch } from '@dark-star/input';
 import { Kinematics3 } from '@dark-star/kinematics3';
 import { Render, RenderPhase, ShadowSettings3, type RenderOptions } from '@dark-star/render';
 import { Spatial3 } from '@dark-star/spatial';
@@ -67,6 +67,7 @@ export const createShowcase = (
 	});
 	const builder = createBattlefield(preset)
 		.addPlugin(BrowserMouse({ target: 'canvas' }))
+		.addPlugin(BrowserTouch({ target: 'canvas' }))
 		.registerResource(BrowserControls)
 		.registerResource(CreaturePlayback)
 		.registerSystem(queueCreaturePlayback)

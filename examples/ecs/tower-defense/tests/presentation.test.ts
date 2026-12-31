@@ -22,7 +22,8 @@ import { WaveState } from '../src/enemy-ai/wave-state.component';
 import { ScenePhase } from '../src/phases';
 import { loadBattlefieldMeshes } from '../src/scene/battlefield-assets';
 import { BattlefieldMeshes } from '../src/scene/battlefield-meshes.singleton';
-import { pointAtElevation } from '../src/scene/camera';
+import { frameCamera, isOverview, pointAtElevation } from '../src/scene/camera';
+import { CameraControls } from '../src/scene/camera-controls.component';
 import { CameraAction, CameraInput } from '../src/scene/camera-input.event';
 import { CreatureModels } from '../src/scene/creature-models.resource';
 import { Impact } from '../src/scene/impact.component';
@@ -115,8 +116,78 @@ it('publishes late gameplay commands to scene systems before the automatic tick-
 	expect(visible).toEqual([2]);
 });
 
-it('picks the same XZ cell at platform and turret heights after orbiting and panning', async () => {
+it('fits the campaign on resize, locks its angle and keeps the pinch midpoint on the ground', async () => {
 	const { builder } = createShowcase();
+	await using world = await builder.useThreads(1).build();
+	await world.tick(1 / 60);
+	const id = [...query().with(ActiveCamera).select(Entity).resolve(world)][0][1][0];
+	const orbit = world.registry.getComponent(id, OrbitCamera3)!;
+	const controls = world.registry.getComponent(id, CameraControls)!;
+	const lens = world.registry.getComponent(id, PerspectiveCamera3)!;
+	const view = new CameraProjection3();
+	const ground = (x: number, y: number) => {
+		view.set(
+			world.registry.getComponent(id, Position3)!,
+			world.registry.getComponent(id, Rotation3)!,
+			lens,
+			1
+		);
+		return pointAtElevation(view, x, y, DEFENSE_HEIGHT)!;
+	};
+	const { bounds, minZoom } = campaign.camera;
+	const { targetX, targetZ, yaw, pitch } = orbit;
+	const initial = controls.zoom;
+	expect(initial).toBe(controls.maxZoom);
+	expect(isOverview(controls)).toBe(false);
+
+	await world.execute([write(CameraInput)], (inputs) => {
+		inputs.emit({ action: CameraAction.Orbit, x: 90, y: -50 });
+		inputs.emit({ action: CameraAction.Zoom, x: -1500, aspect: 1 });
+	});
+	await world.tick(1 / 60);
+	expect(orbit.yaw).toBe(yaw);
+	expect(orbit.pitch).toBe(pitch);
+	const before = ground(0.1, 0.2);
+	const distance = controls.zoom;
+	await world.execute([write(CameraInput)], (inputs) => {
+		inputs.emit({
+			action: CameraAction.Pan, x: 40, y: 20, aspect: 1, height: 400,
+			anchorX: 0.3, anchorY: 0.1, scale: 0.5
+		});
+	});
+	await world.tick(1 / 60);
+	expect(controls.zoom).toBeCloseTo(distance / 2);
+	const after = ground(0.3, 0.1);
+	expect(after.x).toBeCloseTo(before.x);
+	expect(after.z).toBeCloseTo(before.z);
+
+	await world.execute([write(CameraInput)], (inputs) => {
+		inputs.emit({ action: CameraAction.Zoom, x: -10000, aspect: 1 });
+		inputs.emit({ action: CameraAction.Pan, x: 100000, y: -100000 });
+	});
+	await world.tick(1 / 60);
+	expect(controls.zoom).toBe(minZoom);
+	expect(orbit.targetX).toBeGreaterThan(bounds.minX);
+	expect(orbit.targetX).toBeLessThan(targetX);
+	expect(orbit.targetZ).toBeLessThan(bounds.maxZ);
+	expect(orbit.targetZ).toBeGreaterThan(targetZ);
+
+	await world.execute([write(CameraInput)], (inputs) => inputs.emit({ action: CameraAction.Overview }));
+	await world.tick(1 / 60);
+	expect(orbit.targetX).toBe(targetX);
+	expect(orbit.targetZ).toBe(targetZ);
+	expect(controls.zoom).toBe(initial);
+	for (const aspect of [390 / 844, 844 / 390, 1]) {
+		frameCamera(orbit, controls, campaign.camera, lens.fovY, aspect);
+		expect(controls.zoom).toBe(controls.maxZoom);
+		expect(isOverview(controls)).toBe(false);
+	}
+	expect(controls.zoom).toBe(initial);
+});
+
+it('picks the same XZ cell after orbiting and panning on a map with rotation enabled', async () => {
+	const camera = { ...campaign.camera, orbit: true, maxZoom: 1000 };
+	const { builder } = createShowcase({ preset: { ...campaign, camera } });
 	await using world = await builder.useThreads(1).build();
 	await world.tick(1 / 60);
 	const cameras = query().with(ActiveCamera).select(Entity).resolve(world);
@@ -162,7 +233,8 @@ it('picks the same XZ cell at platform and turret heights after orbiting and pan
 });
 
 it('picks a pad on the campaign map even when the build grid is enabled', async () => {
-	const site = { x: campaign.camera.overview.x, z: campaign.camera.overview.z };
+	const { x: siteX, z: siteZ } = campaign.camera.sectors[campaign.camera.initialSector];
+	const site = { x: siteX, z: siteZ };
 	const { builder } = createShowcase({ preset: { ...campaign, pads: [site] } });
 	await using world = await builder.useThreads(1).build();
 	await world.tick(1 / 60);

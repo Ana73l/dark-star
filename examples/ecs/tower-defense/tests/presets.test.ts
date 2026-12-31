@@ -446,7 +446,7 @@ it('restores a sector bookmark after overview independently of the current match
 	write(MatchState).resolve(world).phase = MatchPhase.Victory;
 	await send(CameraAction.Sector, 5);
 	await send(CameraAction.Overview);
-	expect(controls.zoom).toBe(preset.camera.overview.zoom);
+	expect(controls.zoom).toBe(preset.camera.overview!.zoom);
 	await send(CameraAction.Overview);
 	const sector = preset.camera.sectors[5];
 	expect(controls.sector).toBe(5);

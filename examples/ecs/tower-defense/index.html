@@ -8,11 +8,6 @@
 </head>
 <body>
 	<canvas aria-label="3D tower defense battlefield"></canvas>
-	<header class="performance">
-		<h1>Tower Defense</h1>
-		<p id="status" role="status">Loading the battlefield&hellip;</p>
-		<p id="metrics"></p>
-	</header>
 	<section class="mission game-panel" aria-label="Mission">
 		<p id="wave-label">Ironwood</p>
 		<h2 id="mission-state">Prepare your defenses</h2>
@@ -21,11 +16,19 @@
 	</section>
 	<nav class="controls" aria-label="Battlefield controls">
 		<button id="pause" type="button" disabled>Pause</button>
-		<button id="overview" type="button" disabled>Overview</button>
-		<label id="sector-control">Sector <select id="sector" disabled></select></label>
-		<label>Graphics <select id="backend"><option value="webgl2">WebGL2</option><option value="webgpu">WebGPU</option></select></label>
-		<label class="shadow-control"><input id="shadows" type="checkbox"> Shadows</label>
-		<a id="mode" href="/?mode=stress">200k stress test</a>
+		<button id="menu" type="button" aria-expanded="false" aria-controls="settings">Menu</button>
+		<div id="settings">
+			<button id="overview" type="button" disabled>Reset view</button>
+			<label id="sector-control">Sector <select id="sector" disabled></select></label>
+			<label>Graphics <select id="backend"><option value="webgl2">WebGL2</option><option value="webgpu">WebGPU</option></select></label>
+			<label class="shadow-control"><input id="shadows" type="checkbox"> Shadows</label>
+			<a id="mode" href="/?mode=stress">200k stress test</a>
+			<header class="performance">
+				<h1>Tower Defense</h1>
+				<p id="status" role="status">Loading the battlefield&hellip;</p>
+				<p id="metrics"></p>
+			</header>
+		</div>
 	</nav>
 	<footer class="command-dock">
 		<aside id="tower-panel" class="tower-panel game-panel" aria-label="Selected tower" hidden>
@@ -55,7 +58,7 @@
 				<span>Build cannon</span><small id="build-cost"></small>
 			</button>
 		</div>
-		<p class="camera-help">Edges pan &middot; Drag to orbit &middot; Shift-drag to pan &middot; Scroll to zoom</p>
+		<p class="camera-help" id="camera-help"></p>
 	</footer>
 	<script type="module">
 		import { startShowcase } from './src/browser/main.ts';

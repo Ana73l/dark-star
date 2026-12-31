@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PreTick, assert, createWorld, phase, read, system } from '@dark-star/ecs';
 
 import {
-	BrowserInput, BrowserKeyboard, BrowserMouse, hasModifier, InputEventSequence, InputModifier, InputPhase,
+	BrowserInput, BrowserKeyboard, BrowserMouse, BrowserPen, BrowserTouch, hasModifier, InputEventSequence, InputModifier, InputPhase,
 	Keyboard, KeyboardEventKind, KeyboardInputEvent, KeyboardKey,
 	Mouse, MouseButton, MouseEventKind, MouseInputEvent,
 	publishMouse
@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 describe('Browser input', () => {
-	it('publishes both devices before a dependent input mapping phase within PreTick', async () => {
+	it('publishes keyboard and mouse before a dependent input mapping phase within PreTick', async () => {
 		const MapActions = phase(PreTick).after(InputPhase);
 		const samples: boolean[][] = [];
 		const readActions = system([read(Keyboard), read(Mouse)], (keyboard, mouse) => {
@@ -39,7 +39,7 @@ describe('Browser input', () => {
 			.build();
 
 		dispatch('keydown', { code: 'Space', repeat: false });
-		dispatch('mousedown', { clientX: 0, clientY: 0, button: MouseButton.Primary });
+		dispatch('pointerdown', { pointerType: 'mouse', buttons: 1, clientX: 0, clientY: 0, button: MouseButton.Primary });
 		await world.tick();
 		await world.tick();
 
@@ -108,15 +108,16 @@ describe('Browser input', () => {
 		await using world = await createWorld().addPlugin(BrowserMouse()).build();
 		const stream = world.events.get(MouseInputEvent)!;
 
-		const movement = dispatch('mousemove', {
+		const movement = dispatch('pointermove', {
+			pointerType: 'mouse', buttons: 0,
 			clientX: 10, clientY: 20, movementX: 3, movementY: -2, shiftKey: true, altKey: true
 		});
 		const scroll = dispatch('wheel', {
 			clientX: 14, clientY: 25, deltaX: 0.5, deltaY: -0.5, deltaMode: 2, metaKey: true
 		});
-		const down = dispatch('mousedown', { clientX: 14, clientY: 25, button: MouseButton.Forward, ctrlKey: true });
-		dispatch('mousedown', { clientX: 14, clientY: 25, button: MouseButton.Forward });
-		dispatch('mousedown', { clientX: 14, clientY: 25, button: 7 });
+		const down = dispatch('pointerdown', { pointerType: 'mouse', buttons: 16, clientX: 14, clientY: 25, button: MouseButton.Forward, ctrlKey: true });
+		dispatch('pointerdown', { pointerType: 'mouse', buttons: 16, clientX: 14, clientY: 25, button: MouseButton.Forward });
+		dispatch('pointerdown', { pointerType: 'mouse', clientX: 14, clientY: 25, button: 7, buttons: 16 });
 		expect(stream.count).toBe(0);
 		await world.tick();
 
@@ -144,7 +145,7 @@ describe('Browser input', () => {
 		expect(world.resources.get(Mouse).held(MouseButton.Forward)).toBe(false);
 		expect(world.resources.get(Mouse).released(MouseButton.Forward)).toBe(true);
 
-		dispatch('mouseup', { clientX: 14, clientY: 25, button: MouseButton.Forward });
+		dispatch('pointerup', { pointerType: 'mouse', buttons: 0, clientX: 14, clientY: 25, button: MouseButton.Forward });
 		await world.tick();
 		expect(stream.count).toBe(0);
 
@@ -161,8 +162,8 @@ describe('Browser input', () => {
 		const mouse = world.resources.get(Mouse);
 		const point = { clientX: 12, clientY: 24 };
 
-		dispatch('mousedown', { ...point, button: MouseButton.Primary });
-		dispatch('mousedown', { ...point, button: MouseButton.Secondary });
+		dispatch('pointerdown', { pointerType: 'mouse', buttons: 1, ...point, button: MouseButton.Primary });
+		dispatch('pointermove', { ...point, pointerType: 'mouse', button: MouseButton.Secondary, buttons: 3 });
 		dispatch('pointercancel', { pointerType: 'pen' });
 		await world.tick();
 		expect(stream.count).toBe(2);
@@ -170,8 +171,8 @@ describe('Browser input', () => {
 		expect(mouse.held(MouseButton.Secondary)).toBe(true);
 
 		const canceled = dispatch('pointercancel', { pointerType: 'mouse' });
-		dispatch('mouseup', { ...point, button: MouseButton.Primary });
-		dispatch('mouseup', { ...point, button: MouseButton.Secondary });
+		dispatch('pointerup', { pointerType: 'mouse', buttons: 0, ...point, button: MouseButton.Primary });
+		dispatch('pointerup', { pointerType: 'mouse', buttons: 0, ...point, button: MouseButton.Secondary });
 		await world.tick();
 		expect(stream.count).toBe(1);
 		expect(stream.get(0)).toMatchObject({
@@ -196,16 +197,14 @@ describe('Browser input', () => {
 		const pointer = { pointerType: 'mouse', pointerId: 1 };
 		const button = { clientX: 12, clientY: 24, button: MouseButton.Primary };
 		const press = () => {
-			const down = Object.assign(new Event('pointerdown'), pointer);
+			const down = Object.assign(new Event('pointerdown'), pointer, button, { buttons: 1 });
 			Object.defineProperty(down, 'isTrusted', { value: true });
 			surface.dispatchEvent(down);
-			surface.dispatchEvent(Object.assign(new Event('mousedown'), button));
 		};
 
 		press();
-		surface.dispatchEvent(Object.assign(new Event('pointerup'), pointer));
+		surface.dispatchEvent(Object.assign(new Event('pointerup'), pointer, button, { buttons: 0 }));
 		surface.dispatchEvent(Object.assign(new Event('lostpointercapture'), pointer));
-		surface.dispatchEvent(Object.assign(new Event('mouseup'), button));
 		await world.tick();
 		expect(surface.setPointerCapture).toHaveBeenCalledWith(pointer.pointerId);
 		expect(stream.count).toBe(2);
@@ -213,7 +212,7 @@ describe('Browser input', () => {
 
 		press();
 		surface.dispatchEvent(Object.assign(new Event('lostpointercapture'), pointer));
-		surface.dispatchEvent(Object.assign(new Event('mouseup'), button));
+		surface.dispatchEvent(Object.assign(new Event('pointerup'), pointer, button, { buttons: 0 }));
 		await world.tick();
 		expect(stream.count).toBe(2);
 		expect(stream.get(1).kind).toBe(MouseEventKind.Canceled);
@@ -248,8 +247,9 @@ describe('Browser input', () => {
 			.registerSystem(readModifiers)
 			.build();
 
-		dispatch('mousedown', { clientX: 0, clientY: 0, button: MouseButton.Primary, shiftKey: true, altKey: true });
-		dispatch('mouseup', {
+		dispatch('pointerdown', { pointerType: 'mouse', buttons: 1, clientX: 0, clientY: 0, button: MouseButton.Primary, shiftKey: true, altKey: true });
+		dispatch('pointerup', {
+			pointerType: 'mouse', buttons: 0,
 			clientX: 0, clientY: 0, button: MouseButton.Primary, shiftKey: true, ctrlKey: true, altKey: true, metaKey: true
 		});
 		await world.tick();
@@ -264,9 +264,9 @@ describe('Browser input', () => {
 		expect(first.events.get(KeyboardInputEvent)!.get(0).sequence).toBe(0);
 
 		await using second = await createWorld().addPlugin(BrowserInput()).build();
-		dispatch('mousemove', { clientX: 2, clientY: 0, movementX: 2, movementY: 0 });
+		dispatch('pointermove', { pointerType: 'mouse', buttons: 0, clientX: 2, clientY: 0, movementX: 2, movementY: 0 });
 		dispatch('keydown', { code: 'ShiftLeft', repeat: false });
-		dispatch('mousemove', { clientX: 7, clientY: 0, movementX: 5, movementY: 0 });
+		dispatch('pointermove', { pointerType: 'mouse', buttons: 0, clientX: 7, clientY: 0, movementX: 5, movementY: 0 });
 		await first.tick();
 		await second.tick();
 
@@ -295,12 +295,12 @@ describe('Browser input', () => {
 			.addPlugin(BrowserMouse())
 			.build();
 
-		dispatch('mousemove', { clientX: 10, clientY: 20, movementX: 3, movementY: -2 });
-		dispatch('mousemove', { clientX: 14, clientY: 25, movementX: 4, movementY: 5 });
+		dispatch('pointermove', { pointerType: 'mouse', buttons: 0, clientX: 10, clientY: 20, movementX: 3, movementY: -2 });
+		dispatch('pointermove', { pointerType: 'mouse', buttons: 0, clientX: 14, clientY: 25, movementX: 4, movementY: 5 });
 		dispatch('wheel', { clientX: 14, clientY: 25, deltaX: 2, deltaY: 3, deltaMode: 0 });
 		dispatch('wheel', { clientX: 14, clientY: 25, deltaX: -1, deltaY: 2, deltaMode: 1 });
-		dispatch('mousedown', { clientX: 14, clientY: 25, button: MouseButton.Forward });
-		dispatch('mouseup', { clientX: 14, clientY: 25, button: MouseButton.Forward });
+		dispatch('pointerdown', { pointerType: 'mouse', buttons: 16, clientX: 14, clientY: 25, button: MouseButton.Forward });
+		dispatch('pointerup', { pointerType: 'mouse', buttons: 0, clientX: 14, clientY: 25, button: MouseButton.Forward });
 		await world.tick();
 		await world.tick();
 
@@ -335,21 +335,25 @@ describe('Browser input', () => {
 			.addPlugin(BrowserInput())
 			.addPlugin(BrowserKeyboard())
 			.addPlugin(BrowserMouse())
+			.addPlugin(BrowserTouch())
+			.addPlugin(BrowserPen())
 			.build();
 
 		await world.dispose();
 
-		expect(world.plugins).toEqual([BrowserInput(), BrowserKeyboard(), BrowserMouse()]);
-		expect(add.mock.calls.map(([type]) => type)).toEqual([
-			'keydown', 'keyup', 'blur', 'mousedown', 'mouseup', 'mousemove', 'wheel', 'pointercancel', 'blur'
-		]);
+		expect(world.plugins).toEqual([BrowserInput(), BrowserKeyboard(), BrowserMouse(), BrowserTouch(), BrowserPen()]);
+		const types = add.mock.calls.map(([type]) => type);
+		expect(types.filter((type) => type === 'pointerdown')).toHaveLength(3);
+		expect(types).toContain('wheel');
+		expect(types).toContain('keydown');
+		expect(types).not.toContain('mousedown');
 		for (const [type, handler] of add.mock.calls) {
 			expect(remove).toHaveBeenCalledWith(type, handler);
 		}
 		expect(remove).toHaveBeenCalledTimes(add.mock.calls.length);
 	});
 
-	it('resolves an element selector at startup and scopes both input devices', async () => {
+	it('resolves an element selector at startup and scopes keyboard and mouse', async () => {
 		const surface = new EventTarget();
 		const outside = new EventTarget();
 		const querySelector = vi.fn(() => surface);
@@ -364,7 +368,7 @@ describe('Browser input', () => {
 		const mouse = world.resources.get(Mouse);
 
 		dispatch('keydown', { code: 'KeyW' });
-		dispatch('mousedown', { clientX: 10, clientY: 20, button: MouseButton.Primary });
+		dispatch('pointerdown', { pointerType: 'mouse', buttons: 1, clientX: 10, clientY: 20, button: MouseButton.Primary });
 		const outsideWheel = Object.assign(new Event('wheel', { cancelable: true }), { deltaY: 40 });
 		expect(outside.dispatchEvent(outsideWheel)).toBe(true);
 		await world.tick();
@@ -373,8 +377,8 @@ describe('Browser input', () => {
 		expect(mouse.wheelY).toBe(0);
 
 		surface.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyW' }));
-		surface.dispatchEvent(Object.assign(new Event('mousedown'), {
-			clientX: 10, clientY: 20, button: MouseButton.Primary
+		surface.dispatchEvent(Object.assign(new Event('pointerdown'), {
+			pointerType: 'mouse', buttons: 1, clientX: 10, clientY: 20, button: MouseButton.Primary
 		}));
 		const wheel = Object.assign(new Event('wheel', { cancelable: true }), {
 			clientX: 10, clientY: 20, deltaX: 0, deltaY: 15, deltaMode: 0
@@ -401,8 +405,8 @@ describe('Browser input', () => {
 		const events = world.events.get(MouseInputEvent)!;
 		const mouse = world.resources.get(Mouse);
 
-		surface.dispatchEvent(Object.assign(new Event('mousedown'), {
-			clientX: 10, clientY: 20, button: MouseButton.Primary
+		surface.dispatchEvent(Object.assign(new Event('pointerdown'), {
+			pointerType: 'mouse', buttons: 1, clientX: 10, clientY: 20, button: MouseButton.Primary
 		}));
 		surface.dispatchEvent(Object.assign(new Event('pointerleave'), {
 			pointerType: 'pen', clientX: 120, clientY: 22
@@ -455,16 +459,16 @@ describe('Browser input', () => {
 		await using world = await builder.build();
 
 		mouseTarget.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyW' }));
-		keyboardTarget.dispatchEvent(Object.assign(new Event('mousedown'), {
-			clientX: 10, clientY: 20, button: MouseButton.Primary
+		keyboardTarget.dispatchEvent(Object.assign(new Event('pointerdown'), {
+			pointerType: 'mouse', buttons: 1, clientX: 10, clientY: 20, button: MouseButton.Primary
 		}));
 		await world.tick();
 		expect(world.resources.get(Keyboard).held(KeyboardKey.W)).toBe(false);
 		expect(world.resources.get(Mouse).held(MouseButton.Primary)).toBe(false);
 
 		keyboardTarget.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyW' }));
-		mouseTarget.dispatchEvent(Object.assign(new Event('mousedown'), {
-			clientX: 10, clientY: 20, button: MouseButton.Primary
+		mouseTarget.dispatchEvent(Object.assign(new Event('pointerdown'), {
+			pointerType: 'mouse', buttons: 1, clientX: 10, clientY: 20, button: MouseButton.Primary
 		}));
 		await world.tick();
 		expect(world.resources.get(Keyboard).held(KeyboardKey.W)).toBe(true);
@@ -496,7 +500,7 @@ describe('Browser input', () => {
 			mouseReader.applyChanges(mouseBuffer);
 
 			dispatch('keydown', { code: 'F24', repeat: false });
-			dispatch('mousemove', { clientX: 24, clientY: 18, movementX: 5, movementY: -2 });
+			dispatch('pointermove', { pointerType: 'mouse', buttons: 0, clientX: 24, clientY: 18, movementX: 5, movementY: -2 });
 			keyboard.publish();
 			mouse.publish();
 

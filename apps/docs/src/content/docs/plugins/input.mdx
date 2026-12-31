@@ -1,11 +1,11 @@
 ---
 title: '@dark-star/input'
-description: Read browser keyboard and mouse input from a shared ECS tick snapshot.
+description: Read keyboard, mouse, touch and pen snapshots and ordered input events in browser games.
 ---
 
 import InstallTabs from '../../../components/InstallTabs.astro';
 
-`@dark-star/input` provides keyboard and mouse resources for browser games and simulations. A movement system can read held keys while an interaction system reads clicks and pointer coordinates from the same tick snapshot.
+`@dark-star/input` gives systems a consistent view of the keyboard, mouse, touchscreen and pen for each tick. For continuous actions such as moving a character or dragging a map, read the current device snapshot. For a tap or a pen stroke that can begin and end between ticks, read the ordered events.
 
 ## Install
 
@@ -15,7 +15,7 @@ Add the plugin to a project that already uses `@dark-star/ecs`.
 
 ## Usage
 
-Call `BrowserInput()` and pass the result to `addPlugin()`. The plugin publishes both devices in [`InputPhase`](#order-input-readers) under `PreTick`, so gameplay systems in `Tick` can read fresh input regardless of registration order. Use `BrowserKeyboard()` or `BrowserMouse()` to install one device.
+Call `BrowserInput()` and pass the result to `addPlugin()`. The plugin publishes all four devices in [`InputPhase`](#order-input-readers) under `PreTick`, so gameplay systems in `Tick` can read fresh input regardless of registration order. Use `BrowserKeyboard()`, `BrowserMouse()`, `BrowserTouch()` or `BrowserPen()` to install devices individually.
 
 ```js
 import { createWorld, read, system } from '@dark-star/ecs';
@@ -51,9 +51,34 @@ const world = await createWorld()
 	.build();
 ```
 
-The selector must match an HTML element when the main world builds. Keyboard input follows focus on the surface and its descendants. Use `tabindex="0"` to make a surface focusable if needed. Mouse drags that begin on the surface stay captured when they leave it. Wheel input on the surface cancels native scrolling, and mouse coordinates are measured in viewport CSS pixels.
+The selector must match an HTML element when the main world builds. Keyboard input follows focus on the surface and its descendants. Use `tabindex="0"` to make a surface focusable if needed. An element captures mouse drags, fingers and pen strokes that start on it so they can continue outside its bounds. Wheel input on the element cancels native scrolling. All three pointer devices use viewport CSS pixels, so subtract the element's bounding rectangle origin to get surface coordinates.
 
-Use `BrowserKeyboard({ target })` and `BrowserMouse({ target })` to configure devices independently. For a threaded world, the main thread can pass an element to the shared bootstrap. Workers call the bootstrap without arguments. [Plugin factories](/dark-star/guides/ecs/plugins/#plugin-factories)
+For a map that handles its own touch gestures, set `touch-action` on the canvas before a finger touches it. Without this rule, the browser can take over a pan or pinch and cancel the affected contacts. The plugin leaves the CSS unchanged.
+
+```css
+#game {
+	touch-action: none;
+}
+```
+
+Each factory accepts its own target. A drawing tool can listen for pen strokes on a canvas while accepting keyboard shortcuts anywhere in the window.
+
+```js
+import { createWorld } from '@dark-star/ecs';
+import { BrowserKeyboard, BrowserPen, BrowserTouch } from '@dark-star/input';
+
+const world = await createWorld()
+	.addPlugin(BrowserKeyboard())
+	.addPlugin(BrowserPen({ target: '#game' }))
+	.addPlugin(BrowserTouch({ target: '#game' }))
+	.build();
+```
+
+For a threaded world, the main thread can pass an element to the shared bootstrap. Workers call the bootstrap without arguments. [Plugin factories](/dark-star/guides/ecs/plugins/#plugin-factories)
+
+### Migrating mouse-only controls
+
+A tap can cause the browser to send compatibility mouse events. `BrowserMouse()` now reads only mouse pointers and wheel events, so the same tap cannot also start a mouse drag. If a game relied on touch or pen input triggering mouse actions, register `BrowserTouch()` or `BrowserPen()` and map the corresponding events to those actions. `BrowserInput()` already includes both.
 
 ## Input identifiers
 
@@ -86,6 +111,16 @@ Import `MouseButton` from `@dark-star/input`. Pass a member to `held()`, `presse
 | `MouseButton.Forward` | `4` | Browser forward |
 
 The identifiers follow configured button roles. A left-handed setup can put the primary role on the right button. Read `mouse.wheelX` and `mouse.wheelY` for scroll input. [`MouseButton` API reference](/dark-star/api/dark-star/input/variables/mousebutton/)
+
+### `PenButton`
+
+Use the same identifiers with the pen's button methods and with the `button` column of [pen events](#peninputevent). A side button can stay down while the tip touches or leaves the surface.
+
+| Identifier | Value | Control |
+| --- | --- | --- |
+| `PenButton.Tip` | `0` | Writing tip on the surface |
+| `PenButton.Barrel` | `1` | Side button on the pen |
+| `PenButton.Eraser` | `2` | Eraser end or eraser control |
 
 ## Resources
 
@@ -170,9 +205,94 @@ const panAndZoom = system([read(Mouse), write(Viewport)], (mouse, viewport) => {
 });
 ```
 
+### `Touch`
+
+Declare `read(Touch)` to read the fingers still on the surface when input was published. A second finger can land while the first drags a map. Each gets its own ID, starting position and movement deltas.
+
+| Read | Type | Description |
+| --- | --- | --- |
+| `count` | `number` | Number of active contacts. |
+| `at(index)` | `TouchContact` | Contact at an integer index from zero through `count - 1`. An out-of-range index throws. |
+| `get(id)` | `TouchContact` or `undefined` | Active contact with this ID, if present. |
+
+A `TouchContact` is a read-only view over a reusable slot. Save the ID to track a finger across ticks because the index can change when another finger lifts. The browser can reuse an ID once the contact ends. Copy individual values when keeping a history.
+
+| Contact field | Type | Description |
+| --- | --- | --- |
+| `id` | `number` | Pointer ID shared with [touch events](#touchinputevent). |
+| `pressed` | `boolean` | True on the first tick in which the finger is active. |
+| `x`, `y` | `number` | Latest position in viewport CSS pixels. |
+| `startX`, `startY` | `number` | Position of the initial press in the same coordinates. |
+| `deltaX`, `deltaY` | `number` | Displacement since the previous publication or the initial press. Returns to zero on a stationary tick. |
+| `startTime` | `number` | Browser timestamp of the initial press in milliseconds. |
+
+For a two-finger pinch, compare the distance between the contacts with their distance at the previous tick. Skip the first tick of either contact so adding a finger cannot cause a jump in zoom.
+
+```js
+import { f32, read, singleton, system, write } from '@dark-star/ecs';
+import { Touch } from '@dark-star/input';
+
+const MapZoom = singleton({ value: f32 });
+
+const pinchZoom = system([read(Touch), write(MapZoom)], (touch, zoom) => {
+	if (touch.count !== 2) {
+		return;
+	}
+
+	const first = touch.at(0);
+	const second = touch.at(1);
+	if (first.pressed || second.pressed) {
+		return;
+	}
+
+	const x = first.x - second.x;
+	const y = first.y - second.y;
+	const previousX = x - first.deltaX + second.deltaX;
+	const previousY = y - first.deltaY + second.deltaY;
+	const change = Math.hypot(x, y) - Math.hypot(previousX, previousY);
+
+	zoom.value = Math.max(0.25, Math.min(4, zoom.value + change * 0.01));
+});
+```
+
+### `Pen`
+
+Declare `read(Pen)` to follow the primary pen. A drawing tool can show a brush preview while the pen hovers and vary the brush radius with pressure during a stroke. The device plugin ignores secondary pens.
+
+| Read | Type | Description |
+| --- | --- | --- |
+| `held(button)` | `boolean` | Whether the [pen control](#penbutton) was down at publication. |
+| `pressed(button)` | `boolean` | Whether the control went down since the previous publication. |
+| `released(button)` | `boolean` | Whether it went up or was cleared by cancellation. |
+| `x`, `y` | `number` | Latest position in viewport CSS pixels. |
+| `deltaX`, `deltaY` | `number` | Displacement in CSS pixels during this tick. Re-entering the surface establishes a fresh starting point. |
+| `hovering` | `boolean` | The pen is in range with neither tip nor eraser touching the surface. |
+| `pressure` | `number` | Pressure from zero to one. Browsers can supply a fixed value of 0.5 while a control is held on hardware without pressure support. |
+| `tiltX`, `tiltY` | `number` | Tilt in degrees from -90 to 90. Positive values point right and down respectively. Unsupported axes report zero. |
+
+```js
+import { f32, read, singleton, system, write } from '@dark-star/ecs';
+import { Pen, PenButton } from '@dark-star/input';
+
+const Brush = singleton({ x: f32, y: f32, radius: f32 });
+
+const updateBrush = system([read(Pen), write(Brush)], (pen, brush) => {
+	brush.x = pen.x;
+	brush.y = pen.y;
+	brush.radius = pen.held(PenButton.Tip) ? 1 + pen.pressure * 9 : 0;
+});
+```
+
 ## Events
 
-Use `read(KeyboardInputEvent)` for individual key transitions and `read(MouseInputEvent)` for button transitions, movement, scroll, target leaves, and cancellations. Each stream has its own records in capture order. Compare `sequence` across both streams to find which event came first. The `timestamp` field holds the browser event time in milliseconds.
+Each stream holds one tick of input in capture order. Compare `sequence` across streams to find which event came first within the world, even when two timestamps are identical. Use `timestamp` for elapsed time between browser events in milliseconds.
+
+| Stream | Records |
+| --- | --- |
+| `KeyboardInputEvent` | Physical key presses and releases |
+| `MouseInputEvent` | Button transitions, motion, scrolling, target leaves and cancellations |
+| [`TouchInputEvent`](#touchinputevent) | Individual finger transitions, including short taps |
+| [`PenInputEvent`](#peninputevent) | Pen transitions and samples with pressure and tilt |
 
 ### Leaving the mouse target
 
@@ -182,13 +302,67 @@ The record carries the leave position in viewport CSS pixels, the modifiers held
 
 ### Interrupting mouse input
 
-`MouseEventKind.Released` reports a tracked button going up on `mouseup`. `MouseEventKind.Canceled` reports a mouse `pointercancel`, capture loss before a normal `pointerup`, or window blur. Window blur can cancel mouse input while the pointer is hovering with every button up.
+`MouseEventKind.Released` reports a tracked button going up. When several buttons are held, the browser can report a button change during `pointermove`. The plugin preserves each button transition even if the pointer stays still. `MouseEventKind.Canceled` reports a mouse `pointercancel`, capture loss before a normal `pointerup`, or window blur. Window blur can cancel mouse input while the pointer is hovering with every button up.
 
 A cancellation publishes one record for the device. It carries the last pointer coordinates and zero movement deltas and modifiers. Each previously held button reports a release edge through `mouse.released()` for that tick. Use the event kind when handling gestures. For example, a click detector can check its distance or time threshold on `Released` and discard the pending click on `Canceled`.
 
-### Mouse modifiers
+### `TouchInputEvent`
 
-If the player holds Shift while scrolling and releases it before the next tick, the scroll event still records that Shift was held. Each browser mouse event carries its own `modifiers` value, so this also works with `BrowserMouse()` alone.
+A quick tap can leave `touch.count` at zero because both transitions happened before publication. Read `TouchInputEvent` to see the press and release. A canceled contact ends immediately, so discard its pending action instead of completing it.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `kind` | `u8` | `TouchEventKind.Pressed`, `Moved`, `Released` or `Canceled`. |
+| `id` | `i32` | Pointer ID shared by all records for one contact. |
+| `x`, `y` | `f64` | Contact position in viewport CSS pixels, or the last known position on cancellation. |
+| `modifiers` | `u8` | Modifier flags at capture time, zero on cancellation. |
+| `timestamp` | `f64` | Browser event time in milliseconds. |
+| `sequence` | `f64` | Capture order across devices in this world. |
+
+A game can place a marker for each new contact, even when several fingers touch the screen during one tick.
+
+```js
+import { event, f64, read, system, write } from '@dark-star/ecs';
+import { TouchEventKind, TouchInputEvent } from '@dark-star/input';
+
+const PlaceMarker = event({ x: f64, y: f64 });
+
+const markTouches = system(
+	[read(TouchInputEvent), write(PlaceMarker)],
+	(events, markers) => {
+		for (const [count, { kind, x, y }] of events) {
+			for (let row = 0; row < count; row++) {
+				if (kind[row] === TouchEventKind.Pressed) {
+					markers.emit({ x: x[row], y: y[row] });
+				}
+			}
+		}
+	}
+);
+```
+
+A browser `pointercancel` or unexpected capture loss cancels the affected finger. Window blur cancels all active contacts. Normal capture loss after release produces no additional cancellation.
+
+### `PenInputEvent`
+
+A pen can change pressure without moving across the surface. Read the samples in capture order to preserve these changes along a stroke. Track tip and eraser presses separately, since the barrel button can change during either interaction.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `kind` | `u8` | `PenEventKind.Pressed`, `Released`, `Moved`, `LeftTarget` or `Canceled`. |
+| `button` | `u8` | `PenButton` for a press or release. Ignore this field on other records. |
+| `x`, `y` | `f64` | Sample position in viewport CSS pixels. |
+| `pressure` | `f32` | Normalized pressure at capture time, zero on cancellation. |
+| `tiltX`, `tiltY` | `i8` | Tilt of the pen in degrees at this sample. |
+| `modifiers` | `u8` | Modifier flags at capture time, zero on cancellation. |
+| `timestamp` | `f64` | Browser event time in milliseconds. |
+| `sequence` | `f64` | Capture order across devices in this world. |
+
+Use `LeftTarget` to hide the brush preview. `Canceled` interrupts a stroke on pointer cancellation, early capture loss or window blur. The snapshot reports a release edge for each held control.
+
+### Pointer modifiers
+
+If the player holds Shift while scrolling and releases it before the next tick, the scroll event still records that Shift was held. Mouse, touch and pen events capture their own `modifiers` values. These flags work even when `BrowserKeyboard()` is absent.
 
 Pass the value to `hasModifier()` with `InputModifier.Shift`, `InputModifier.Control`, `InputModifier.Alt`, or `InputModifier.Meta`. Combine checks with `&&` to require both keys or `||` to accept either.
 
@@ -234,6 +408,22 @@ const panOnScroll = system([read(MouseInputEvent), write(ScrollOffset)], (mouse,
 | --- | --- | --- |
 | [`Mouse`](#mouse) | `write(Mouse)` | Connects the mouse to its event target until the world closes. |
 
+### `attachTouch`
+
+`BrowserTouch()` registers `attachTouch(target)` in `Startup`. The main world tracks contacts that start on the configured surface and releases captures when the world closes.
+
+| Data | System parameter | Effect |
+| --- | --- | --- |
+| [`Touch`](#touch) | `write(Touch)` | Attaches the touch and focus listeners. |
+
+### `attachPen`
+
+`BrowserPen()` registers `attachPen(target)` in `Startup`. The main world listens for primary pen strokes, hovering and interruptions on the chosen surface.
+
+| Data | System parameter | Effect |
+| --- | --- | --- |
+| [`Pen`](#pen) | `write(Pen)` | Attaches the pen and focus listeners. |
+
 ### `publishKeyboard`
 
 `BrowserKeyboard()` registers this system in `InputPhase`. It publishes the pending keyboard state on the main thread and clears expired press and release transitions. Held keys stay down across ticks until released.
@@ -251,6 +441,24 @@ const panOnScroll = system([read(MouseInputEvent), write(ScrollOffset)], (mouse,
 | --- | --- | --- |
 | [`Mouse`](#mouse) | `write(Mouse)` | Button state, pointer position, movement and wheel deltas |
 | `MouseInputEvent` | `write(MouseInputEvent)` | Button transitions, movement, scroll, [target leaves](#leaving-the-mouse-target), and [cancellations](#interrupting-mouse-input) |
+
+### `publishTouch`
+
+`BrowserTouch()` registers this system in `InputPhase`. On the main thread it publishes active contacts and expires the previous tick's press flags and movement deltas.
+
+| Data | System parameter | Published data |
+| --- | --- | --- |
+| [`Touch`](#touch) | `write(Touch)` | Active contacts and their starting positions |
+| [`TouchInputEvent`](#touchinputevent) | `write(TouchInputEvent)` | All contact transitions, including finished taps |
+
+### `publishPen`
+
+`BrowserPen()` registers this system in `InputPhase`. On the main thread it publishes the primary pen's latest state and the individual samples collected during the tick.
+
+| Data | System parameter | Published data |
+| --- | --- | --- |
+| [`Pen`](#pen) | `write(Pen)` | Button flags, position, movement, hover, pressure and tilt |
+| [`PenInputEvent`](#peninputevent) | `write(PenInputEvent)` | Stroke samples, button transitions, target leaves and cancellations |
 
 ### Order input readers
 

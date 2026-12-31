@@ -16,13 +16,13 @@ import { Mouse } from './mouse.resource';
  * @returns A system that attaches the listeners once when registered in `Startup`.
  */
 export const attachMouse = (target?: BrowserInputOptions['target']) =>
-    system([write(Mouse)], (mouse) => {
-        mouse.attach(resolveBrowserInputTarget(target));
-    })
-        .forceOnMainThread()
-        .meta({
-            name: '@dark-star/input/attachMouse',
-            displayName: 'Attach Mouse Input',
-            description:
-                'Connects browser mouse listeners to the configured input surface during startup.'
-        });
+	system([write(Mouse)], (mouse) => {
+		mouse.attach(resolveBrowserInputTarget(target));
+	})
+		.forceOnMainThread()
+		.meta({
+			name: '@dark-star/input/attachMouse',
+			displayName: 'Attach Mouse Input',
+			description:
+				'Connects browser mouse listeners to the configured input surface during startup.'
+		});

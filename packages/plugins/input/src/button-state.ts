@@ -1,5 +1,5 @@
 /**
- * Bit flags stored together in one byte per keyboard key or mouse button.
+ * Bit flags stored together in one byte per key, mouse button or pen button.
  *
  * @remarks
  * The held bit represents the latest state. The press and release bits record
@@ -45,7 +45,7 @@ export const recordButton = (pending: Uint8Array, button: number, down: boolean)
  *
  * @remarks
  * The pending release edges give the next tick the same transition it would
- * receive from a keyup or mouseup event. Press edges already recorded are retained.
+ * receive from a physical release. Press edges already recorded are retained.
  *
  * @param pending - Pending flag bytes for one device.
  * @param onReleased - Optional callback for each previously held key or button.
@@ -53,7 +53,8 @@ export const recordButton = (pending: Uint8Array, button: number, down: boolean)
  */
 export const releaseButtons = (pending: Uint8Array, onReleased?: (button: number) => void): boolean => {
 	let changed = false;
-	for (let button = 0; button < pending.length; button++) {
+	const count = pending.length;
+	for (let button = 0; button < count; button++) {
 		if (recordButton(pending, button, false)) {
 			changed = true;
 			onReleased?.(button);
@@ -75,7 +76,8 @@ export const releaseButtons = (pending: Uint8Array, onReleased?: (button: number
  */
 export const publishButtons = (pending: Uint8Array, snapshot: Uint8Array): boolean => {
 	let flags = 0;
-	for (let button = 0; button < pending.length; button++) {
+	const count = pending.length;
+	for (let button = 0; button < count; button++) {
 		const state = pending[button];
 		snapshot[button] = state;
 		pending[button] = state & ButtonFlag.Held;

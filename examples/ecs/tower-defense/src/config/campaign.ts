@@ -5,6 +5,7 @@ import { createCampaignTerrainMesh } from '../scene/geometry';
 import { BUILD_CELL_SIZE } from '../terrain/build-cells';
 import {
 	CAMPAIGN_AREA,
+	TILE_SIZE,
 	getCampaignRoad,
 	isCampaignBlocked
 } from '../terrain/campaign-terrain';
@@ -19,8 +20,15 @@ const name = 'Ironwood';
 const road = getCampaignRoad();
 const gate = road[0];
 const keep = road[road.length - 1];
-const x = (CAMPAIGN_AREA.column + CAMPAIGN_AREA.columns / 2) * BUILD_CELL_SIZE;
-const z = -(CAMPAIGN_AREA.row + CAMPAIGN_AREA.rows / 2) * BUILD_CELL_SIZE;
+// Frame the entrance arch, every construction cell and the village beyond the bridge.
+const bounds = {
+	minX: gate.x - TILE_SIZE,
+	maxX: keep.x + 3 * TILE_SIZE,
+	minZ: -(CAMPAIGN_AREA.row + CAMPAIGN_AREA.rows) * BUILD_CELL_SIZE - TILE_SIZE,
+	maxZ: -CAMPAIGN_AREA.row * BUILD_CELL_SIZE + TILE_SIZE
+};
+const x = (bounds.minX + bounds.maxX) / 2;
+const z = (bounds.minZ + bounds.maxZ) / 2;
 const BETWEEN_WAVES = 12;
 const PREPARATION = 20;
 const OPENING_LEVELS = [
@@ -70,15 +78,13 @@ export const campaign: BattlefieldPreset = {
 	shadows: { ...ShadowQuality.Medium, distance: 1350, mapSize: 2048 },
 	buildArea: { ...CAMPAIGN_AREA, blocked: isCampaignBlocked },
 	camera: {
-		sectors: [
-			{ name, x: x + 24, z, zoom: 720, yaw: 0, pitch: 1.1 },
-			{ name: 'West gate', x: gate.x + 13, z: gate.z, zoom: 125, yaw: 0.92, pitch: 0.42 },
-			{ name: 'Stronghold', x: keep.x + 34, z: keep.z, zoom: 270, yaw: -0.92, pitch: 0.68 }
-		],
+		sectors: [{ name, x, z, yaw: 0, pitch: 1.18 }],
 		initialSector: 0,
-		overview: { x, z, zoom: 860 },
-		overviewThreshold: 760,
-		groundHeight: DEFENSE_HEIGHT
+		groundHeight: DEFENSE_HEIGHT,
+		minZoom: 12,
+		bounds,
+		orbit: false,
+		edgeScroll: true
 	},
 	waves: [wave(opening, 0), ...later.map((creature, index) => wave(creature, index + 1))]
 };

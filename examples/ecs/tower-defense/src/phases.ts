@@ -3,7 +3,7 @@ import { InputPhase } from '@dark-star/input';
 import { RenderPhase } from '@dark-star/render';
 import { SpatialPhase } from '@dark-star/spatial';
 
-/** Process mouse and HUD input, then resolve pause, selection and building before gameplay. */
+/** Process mouse, touch and HUD input, then resolve pause, selection and building before gameplay. */
 export const ControlsPhase = phase(PreTick)
 	.after(InputPhase);
 

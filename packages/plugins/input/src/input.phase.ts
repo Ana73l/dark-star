@@ -1,7 +1,7 @@
 import { PreTick, phase } from '@dark-star/ecs';
 
 /**
- * Publishes keyboard and mouse input during {@link PreTick}.
+ * Publishes keyboard, mouse, touch and pen input during {@link PreTick}.
  *
  * @remarks
  * A system in the default `Tick` phase that reads a snapshot or event stream

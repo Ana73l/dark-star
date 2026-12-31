@@ -68,7 +68,7 @@ export const startShowcase = async (): Promise<void> => {
 			}, { signal });
 
 			input.hud = controls;
-			bindHud(controls, map.camera, signal);
+			bindHud(controls, map, signal);
 
 			input.resize = new ResizeObserver(() => {
 				const width = canvas.clientWidth;
@@ -140,6 +140,7 @@ export const startShowcase = async (): Promise<void> => {
 				}
 			} catch (error) {
 				await world.dispose();
+				controls.menu.setAttribute('aria-expanded', 'true');
 				status.textContent = error instanceof Error ? error.message : String(error);
 			}
 		};
@@ -147,6 +148,7 @@ export const startShowcase = async (): Promise<void> => {
 		status.textContent = 'Starting battlefield';
 		startFrameLoop(frame, signal);
 	} catch (error) {
+		controls.menu.setAttribute('aria-expanded', 'true');
 		status.textContent = error instanceof Error ? error.message : String(error);
 	}
 };

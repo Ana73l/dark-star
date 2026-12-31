@@ -2,6 +2,8 @@ import { assert } from '@dark-star/ecs';
 import { ShadowQuality } from '@dark-star/render';
 
 import {
+	BATTLEFIELD_DEPTH,
+	BATTLEFIELD_WIDTH,
 	offsetRoad,
 	ROAD_HALF_WIDTH,
 	STRESS_ROADS,
@@ -101,8 +103,18 @@ const camera: CameraLayout = {
 		{ name: 'Roadside', x: roadside[0].x + 245, z: roadside[0].z, zoom: 26, yaw: 1.3, pitch: 0.38 }
 	],
 	initialSector: 0,
-	overview: { x: STRONGHOLD.x, z: STRONGHOLD.z, zoom: 5200 },
-	overviewThreshold: 1400,
+	minZoom: 12,
+	maxZoom: 6700,
+	bounds: { minX: 0, maxX: BATTLEFIELD_WIDTH, minZ: -BATTLEFIELD_DEPTH, maxZ: 0 },
+	orbit: true,
+	edgeScroll: true,
+	overview: {
+		x: STRONGHOLD.x,
+		z: STRONGHOLD.z,
+		zoom: 5200,
+		threshold: 1400,
+		focus: { yaw: Math.PI / 2 - 1.34, pitch: 0.96, zoom: 188 }
+	},
 	groundHeight: MEADOW_HEIGHT
 };
 

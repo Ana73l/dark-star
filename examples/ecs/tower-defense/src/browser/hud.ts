@@ -7,7 +7,7 @@ import { BuildResult, Purchase } from '../building/build-result.component';
 import { SelectedTower } from '../building/selected-tower.component';
 import { TowerLevel } from '../building/tower-level.component';
 import { TOWER_COST, TOWER_LEVELS } from '../building/tower-levels';
-import type { CameraLayout } from '../config/battlefield';
+import type { BattlefieldPreset } from '../config/battlefield';
 import { Battlefield } from '../config/battlefield.resource';
 import { creatures } from '../config/creatures';
 import { BaseHealth } from '../core/base-health.component';
@@ -33,7 +33,7 @@ const buildMessages: Record<number, string> = {
 };
 
 const placementHints: Record<number, string> = {
-	[CellStatus.Open]: 'Empty cell. Click to build.',
+	[CellStatus.Open]: 'Empty cell. Choose to build.',
 	[CellStatus.Occupied]: 'That cell is occupied.',
 	[CellStatus.Blocked]: 'Choose a grass tile.'
 };
@@ -73,6 +73,8 @@ export const getHudControls = () => {
 		build: element<HTMLButtonElement>('build'),
 		upgrade: element<HTMLButtonElement>('upgrade'),
 		pause: element<HTMLButtonElement>('pause'),
+		menu: element<HTMLButtonElement>('menu'),
+		cameraHelp: element('camera-help'),
 		overview: element<HTMLButtonElement>('overview'),
 		sector: element<HTMLSelectElement>('sector'),
 		backendChoice: element<HTMLSelectElement>('backend'),
@@ -99,10 +101,33 @@ export const getHudControls = () => {
 /** Configure the static controls once while the match is starting. */
 export const bindHud = (
 	controls: ReturnType<typeof getHudControls>,
-	camera: CameraLayout,
+	preset: BattlefieldPreset,
 	signal: AbortSignal
 ) => {
-	const { sector, overview, restart } = controls;
+	const { sector, overview, restart, menu, cameraHelp } = controls;
+	const { camera } = preset;
+	controls.build.hidden = !preset.buildArea && !preset.pads.length;
+	const pan = camera.orbit ? 'Drag to orbit · Shift-drag to pan' : 'Drag to pan';
+	cameraHelp.dataset.mouse = `${camera.edgeScroll ? 'Edges pan · ' : ''}${pan} · Scroll to zoom`;
+	cameraHelp.dataset.touch = camera.orbit
+		? 'Drag to orbit · Two fingers to pan · Pinch to zoom'
+		: 'Drag to pan · Pinch to zoom · Tap to select or build';
+	cameraHelp.textContent = window.matchMedia('(pointer: coarse)').matches
+		? cameraHelp.dataset.touch
+		: cameraHelp.dataset.mouse;
+
+	const closeMenu = () => menu.setAttribute('aria-expanded', 'false');
+	menu.addEventListener('click', () => {
+		menu.setAttribute('aria-expanded', String(menu.getAttribute('aria-expanded') !== 'true'));
+	}, { signal });
+	document.addEventListener('keydown', (event) => {
+		if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
+			closeMenu();
+			menu.focus();
+		}
+	}, { signal });
+	overview.addEventListener('click', closeMenu, { signal });
+	sector.addEventListener('change', closeMenu, { signal });
 	sector.replaceChildren(...camera.sectors.map(({ name }, index) => new Option(name, String(index))));
 	sector.value = String(camera.initialSector);
 	sector.disabled = camera.sectors.length < 2;
@@ -159,7 +184,9 @@ export const createHudUpdate = () => system(
 			if (sector.value !== value) {
 				sector.value = value;
 			}
-			text(overview, isOverview(controls) ? 'Return to battlefield' : 'Overview');
+			text(overview, battlefield.camera.overview
+				? (isOverview(controls) ? 'Return to battlefield' : 'Overview')
+				: 'Reset view');
 		});
 
 		const formation = waves[wave.index].creatures;

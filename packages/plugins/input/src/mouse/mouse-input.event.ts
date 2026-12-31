@@ -4,7 +4,7 @@ import { event, f64, u8 } from '@dark-star/ecs';
 export const MouseEventKind = {
 	/** A button changed from up to down. */
 	Pressed: 0,
-	/** A browser mouseup event changed a tracked button from down to up. */
+	/** A tracked button went up, even if another button remains down. */
 	Released: 1,
 	/** The browser reported pointer movement. */
 	Moved: 2,
@@ -34,7 +34,7 @@ export type MouseEventKind = (typeof MouseEventKind)[keyof typeof MouseEventKind
  *
  * @remarks Use `read(MouseInputEvent)` after `publishMouse` to read rows in
  * capture order. Each movement or scroll event produces its own row. Compare
- * `sequence` across the mouse and keyboard streams for cross-device order.
+ * `sequence` across device streams for cross-device order.
  */
 export const MouseInputEvent = event({
 	/** Sample or transition from `MouseEventKind`. */

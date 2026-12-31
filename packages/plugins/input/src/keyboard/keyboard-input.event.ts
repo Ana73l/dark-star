@@ -17,7 +17,7 @@ export type KeyboardEventKind = (typeof KeyboardEventKind)[keyof typeof Keyboard
  * @remarks Use `read(KeyboardInputEvent)` after `publishKeyboard` to read rows in
  * capture order. A quick tap produces both a press and a release, and a held key
  * generates only one press even when the browser sends repeated keydown events.
- * Compare `sequence` across the keyboard and mouse streams for cross-device order.
+ * Compare `sequence` across device streams for cross-device order.
  */
 export const KeyboardInputEvent = event({
 	/** Transition from `KeyboardEventKind`. */

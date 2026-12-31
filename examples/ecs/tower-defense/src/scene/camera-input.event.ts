@@ -12,5 +12,22 @@ export const CameraAction = {
 	EdgeScroll: 8
 } as const;
 
-/** View controls, with normalized coordinates for pointer samples and edge-scroll direction. */
-export const CameraInput = event({ action: uint8, x: float32, y: float32, aspect: float32, height: float32 });
+/**
+ * Shared camera commands for the HUD, mouse and touchscreen.
+ *
+ * @remarks
+ * Clicks and hover use normalized viewport coordinates. A pan carries the
+ * movement in CSS pixels and the normalized endpoint under the pointer or
+ * midpoint between fingers. A pinch also supplies the previous separation
+ * divided by the new separation, so spreading fingers reduces orbit distance.
+ */
+export const CameraInput = event({
+	action: uint8,
+	x: float32,
+	y: float32,
+	aspect: float32,
+	height: float32,
+	anchorX: float32,
+	anchorY: float32,
+	scale: float32
+});

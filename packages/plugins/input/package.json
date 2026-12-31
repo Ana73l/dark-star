@@ -1,9 +1,9 @@
 {
 	"name": "@dark-star/input",
 	"version": "0.0.1",
-	"description": "Raw browser keyboard and mouse input for Dark Star ECS.",
+	"description": "Raw browser keyboard, mouse, touch and pen input for Dark Star ECS.",
 	"author": "ana73l",
-	"keywords": ["ecs", "input", "keyboard", "mouse", "game-development", "simulation"],
+	"keywords": ["ecs", "input", "keyboard", "mouse", "touch", "pen", "game-development", "simulation"],
 	"license": "Apache-2.0",
 	"repository": {
 		"type": "git",

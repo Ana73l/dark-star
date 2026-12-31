@@ -8,8 +8,9 @@ export interface BrowserInputOptions {
 	 * @remarks
 	 * Selectors are resolved against the main world's document during startup.
 	 * A keyboard target needs focus on itself or one of its descendants to
-	 * receive key events. A mouse target captures drags and cancels native
-	 * wheel scrolling on the surface.
+	 * receive key events. An element captures pointer interactions that start
+	 * on it. The mouse plugin prevents native wheel scrolling on that element.
+	 * Set `touch-action` in CSS to choose which browser gestures remain available.
 	 */
 	readonly target?: HTMLElement | string;
 }

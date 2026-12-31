@@ -35,7 +35,7 @@ const populateTerrainAndCamera = (
 		mesh.asset = meshes.terrain;
 	});
 	world.registry.createEntity(CameraPrefab, cameraFields, (controls, orbit) => {
-		controls.overviewThreshold = camera.overviewThreshold;
+		controls.overviewThreshold = camera.overview?.threshold ?? Infinity;
 		focusSector(orbit, controls, camera, camera.initialSector);
 	});
 

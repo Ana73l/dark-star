@@ -11,21 +11,24 @@ pnpm run build
 pnpm --filter @dark-star/tower-defense run dev
 ```
 
-Open [the battlefield](http://127.0.0.1:4174) and choose **Build cannon**. Click a green cell to place a cannon for 75 gold. A cannon inside a bend can cover more than one stretch of road.
+Open [the battlefield](http://127.0.0.1:4174) and choose **Build cannon**. Click or tap a green cell to place a cannon for 75 gold. A cannon inside a bend can cover more than one stretch of road.
 
-Turn off build mode and click an existing cannon to see its stats and upgrade it. Upgrades cost 120 and 190 gold and improve damage, range, and firing rate. Kills pay for reinforcements. Build and upgrade between waves or during an assault.
+Turn off build mode and select an existing cannon to see its stats and upgrade it. Upgrades cost 120 and 190 gold and improve damage, range, and firing rate. Kills pay for reinforcements. Build and upgrade between waves or during an assault.
 
-Move the mouse to a screen edge to pan in that direction. Drag to orbit, Shift-drag to pan manually, and scroll to zoom. Choose a sector or click a spot in **Overview** to inspect it. **Pause** freezes combat, movement, and wave progression while the camera and presentation continue.
+Ironwood opens with the whole route in view. The camera keeps a fixed angle so the road and construction grid stay aligned as you move. Choose **Reset view** to see the whole map again.
+
+- **Touch** – Spread two fingers to zoom in, pinch to zoom out and drag to pan. Tap a cannon to select it or a green cell to build. On small screens, **Menu** contains the camera and graphics controls.
+- **Mouse** – Scroll to zoom, then drag or move the pointer to a screen edge to pan.
+
+**Pause** freezes combat, movement and the wave countdown while the camera remains available.
 
 Switching tabs or windows suspends the game. When the game regains focus, it resumes from where it left off. If **Pause** was already active, the match stays paused until you choose **Resume**.
 
 ## Animated waves
 
-Choose **West gate** in the **Sector** menu to watch enemies emerge from the portal, or **Stronghold** to see the last stretch across the bridge. Return to **Ironwood** to plan the defense. The wave label identifies the next creature during the countdown.
-
 The [Ironwood map](src/terrain/ironwood.ts) combines [modular terrain and scenery](assets/README.md) with a 12-unit construction grid. Each road tile spans five cells on a side. Three lanes fit within the middle cell, leaving the grass beside the road available for cannons. The [route](src/terrain/campaign-terrain.ts) determines which tiles turn, which cells the road occupies and how enemies climb the bridge. Groves reserve the central nine cells of their tiles.
 
-The campaign plays one wave per entry in the [creature roster](src/config/creatures.ts), from Green Blob to Dragon Evolved. The first five waves have individual settings. After that, each wave adds four more enemies and increases their health, speed and spawn rate.
+The campaign plays one wave per entry in the [creature roster](src/config/creatures.ts), from Green Blob to Dragon Evolved. The wave label identifies the next creature during the countdown. The first five waves have individual settings. After that, each wave adds four more enemies and increases their health, speed and spawn rate.
 
 The [local models](assets/enemies) come from [Quaternius’s Ultimate Monsters pack](https://quaternius.com/packs/ultimatemonsters.html) under [CC0](https://creativecommons.org/publicdomain/zero/1.0/), via [Poly Pizza](https://poly.pizza/bundle/x-5oyGWAmOB6) and [TK Games](https://tkgames.cz/en/asset-knihovna/balik/quaternius-ultimatemonsters/). Each GLB contains the walking, running or flying clip for its creature, with the scale, placement and materials adjusted for the battlefield.
 
@@ -42,7 +45,9 @@ Use the **Graphics** menu to choose WebGL2 or WebGPU. Both backends use `@dark-s
 
 The stress test starts with 200,000 enemies closing in on a single castle. Two [winding roads](src/enemy-ai/path-data.ts) lead from each corner of the 4,096 × 3,072-unit map to separate gates across the moat. Each road carries 36 lanes. Enemies that breach any of the eight gates damage the same stronghold, and reinforcements keep coming even when its health reaches zero.
 
-The opening view looks down on the **South gate**. Choose **Stronghold** in the **Sector** menu to see the whole castle, or click **Overview** to trace the routes from all four corners. Click the map to inspect a bend, then select a blue pad to build a cannon. The [defenses](src/config/stress.ts) include 128 fixed cannons and 576 build pads spread along both banks of the roads.
+The opening view looks down on the **South gate**. Choose **Stronghold** in the **Sector** menu to see the whole castle, or **Overview** to trace the routes from all four corners. Tap or click the map to inspect a bend, then select a blue pad to build a cannon. The [defenses](src/config/stress.ts) include 128 fixed cannons and 576 build pads spread along both banks of the roads.
+
+The stress map allows free rotation. Drag with one finger or the mouse to orbit. Drag with two fingers or hold Shift while dragging the mouse to pan.
 
 Choose **Northwest gate** to watch reinforcements arrive or **Roadside** for a close look at the five creatures. The [playback system](src/scene/creature-playback.system.ts) gives every enemy a random starting pose, including reinforcements. It processes the opening formation in batches and then randomizes only new arrivals. Pausing freezes the creatures while the camera remains free to move.
 
@@ -52,7 +57,7 @@ Compare sector and overview timing at the same resolution. The HUD separates sim
 
 ## Build a different match
 
-The [browser entry](src/browser/main.ts) chooses a [battlefield preset](src/config/battlefield.ts) once, before building the world. [Campaign](src/config/campaign.ts) and [stress test](src/config/stress.ts) use the same plugins, systems and phases. A preset supplies the terrain, camera views, starting resources, construction sites and waves.
+The [browser entry](src/browser/main.ts) chooses a [battlefield preset](src/config/battlefield.ts) once, before building the world. [Campaign](src/config/campaign.ts) and [stress test](src/config/stress.ts) use the same plugins, systems and phases. A preset supplies the terrain, camera views, starting resources, construction sites and waves. Its `camera` settings control the pan bounds, rotation, edge scrolling and zoom limits. Omit `maxZoom` to fit the map to the screen. A preset with an `overview` can switch between map navigation and tower placement at its configured zoom threshold.
 
 For a short practice round, keep the campaign map and give the player five seconds to prepare for ten enemies. In the browser entry, pass `preset: practice` to `createShowcase` and keep the existing control bindings and frame loop.
 
@@ -81,7 +86,7 @@ The browser and workers share the same [bootstrap](src/bootstrap.ts). The game g
 | Phase | What happens |
 | --- | --- |
 | `Startup` | Load the selected models, then create the terrain, camera and campaign overlays or stress formations. The browser binds the controls and paints the HUD before the first tick. |
-| `PreTick` | After `InputPhase` publishes mouse events, `ControlsPhase` combines them with HUD commands in capture order and handles pause, selection, construction and upgrades. |
+| `PreTick` | After `InputPhase` publishes mouse and touch events, `ControlsPhase` combines them with HUD commands in capture order and handles pause, selection, construction and upgrades. |
 | `Tick` | Enemies follow their paths and kinematics updates positions. `SpatialPhase` rebuilds the enemy index for `CombatPhase`. Rewards, impact effects and base damage run after `applyDamage` so enemies killed at the gate award gold without damaging the base. |
 | `PostTick` | `SceneCommitPhase` publishes queued gameplay changes. `ScenePhase` updates camera framing, placement overlays and the HUD. In `RenderPhase`, billboards face the updated camera before the renderer extracts instances. |
 | `Dispose` | Disconnect the resize observer and remove the browser listeners that drive input and animation frames. |
@@ -105,4 +110,4 @@ The battlefield uses a right-handed coordinate system with **+Y up**. Build colu
 - [Combat](src/combat/combat.plugin.ts) positions, aims, and rotates turrets before firing from the barrel tip. Projectile hits publish contact data for damage and impact effects. Kills publish rewards for the economy system.
 - [The asset loader](src/scene/battlefield-assets.ts) preloads the opening formation and the selected map’s models through `@dark-star/assets`. It groups static scenery by model and spawns each group in a single batch. Both maps share the cannon models and meadow tiles. In the stress test, props switch to a simplified model when their projected diameter falls to 24 pixels or less. The `CreatureModels` resource holds each world’s model and clip IDs. Both spawn paths copy those IDs into `Mesh.asset` and `Animation.clip` on the enemy. The `BattlefieldMeshes` singleton holds IDs for terrain, defenses, projectiles and effects.
 - [Camera controls](src/scene/camera.system.ts) steer an `OrbitCamera3` with Y up. The [camera prefab](src/prefabs/camera.prefab.ts) combines the orbit and lens with the game’s controls. The controls update the orbit and zoom directly while `@dark-star/render` derives the camera transform. [Placement](src/building/select-placement.system.ts) uses `CameraProjection3` to intersect a pointer ray with the XZ plane at the height of the platform or turret.
-- [Browser controls](src/browser/input.ts) read the `@dark-star/input` mouse stream and translate it into camera and placement actions. HUD buttons and menus queue game commands for the next input update.
+- [Browser controls](src/browser/input.ts) merge the `@dark-star/input` mouse and touch streams in capture order. [Touch gestures](src/browser/touch.ts) translate taps, drags and pinches into the same camera and placement actions used by the mouse. HUD buttons and menus queue game commands for the next input update.
