@@ -4,6 +4,7 @@ import { Assets } from '@dark-star/assets/ecs';
 import { Entity, Time, query, read, write } from '@dark-star/ecs';
 import { ActiveCamera, Animation, Mesh, OrbitCamera3 } from '@dark-star/graphics';
 import { AnimationClips } from '@dark-star/render';
+import { Scale3 } from '@dark-star/transforms3';
 import { expect, it, vi } from 'vitest';
 
 import { createShowcase } from '../src/bootstrap';
@@ -12,12 +13,13 @@ import { BuildPad } from '../src/building/build-pad.tag';
 import { BuildRequested } from '../src/building/build-requested.event';
 import { TowerLevel } from '../src/building/tower-level.component';
 import { TOWER_COST } from '../src/building/tower-levels';
+import { Boss } from '../src/combat/boss.tag';
 import { Enemy } from '../src/combat/enemy.tag';
 import { Health } from '../src/combat/health.component';
 import { Turret } from '../src/combat/turret.component';
 import type { BattlefieldPreset } from '../src/config/battlefield';
 import { campaign } from '../src/config/campaign';
-import { Creature, creatures, roster } from '../src/config/creatures';
+import { BOSS_SCALE, Creature, creatures, roster } from '../src/config/creatures';
 import { stressTest } from '../src/config/stress';
 import { BaseHealth } from '../src/core/base-health.component';
 import { MatchPhase, MatchState } from '../src/core/match-state.component';
@@ -54,6 +56,18 @@ it('keeps every campaign lane on reserved cells and crosses the river on the bri
 	const { lanes, firstPath } = campaign.waves[0];
 	expect(lanes).toBe(3);
 	for (const wave of campaign.waves) {
+		if (wave.boss) {
+			expect(wave.lanes).toBe(1);
+			const center = getPath(firstPath + 1);
+			const boss = getPath(wave.firstPath);
+			expect(boss.length).toBeCloseTo(center.length);
+			for (const [index, point] of center.waypoints.entries()) {
+				expect(boss.waypoints[index]).toMatchObject({
+					x: point.x, y: point.y + 0.95 * (BOSS_SCALE - 1), z: point.z
+				});
+			}
+			continue;
+		}
 		expect(wave.lanes).toBe(lanes);
 		expect(wave.firstPath).toBe(firstPath);
 	}
@@ -106,6 +120,65 @@ it('uses each local enemy model exactly once in the campaign', async () => {
 	expect(waves.sort()).toEqual(files.sort());
 });
 
+it('reserves every tenth wave for a single boss with the full formation bounty', () => {
+	const bosses = campaign.waves.flatMap((wave, index) => wave.boss ? [[index + 1, ...wave.creatures]] : []);
+	expect(bosses).toEqual([
+		[10, Creature.SkullOrc],
+		[20, Creature.Yeti],
+		[30, Creature.SkullGhost],
+		[40, Creature.Demon],
+		[50, Creature.DragonEvolved]
+	]);
+
+	for (const [index, wave] of campaign.waves.entries()) {
+		if (!wave.boss) {
+			expect(wave.count).toBeGreaterThan(1);
+			continue;
+		}
+		const previous = campaign.waves[index - 1];
+		const count = previous.count + 4;
+		expect(wave.count).toBe(1);
+		expect(wave.health).toBe(Math.round((previous.health + 12) * count * 0.75));
+		expect(wave.speed).toBeCloseTo(previous.speed + 0.4);
+		expect(wave.reward).toBe(previous.reward * count);
+	}
+});
+
+it('keeps the boss in play until a cannon finishes it and pays the bounty once', async () => {
+	const wave = { ...campaign.waves[9], delay: 0 };
+	const { x, z } = getPath(wave.firstPath).waypoints[0];
+	await using world = await build({
+		...campaign,
+		towers: [{ x: x + 36, z: z - 24, yaw: 0 }],
+		waves: [wave]
+	});
+
+	await world.tick(0.25);
+	const [count, ids] = [...enemies.resolve(world)][0];
+	expect(count).toBe(1);
+	const boss = ids[0];
+	const match = write(MatchState).resolve(world);
+	const animation = world.registry.getComponent(boss, Animation)!;
+	const rate = animation.speed;
+	expect(rate).toBeGreaterThan(0);
+	match.paused = 1;
+	await world.tick(0.1);
+	expect(animation.speed).toBe(0);
+	match.paused = 0;
+	await world.tick(0.1);
+	expect(animation.speed).toBeCloseTo(rate);
+	expect(match.phase).toBe(MatchPhase.Assault);
+
+	// Put the boss one hit away from death and let the tower aim and fire normally.
+	world.registry.getComponent(boss, Health)!.current = 1;
+	for (let tick = 0; tick < 90 && match.phase === MatchPhase.Assault; tick++) {
+		await world.tick(1 / 30);
+	}
+	expect(match.phase).toBe(MatchPhase.Victory);
+	expect(read(Gold).resolve(world).value).toBe(campaign.startingGold + wave.reward);
+	expect(read(BaseHealth).resolve(world).current).toBe(campaign.baseHealth);
+});
+
 it('starts exactly one campaign wave per local monster with its own movement clip', async () => {
 	await using world = await build(campaign);
 	const models = world.resources.get(CreatureModels);
@@ -113,17 +186,32 @@ it('starts exactly one campaign wave per local monster with its own movement cli
 	const wave = write(WaveState).resolve(world);
 	const rows = enemies.resolve(world);
 	const clips = world.resources.get(AnimationClips);
-	expect(campaign.waves.map(level => level.creatures)).toEqual(roster.map(id => [id]));
+	expect(campaign.waves).toHaveLength(roster.length);
 	expect(new Set(models.map(model => model.asset)).size).toBe(roster.length);
 
-	for (const creature of roster) {
+	for (const [index, level] of campaign.waves.entries()) {
+		const [creature] = level.creatures;
 		await vi.waitFor(() => expect(load.status).toBe(AssetStatus.Ready), { interval: 1 });
+		expect(wave.index).toBe(index);
+		expect(wave.remaining).toBe(level.count);
 		wave.countdown = 0;
-		wave.remaining = 1;
+		if (!level.boss) {
+			wave.remaining = 1;
+		}
 		await world.tick(1 / 60);
 		const [count, ids] = [...rows][0];
 		expect(count).toBe(1);
 		const id = ids[0];
+		expect(world.registry.hasComponent(id, Boss)).toBe(!!level.boss);
+		expect(world.registry.hasComponent(id, Scale3)).toBe(!!level.boss);
+		if (level.boss) {
+			expect(world.registry.getComponent(id, Scale3)).toMatchObject({ x: BOSS_SCALE, y: BOSS_SCALE, z: BOSS_SCALE });
+			expect(world.registry.getComponent(id, Health)).toMatchObject({ current: level.health, max: level.health });
+			expect(world.registry.getComponent(id, Reward)?.value).toBe(level.reward);
+			expect(world.registry.getComponent(id, MoveSpeed)?.value).toBeCloseTo(level.speed);
+			expect(world.registry.getComponent(id, PathId)?.value).toBe(level.firstPath);
+			expect(wave.remaining).toBe(0);
+		}
 		expect(world.registry.getComponent(id, Mesh)?.asset).toBe(models[creature].asset);
 		expect(world.registry.getComponent(id, Animation)?.activeClip).toBe(models[creature].clips.move);
 		expect(clips.owner(models[creature].clips.move)).toBe(models[creature].asset);

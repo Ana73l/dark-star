@@ -1,6 +1,6 @@
 import { ShadowQuality } from '@dark-star/render';
 
-import { switchbackLanes } from '../enemy-ai/path-data';
+import { bossLane, switchbackLanes } from '../enemy-ai/path-data';
 import { createCampaignTerrainMesh } from '../scene/geometry';
 import { BUILD_CELL_SIZE } from '../terrain/build-cells';
 import {
@@ -14,9 +14,26 @@ import { DEFENSE_HEIGHT } from '../terrain/defense-terrain';
 import { createIronwood } from '../terrain/ironwood';
 
 import type { BattlefieldPreset, Wave } from './battlefield';
-import { roster, type Creature } from './creatures';
+import { Creature, roster } from './creatures';
 
-const [opening, ...later] = roster;
+const BOSS_INTERVAL = 10;
+const BOSS_HEALTH_SHARE = 0.75;
+const KILL_REWARD = 9;
+const bosses: readonly Creature[] = [
+	Creature.SkullOrc,
+	Creature.Yeti,
+	Creature.SkullGhost,
+	Creature.Demon,
+	Creature.DragonEvolved
+];
+
+// Reserve the bosses first so each model still appears in exactly one wave.
+const lineup = roster.filter(creature => !bosses.includes(creature));
+for (const [index, boss] of bosses.entries()) {
+	lineup.splice((index + 1) * BOSS_INTERVAL - 1, 0, boss);
+}
+const [opening, ...later] = lineup;
+
 const name = 'Ironwood';
 const road = getCampaignRoad();
 const gate = road[0];
@@ -56,12 +73,26 @@ const wave = (creature: Creature, index: number): Wave => {
 		speed: last.speed + steps * WAVE_GROWTH.speed
 	};
 
-	return {
+	const formation: Wave = {
 		...settings,
 		creatures: [creature],
 		...switchbackLanes,
 		delay: index === 0 ? PREPARATION : BETWEEN_WAVES,
-		reward: 9
+		reward: KILL_REWARD
+	};
+	if (!bosses.includes(creature)) {
+		return formation;
+	}
+
+	// A single target spends less time under fire than a whole column of monsters.
+	// Keep the full bounty so the next round of upgrades stays affordable.
+	return {
+		...formation,
+		...bossLane,
+		boss: true,
+		count: 1,
+		health: Math.round(settings.health * settings.count * BOSS_HEALTH_SHARE),
+		reward: settings.count * KILL_REWARD
 	};
 };
 

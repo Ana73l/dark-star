@@ -4,12 +4,13 @@ import { BattlefieldMeshes } from './battlefield-meshes.singleton';
 import { CameraPicking } from './camera';
 import { CameraInput } from './camera-input.event';
 import { controlCamera } from './camera.system';
-import { CreatureModels } from './creature-models.resource';
-import { WaveLoad } from './wave-load.resource';
-import { expireImpacts, showImpacts } from './effects.system';
-import { Impact } from './impact.component';
 import { CameraControls } from './camera-controls.component';
+import { CreatureModels } from './creature-models.resource';
+import { showImpacts, updateImpacts } from './effects.system';
+import { ImpactEmitter } from './impact-emitter.resource';
+import { Impact } from './impact.component';
 import { PlacementCursor, PlacementGrid } from './placement.tag';
+import { WaveLoad } from './wave-load.resource';
 
 /** Registers the battlefield-specific camera controls, effects and overlay state. */
 export const PresentationPlugin = plugin((builder) => {
@@ -21,9 +22,10 @@ export const PresentationPlugin = plugin((builder) => {
 		.registerComponent(CameraControls)
 		.registerResource(CameraPicking)
 		.registerResource(CreatureModels)
+		.registerResource(ImpactEmitter)
 		.registerResource(WaveLoad)
 		.registerEvent(CameraInput)
 		.registerSystem(controlCamera)
-		.registerSystem(expireImpacts)
+		.registerSystem(updateImpacts)
 		.registerSystem(showImpacts);
 });

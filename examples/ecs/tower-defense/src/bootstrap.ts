@@ -77,7 +77,7 @@ export const createShowcase = (
 		.registerSystem(loadWaveModels, ScenePhase)
 		.registerSystem(framing, ScenePhase)
 		.registerSystem(updatePlacement, ScenePhase)
-		.registerSystem(createFaceCamera(renderer), RenderPhase)
+		.registerSystem(createFaceCamera(renderer, options.canvas), RenderPhase)
 		.registerSystem(createCreaturePlayback(renderer), RenderPhase)
 		.addPlugin(renderer)
 		.registerComponent(ShadowSettings3, preset.shadows)

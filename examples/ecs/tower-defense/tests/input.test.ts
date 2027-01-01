@@ -37,15 +37,18 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-const createBrowser = async (preset = campaign) => {
+const createBrowser = async (preset = campaign, hudHeight = 0) => {
 	class Canvas extends EventTarget {
 		getBoundingClientRect() {
-			return { left: 0, top: 0, width: 400, height: 200 };
+			return { left: 0, top: hudHeight, width: 400, height: 200 };
 		}
 	}
 	const canvas = new Canvas();
-	vi.stubGlobal('window', new EventTarget());
-	vi.stubGlobal('document', { querySelector: () => canvas });
+	vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 400, innerHeight: 200 + 2 * hudHeight }));
+	vi.stubGlobal('document', {
+		documentElement: new EventTarget(),
+		querySelector: (selector: string) => selector === 'canvas' ? canvas : null
+	});
 	vi.stubGlobal('HTMLElement', Canvas);
 	vi.stubGlobal('WheelEvent', { DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 });
 
@@ -70,12 +73,17 @@ const createBrowser = async (preset = campaign) => {
 		.registerSystem(observe, ControlsPhase)
 		.build();
 	const input = world.resources.get(BrowserControls);
-	input.canvas = canvas as unknown as HTMLCanvasElement;
-	const dispatch = (type: string, properties: object = {}) => {
-		canvas.dispatchEvent(Object.assign(new Event(type), {
+	input.attach(canvas as unknown as HTMLCanvasElement, preset.camera.edgeScroll);
+	const dispatch = (type: string, properties: object = {}, target: EventTarget = canvas) => {
+		const event = Object.assign(new Event(type), {
 			pointerType: 'mouse', pointerId: 1, clientX: 100, clientY: 100,
 			button: 0, buttons: type === 'pointerdown' ? 1 : 0
-		}, properties));
+		}, properties);
+		target.dispatchEvent(event);
+		// Node's EventTarget has no parent tree. Relay bubbling events to the window.
+		if (target !== window && type !== 'pointerleave') {
+			window.dispatchEvent(event);
+		}
 	};
 
 	const finger = (type: string, pointerId: number, clientX: number, clientY = 100) => {
@@ -115,6 +123,7 @@ it('maps plugin input and HUD commands in capture order and clears interrupted g
 		expect(frames[1]).toEqual([[CameraAction.EdgeScroll, 1, 0]]);
 
 		dispatch('pointerleave', { pointerType: 'mouse' });
+		dispatch('pointerleave', {}, document.documentElement);
 		await world.tick();
 		expect(frames[2]).toEqual([[CameraAction.EdgeScroll, 0, 0], [CameraAction.Leave, 0, 0]]);
 
@@ -136,6 +145,56 @@ it('maps plugin input and HUD commands in capture order and clears interrupted g
 
 	expect(input.session.signal.aborted).toBe(true);
 	expect(input.canvas).toBeUndefined();
+});
+
+it('scrolls over both HUD bars at the window edges and stops when the mouse leaves the game', async () => {
+	const { world, dispatch, frames } = await createBrowser(campaign, 50);
+	await using game = world;
+	const hud = new EventTarget();
+
+	// The battlefield occupies y = 50..250 within a 300-pixel-high window.
+	dispatch('pointermove', { clientY: 51 });
+	dispatch('pointerleave', { clientY: 49 });
+	dispatch('pointermove', { clientY: 49 }, hud);
+	await game.tick();
+	expect(frames[0]).toEqual([]);
+
+	dispatch('pointermove', { clientY: 0 }, hud);
+	await game.tick();
+	expect(frames[1]).toEqual([[CameraAction.EdgeScroll, 0, -1]]);
+	await game.tick();
+	expect(frames[2]).toEqual([]);
+
+	dispatch('pointermove', { clientX: 0, clientY: 287 }, hud);
+	await game.tick();
+	expect(frames[3]).toEqual([[CameraAction.EdgeScroll, -1, 0.5]]);
+	dispatch('pointerleave', {}, document.documentElement);
+	await game.tick();
+	expect(frames[4]).toEqual([[CameraAction.EdgeScroll, 0, 0]]);
+});
+
+it('keeps HUD clicks and touch input separate from battlefield gestures and edge scrolling', async () => {
+	const { world, dispatch, frames } = await createBrowser(campaign, 50);
+	await using game = world;
+	const hud = new EventTarget();
+	dispatch('pointermove', { clientY: 0 }, hud);
+	await game.tick();
+	dispatch('pointerdown', { clientY: 0 }, hud);
+	dispatch('pointermove', { clientY: 1, buttons: 1 }, hud);
+	dispatch('pointerup', { clientY: 1 }, hud);
+	dispatch('wheel', { clientY: 1, deltaY: 100 }, hud);
+	await game.tick();
+	expect(frames[1]).toEqual([[CameraAction.EdgeScroll, 0, 0]]);
+
+	dispatch('pointermove', { pointerType: 'touch', clientY: 299 }, hud);
+	await game.tick();
+	expect(frames[2]).toEqual([]);
+	dispatch('pointermove', { clientY: 300 }, hud);
+	await game.tick();
+	expect(frames[3]).toEqual([[CameraAction.EdgeScroll, 0, 1]]);
+	window.dispatchEvent(new Event('blur'));
+	await game.tick();
+	expect(frames[4]).toEqual([[CameraAction.EdgeScroll, 0, 0]]);
 });
 
 it('interleaves short taps with mouse and menu commands without treating a drag as a purchase', async () => {

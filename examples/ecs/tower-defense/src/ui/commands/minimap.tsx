@@ -3,13 +3,13 @@ import type { EntityId } from '@dark-star/ecs';
 import { OrbitCamera3 } from '@dark-star/graphics';
 import { useComponent, useWorld } from '@dark-star/solid';
 
-import { queueCameraAction } from '../browser/input';
-import { Battlefield } from '../config/battlefield.resource';
-import { CameraAction } from '../scene/camera-input.event';
+import { queueCameraAction } from '../../browser/input';
+import { Battlefield } from '../../config/battlefield.resource';
+import { CameraAction } from '../../scene/camera-input.event';
 
-import { crest } from './emblems';
+import { crest } from '../emblems';
 
-const tree = new URL('../../assets/ui/tree.png', import.meta.url).href;
+const tree = new URL('../../../assets/ui/tree.png', import.meta.url).href;
 const WIDTH = 200;
 const HEIGHT = 132;
 const GROVE_SIZE = 16;

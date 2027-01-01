@@ -115,5 +115,8 @@ export const creatures = {
 	[Creature.DragonEvolved]: { name: 'Dragon Evolved', file: 'dragon-evolved', move: fly }
 } satisfies Record<Creature, { name: string; file: string; move: string }>;
 
-/** The campaign visits each creature once, in declaration order. */
+/** Keep model registration independent of the order in which the campaign uses them. */
 export const roster = Object.values(Creature);
+
+/** Uniform scale for the model and its distance from the road to the model origin. */
+export const BOSS_SCALE = 3.5;

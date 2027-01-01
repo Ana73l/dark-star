@@ -1,6 +1,7 @@
 import type { ComponentData } from '@dark-star/ecs';
 import type { Rotation3 } from '@dark-star/transforms3';
 
+import { BOSS_SCALE } from '../config/creatures';
 import { rotationFromAngles } from '../math/rotation';
 import { getCampaignRoad } from '../terrain/campaign-terrain';
 
@@ -119,8 +120,16 @@ const sectorPaths = STRESS_ROADS.flatMap(road => defineLanes(road.waypoints, LAN
 // The outside lane stays inside the rounded corner of the ten-unit-wide road.
 const switchbackPaths = defineLanes(getCampaignRoad(), 3, 3.25);
 
+// The creature models have their origin 0.95 units above their feet. Raise the
+// centerline once so a larger model stays on the deck even as the bridge rises.
+const CREATURE_ORIGIN_HEIGHT = 0.95;
+const bossPath = definePath(getCampaignRoad().map(point => ({
+	...point,
+	y: point.y + CREATURE_ORIGIN_HEIGHT * (BOSS_SCALE - 1)
+})));
+
 // Every thread constructs this table in the same order. Only the lane ID travels with an enemy.
-const paths = [...sectorPaths, ...switchbackPaths];
+const paths = [...sectorPaths, ...switchbackPaths, bossPath];
 
 export const sectorLanes = {
 	firstPath: 0,
@@ -131,6 +140,11 @@ export const sectorLanes = {
 export const switchbackLanes = {
 	firstPath: sectorPaths.length,
 	lanes: switchbackPaths.length
+} as const;
+
+export const bossLane = {
+	firstPath: paths.length - 1,
+	lanes: 1
 } as const;
 
 export const getPath = (pathId: number): EnemyPath => paths[pathId];

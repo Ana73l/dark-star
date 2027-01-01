@@ -1,0 +1,110 @@
+.portrait {
+	position: relative;
+	height: 100%;
+	background: url('../../../assets/ui/mallowfen/portrait-frame.png') center / contain no-repeat;
+}
+
+/* Clip the strip to the opening in the gold frame, including during the turn. */
+.portrait-window {
+	position: absolute;
+	inset: 14% 15% 16%;
+	overflow: hidden;
+	background: url('../../../assets/ui/mallowfen/portrait-backdrop.png') center / cover;
+}
+
+/* Each strip captures 16 camera angles. Play the turn once when the selection changes. */
+.portrait img {
+	display: block;
+	height: 100%;
+	width: 1600%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.portrait img { animation: inspect 1s steps(15) both; }
+}
+
+@keyframes inspect {
+	to { transform: translateX(calc(100% / 16 - 100%)); }
+}
+
+.details {
+	min-width: 0;
+	width: min(100%, 480px);
+	display: grid;
+	gap: 9px;
+}
+
+.details small { font: 500 16px var(--text); margin-left: 6px; color: #e3c697; }
+.health {
+	position: relative;
+	width: min(100%, 320px);
+	height: 24px;
+	padding: 5px;
+}
+
+.health::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	border-image: url('../../../assets/ui/mallowfen/bar-frame.png') 20 24 / 10px 12px;
+}
+
+.health i {
+	display: block;
+	height: 100%;
+	background: url('../../../assets/ui/mallowfen/bar-fill-stamina.png') center / 100% 100% no-repeat;
+}
+
+.health span {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	font: bold 14px/1 var(--text);
+	color: white;
+	text-shadow: 0 1px 3px black, 0 0 3px black;
+}
+
+#feedback { color: #e1d8c6; font-size: 16px; }
+.details dl { margin-top: 7px; display: flex; gap: clamp(10px, 1.5vw, 32px); }
+.details dt { color: #b6c4d6; font-size: 14px; }
+.details dd { font-weight: bold; color: #fff1d2; white-space: nowrap; }
+
+@media (max-width: 1050px) {
+	.details h2 { font-size: 21px; }
+	#feedback { font-size: 14px; }
+	.portrait { height: auto; width: 9vw; }
+	.details dl { font-size: 13px; }
+}
+
+@media (max-width: 900px) {
+	.portrait { width: 8vw; }
+	.details dd { font-size: 12px; }
+	.details dl { gap: 9px; }
+}
+
+@media (max-width: 670px) {
+	.portrait { width: min(14vw, 60px); }
+	.details { gap: 4px; }
+	.details h2 { font-size: 17px; }
+	.placing .details h2 { font-size: clamp(14px, 3.8vw, 17px); }
+	.health { height: 17px; padding: 3px; }
+	.health::after { border-image-width: 7px 8px; }
+	.health span { font-size: 11px; line-height: 12px; }
+	.details dt, #feedback { font-size: 12px; }
+	.details dl { margin-top: 3px; justify-content: space-between; gap: 3px; }
+	.details dd { font-size: 11px; }
+	.details small { font-size: 12px; }
+}
+
+@media (max-height: 540px) and (orientation: landscape) {
+	.portrait { width: min(9vw, 58px); }
+	.details { gap: 3px; }
+	.details h2 { font-size: 16px; }
+	.details dt, #feedback { font-size: 11px; }
+	.details dd { font-size: 11px; }
+}
+
+@media (max-width: 670px), (max-height: 540px) and (orientation: landscape) {
+	.selection:not(.placing) #tower-panel + #feedback, .placing #tower-panel dl { display: none; }
+}

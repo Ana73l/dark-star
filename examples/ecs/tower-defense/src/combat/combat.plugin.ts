@@ -5,6 +5,7 @@ import { CombatPhase } from '../phases';
 import { aimTurrets, positionTurrets } from './aim.system';
 import { applyDamage } from './apply-damage.system';
 import { Armor } from './armor.component';
+import { Boss } from './boss.tag';
 import { Damage } from './damage.component';
 import { Enemy } from './enemy.tag';
 import { FireCooldown } from './fire-cooldown.component';
@@ -19,6 +20,7 @@ import { fire, rotateTurrets } from './fire.system';
 export const CombatPlugin = plugin((builder) => {
 	builder
 		.registerComponent(Enemy)
+		.registerComponent(Boss)
 		.registerComponent(Health)
 		.registerComponent(Armor)
 		.registerComponent(Damage)

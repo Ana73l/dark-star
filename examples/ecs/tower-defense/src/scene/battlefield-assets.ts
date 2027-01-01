@@ -1,7 +1,7 @@
 import { AssetStatus, type AssetId } from '@dark-star/assets';
 import { Assets } from '@dark-star/assets/ecs';
 import { EntityCommands, read, system, write, type BulkSpawnInitializer, type EntityCommandBuffer } from '@dark-star/ecs';
-import { mesh, unlit, type GeometryDescriptor } from '@dark-star/graphics';
+import { mesh, quad, texture, unlit, type GeometryDescriptor } from '@dark-star/graphics';
 
 import { BuildGrid } from '../building/build-grid';
 import type { SceneryBatch } from '../config/battlefield';
@@ -12,17 +12,22 @@ import { PropPrefab, TilePrefab, sceneryFields } from '../prefabs/terrain.prefab
 
 import { BattlefieldMeshes } from './battlefield-meshes.singleton';
 import { creatureAssets, CreatureModels } from './creature-models.resource';
-import {
-	createBillboard,
-	createBuildCursorMesh,
-	createBuildGridMesh,
-	createPadMesh
-} from './geometry';
+import { createBuildCursorMesh, createBuildGridMesh, createPadMesh } from './geometry';
 import { WaveLoad } from './wave-load.resource';
 
 const towerModel = (name: string) => new URL(`../../assets/towers/${name}.glb`, import.meta.url).href;
 const paint = unlit({ doubleSided: true });
 const unlitModel = (geometry: GeometryDescriptor) => mesh().add(geometry, paint).build();
+
+// Material opacity enables blending. Tint controls the fade of each particle.
+const particle = quad();
+const glow = texture(new URL('../../assets/vfx/flash04.png', import.meta.url).href);
+const explosion = texture(new URL('../../assets/vfx/explosion02.png', import.meta.url).href);
+const puff = texture(new URL('../../assets/vfx/whitePuff02.png', import.meta.url).href);
+const projectile = unlit({ baseColorTexture: glow, color: [1, 0.32, 0.04, 0.98] });
+const flash = unlit({ baseColorTexture: explosion, color: [1, 1, 1, 0.98] });
+const smoke = unlit({ baseColorTexture: puff, color: [1, 1, 1, 0.55] });
+const spark = unlit({ baseColorTexture: glow, color: [1, 1, 1, 0.95] });
 
 /** Initialize one batch per model. The placements can be released after the startup commit. */
 const spawnScenery = (
@@ -69,8 +74,10 @@ export const loadBattlefieldMeshes = system(
 			towerBase: towerModel('cannon-base'),
 			turret: towerModel('cannon-1'),
 			creatures: creatureAssets,
-			projectile: unlitModel(createBillboard(1.1, [1, 0.55, 0.13])),
-			impact: unlitModel(createBillboard(4.4, [1, 0.91, 0.5])),
+			projectile: mesh().add(quad({ width: 1.6, height: 1.6 }), projectile).build(),
+			flash: mesh().add(particle, flash).build(),
+			smoke: mesh().add(particle, smoke).build(),
+			spark: mesh().add(particle, spark).build(),
 			...(battlefield.pads.length > 0 && { pad: unlitModel(createPadMesh()) }),
 			...(grid.enabled && {
 				reinforcedTurret: towerModel('cannon-2'),

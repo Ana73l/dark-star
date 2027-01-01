@@ -1,6 +1,7 @@
 import { Time, entityLookup, query, read, resource, write, type EntityId } from '@dark-star/ecs';
 import { Animation } from '@dark-star/graphics';
 import { AnimationClips, updateAnimations, type RenderPlugin } from '@dark-star/render';
+import { Scale3 } from '@dark-star/transforms3';
 
 import { Enemy } from '../combat/enemy.tag';
 import { MatchState } from '../core/match-state.component';
@@ -36,8 +37,9 @@ const animationsById = entityLookup(write(Animation));
  */
 export const createCreaturePlayback = (renderer: RenderPlugin) =>
 	query()
-		.with(Enemy, Animation, MoveSpeed)
-		.select(write(Animation), read(MoveSpeed))
+		.with(Enemy, Animation)
+		.withAny(MoveSpeed, Scale3)
+		.select(write(Animation), read(MoveSpeed), read(Scale3))
 		.system(
 			[read(Time), read(MatchState), read(AnimationClips), write(CreaturePlayback), animationsById],
 			(rows, time, match, clips, state, lookup) => {
@@ -56,20 +58,24 @@ export const createCreaturePlayback = (renderer: RenderPlugin) =>
 				}
 
 				const tickStart = time.elapsedSeconds - time.deltaSeconds;
-				for (const [count, animations, speeds] of rows) {
-					const { startTime, startOffset, speed, activeClip } = animations;
-					const movement = speeds.value;
+				for (const [count, animations, speeds, scales] of rows) {
+					if (!speeds) {
+						continue;
+					}
 					for (let row = 0; row < count; row++) {
 						if (state.first) {
-							startOffset[row] = Math.random() * clips.duration(activeClip[row]);
+							animations.startOffset[row] = Math.random() * clips.duration(animations.activeClip[row]);
 						} else if (running) {
-							startTime[row] = tickStart;
+							animations.startTime[row] = tickStart;
 						} else {
-							const age = Math.max(0, tickStart - startTime[row]);
-							const duration = clips.duration(activeClip[row]);
-							startOffset[row] = duration > 0 ? (startOffset[row] + age * speed[row]) % duration : 0;
+							const age = Math.max(0, tickStart - animations.startTime[row]);
+							const duration = clips.duration(animations.activeClip[row]);
+							const offset = animations.startOffset[row] + age * animations.speed[row];
+							animations.startOffset[row] = duration > 0 ? offset % duration : 0;
 						}
-						speed[row] = running ? movement[row] / STRIDE_SPEED : 0;
+						// A bigger model covers more ground in one stride at the same road speed.
+						const stride = STRIDE_SPEED * (scales?.x[row] ?? 1);
+						animations.speed[row] = running ? speeds.value[row] / stride : 0;
 					}
 				}
 				state.first = false;

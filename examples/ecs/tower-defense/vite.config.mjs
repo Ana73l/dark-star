@@ -16,6 +16,8 @@ const server = {
 export default defineConfig({
 	plugins: [solid()],
 	base: './',
+	// Keep the shared font license in the shipped HUD stylesheet.
+	esbuild: { legalComments: 'inline' },
 	build: {
 		target: 'es2022',
 		// Preserve file extensions for the asset manager, even for small props.

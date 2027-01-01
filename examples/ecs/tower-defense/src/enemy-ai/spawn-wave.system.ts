@@ -6,7 +6,7 @@ import { Battlefield } from '../config/battlefield.resource';
 import { BaseHealth } from '../core/base-health.component';
 import { MatchPhase, MatchState } from '../core/match-state.component';
 import { simulating } from '../core/simulating';
-import { EnemyPrefab, enemyFields, setEnemyModel } from '../prefabs/enemy.prefab';
+import { BossPrefab, EnemyPrefab, enemyFields, setEnemyModel, type InitializeEnemy } from '../prefabs/enemy.prefab';
 import { CreatureModels } from '../scene/creature-models.resource';
 import { WaveLoad } from '../scene/wave-load.resource';
 
@@ -84,7 +84,7 @@ export const spawnWave = system(
 		const first = state.spawned;
 		state.spawned += count;
 		state.remaining -= count;
-		commands.spawn(count, EnemyPrefab, enemyFields, (
+		const initialize: InitializeEnemy = (
 			position, rotation, speed, health, reward, path, progress, waypoint, mesh, animation, index
 		) => {
 			const lane = wave.firstPath + (first + index) % wave.lanes;
@@ -103,7 +103,13 @@ export const spawnWave = system(
 			progress.value = 0;
 			waypoint.value = 1;
 			setEnemyModel(mesh, animation, models, wave, first + index);
-		});
+		};
+
+		if (wave.boss) {
+			commands.spawn(count, BossPrefab, enemyFields, initialize);
+		} else {
+			commands.spawn(count, EnemyPrefab, enemyFields, initialize);
+		}
 	}
 )
 	.after(applyGoalDamage);

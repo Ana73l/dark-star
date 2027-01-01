@@ -12,6 +12,8 @@ import type { Creature } from './creatures';
 export interface Wave {
 	/** Repeating spawn order. Repeat a creature to increase its share of a mixed wave. */
 	readonly creatures: readonly [Creature, ...Creature[]];
+	/** Send one oversized enemy and show its remaining health in the wave banner. */
+	readonly boss?: boolean;
 	readonly delay: number;
 	readonly count: number;
 	readonly rate: number;
@@ -65,7 +67,7 @@ export interface CameraLayout {
 	readonly bounds: CameraBounds;
 	/** Enables rotation by dragging. Fixed views use the sector's yaw and pitch. */
 	readonly orbit: boolean;
-	/** Allows a mouse near the canvas boundary to pan continuously. */
+	/** Pan continuously while the mouse is near a window edge, including over the HUD. */
 	readonly edgeScroll: boolean;
 	/** Omit to offer a reset to the initial sector instead of a separate overview. */
 	readonly overview?: CameraOverview;

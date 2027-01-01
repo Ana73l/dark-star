@@ -1,0 +1,98 @@
+.edge-cursor, .edge-cursor::backdrop {
+	background: none;
+	pointer-events: none;
+}
+
+.edge-cursor { display: none; }
+.edge-cursor:popover-open {
+	display: block;
+	position: fixed;
+	inset: 0 auto auto 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	overflow: visible;
+	transform-origin: 0 0;
+}
+
+/* Keep the hotspot offsets in sync with the two native cursors in theme.css. */
+.edge-cursor::before {
+	content: '';
+	display: block;
+	width: 32px;
+	height: 32px;
+	background: var(--arrow-image);
+	transform: translate(-10px, -7px);
+}
+
+:root:has(.edge-cursor:popover-open) {
+	--cursor: none;
+	--target: none;
+}
+
+body:has(.minimap:hover) .edge-cursor::before,
+body:has(#build[aria-pressed=true]):has(canvas:hover) .edge-cursor::before {
+	background: var(--target-image);
+	transform: translate(-16px, -16px);
+}
+
+.loading, .result, dialog {
+	text-align: center;
+	margin: auto;
+	color: #eee5ce;
+}
+.loading { grid-area: 2 / 1; font: bold 22px var(--display); color: var(--gold); }
+.result, dialog.panel {
+	width: min(94vw, 380px);
+	padding: 32px;
+	border-image: var(--ornate) 64 fill / 32px;
+	background: transparent;
+}
+
+.result {
+	position: fixed;
+	z-index: 3;
+	top: 50%;
+	left: 50%;
+	transform: translate(-50%, -50%);
+	max-height: 90dvh;
+	overflow: auto;
+}
+
+dialog::backdrop { background: #04091496; }
+dialog label { display: flex; align-items: center; justify-content: space-between; margin-top: 15px; }
+dialog input {
+	appearance: none;
+	width: 56px;
+	height: 28px;
+	margin: 0;
+	background: url('../../../assets/ui/mallowfen/toggle-off.png') center / contain no-repeat;
+}
+
+dialog input:checked { background-image: url('../../../assets/ui/mallowfen/toggle-on.png'); }
+dialog p, .result p { margin: 16px 0; color: #dfd6c6; }
+dialog .metal, .result .metal { width: 100%; margin-top: 14px; }
+
+.telemetry {
+	color: #f6ecd8;
+	background: #090e16cd;
+	border-radius: 3px;
+	font-size: 13px;
+	padding: 7px 12px;
+	pointer-events: none;
+}
+.telemetry strong { color: var(--gold); }
+.telemetry:empty { display: none; }
+#ui > .telemetry {
+	position: absolute;
+	top: calc(var(--bar) + 10px);
+	left: 10px;
+}
+
+@media (max-width: 900px) {
+	#ui > .telemetry { font-size: 11px; }
+}
+
+@media (max-width: 670px) {
+	#ui > .telemetry { top: var(--bar); left: 0; padding: 4px; }
+}

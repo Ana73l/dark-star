@@ -306,11 +306,3 @@ export const createBuildCursorMesh = (): GeometryDescriptor => {
 
 	return mesh.build();
 };
-
-/** A camera-facing quad whose depth and size are shared by both backends. */
-export const createBillboard = (size: number, rgb: Vector): GeometryDescriptor => {
-	const mesh = new BattlefieldGeometry();
-	const half = size / 2;
-	mesh.quad([-half, -half, 0], [half, -half, 0], [half, half, 0], [-half, half, 0], rgb);
-	return mesh.build();
-};

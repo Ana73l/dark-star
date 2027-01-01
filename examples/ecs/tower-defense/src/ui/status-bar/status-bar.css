@@ -1,0 +1,156 @@
+.bar {
+	position: relative;
+	z-index: 2;
+	grid-area: 1 / 1;
+	display: grid;
+	grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
+	grid-template-rows: 100%;
+	align-items: center;
+	gap: clamp(8px, 2vw, 36px);
+	padding: 0 clamp(12px, 2vw, 40px);
+	border-image-outset: 6px 6px 0;
+	background: var(--ink);
+	box-shadow: 0 1px var(--bronze), 0 4px 10px #0007;
+}
+
+.brand, .right, .resources, .tools, .resources span {
+	display: flex;
+	align-items: center;
+}
+
+.brand { gap: 12px; margin-right: auto; }
+.right { gap: inherit; margin-left: auto; }
+.crest { width: 46px; filter: drop-shadow(0 3px 2px #0008); }
+.brand small, #wave-label {
+	display: block;
+	color: #ded7c3;
+	font: 750 11px/1.3 var(--display);
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+}
+
+.resources {
+	border-image: url('../../../assets/ui/mallowfen/panel-inset.png') 32 fill / 12px;
+	padding: 9px 5px;
+}
+
+.resources span { padding: 0 12px; gap: 7px; font-size: 17px; }
+.resources span + span { border-left: 1px solid #685942; }
+
+.tools { gap: 8px; }
+.tools > button::before {
+	content: '';
+	width: 22px;
+	height: 22px;
+	background: currentColor;
+	mask: center / contain no-repeat;
+}
+
+#menu::before { mask-image: url('../../../assets/ui/menu.png'); }
+#pause::before { mask-image: url('../../../assets/ui/pause.png'); }
+#pause.resume::before { mask-image: url('../../../assets/ui/resume.png'); }
+#pause { padding: 0 13px; }
+
+.mission {
+	position: relative;
+	container-type: inline-size;
+	width: clamp(268px, 26vw, 360px);
+	padding: 12px 24px 16px;
+	text-align: center;
+	border-image: var(--ornate) 64 fill / 25px;
+}
+
+#wave-label { font-size: 12px; color: var(--gold); margin-bottom: 2px; letter-spacing: 0.06em; }
+#mission-state { font: bold min(22px, 8.5cqi)/1.1 var(--text); color: #fff3d4; }
+
+.mission progress {
+	appearance: none;
+	position: absolute;
+	border: 0;
+	background: var(--ink);
+}
+
+.mission progress::-webkit-progress-bar { background: transparent; }
+.mission progress::-webkit-progress-value { background: var(--fill) center / 100% 100% no-repeat; }
+.mission progress::-moz-progress-bar { background: var(--fill) center / 100% 100% no-repeat; }
+
+#countdown {
+	--fill: url('../../../assets/ui/mallowfen/bar-fill-xp.png');
+	bottom: 10px;
+	left: 10%;
+	width: 80%;
+	height: 4px;
+}
+
+/* The frame's open channel spans x 72–568 and y 24–56 on a 640 × 80 image. */
+.boss-bar {
+	position: absolute;
+	top: calc(100% - 9px);
+	left: 50%;
+	transform: translateX(-50%);
+	width: clamp(200px, 26vw, 380px);
+	aspect-ratio: 8;
+	background: url('../../../assets/ui/classic-dark-fantasy/boss_bar_frame.png') center / contain no-repeat;
+	pointer-events: none;
+}
+
+#boss-health {
+	--fill: url('../../../assets/ui/classic-dark-fantasy/bar_fill_health.png');
+	left: 11.25%;
+	top: 30%;
+	width: 77.5%;
+	height: 40%;
+}
+
+@media (max-width: 1360px) {
+	.formation { display: none; }
+}
+
+@media (max-width: 1180px) {
+	#menu span { display: none; }
+	#menu { padding: 0 13px; }
+	.resources span { font-size: 14px; padding: 0 7px; gap: 4px; }
+	.bar { gap: 10px; padding: 0 12px; }
+}
+
+@media (max-width: 900px) {
+	:root { --bar: 50px; }
+	.crest { width: 41px; }
+	.brand div { display: none; }
+	.mission {
+		border-image-width: 18px;
+		padding: 8px 14px 12px;
+		width: min(32vw, 230px);
+	}
+	#countdown { bottom: 8px; height: 3px; }
+	#wave-label { font-size: 10px; }
+	.bar { display: flex; }
+	.brand { margin: 0 8px 0 0; }
+	.resources { margin-left: auto; }
+}
+
+@media (max-width: 670px) {
+	:root { --bar: 84px; }
+	.bar { height: var(--bar); padding: 0 9px 33px; gap: 6px; justify-content: space-between; }
+	.mission { width: min(52vw, 240px); }
+	.right { display: contents; }
+	.resources { position: absolute; bottom: 4px; inset-inline: 0; justify-content: center; padding: 5px; border-image-width: 8px; }
+	.resources span { padding: 0 14px; }
+	.resources i { width: 18px; }
+	.tools { gap: 2px; }
+	#menu, #pause { padding: 0 9px; }
+	.boss-bar { position: fixed; top: var(--bar); }
+	.crest { width: 34px; }
+	#mission-state { font-size: min(15px, 8cqi); }
+}
+
+@media (max-height: 540px) and (max-width: 670px) and (orientation: landscape) {
+	:root { --bar: 48px; }
+	.bar { padding: 0 6px; gap: 4px; }
+	.brand { display: none; }
+	.mission { margin-left: 10px; width: 31vw; }
+	.resources { position: static; margin: 0; }
+	.resources span { font-size: 12px; padding: 0 4px; gap: 3px; }
+	.resources i { width: 15px; }
+	#mission-state { font-size: min(12px, 8cqi); }
+}

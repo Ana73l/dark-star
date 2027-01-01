@@ -3,7 +3,7 @@ import { Assets } from '@dark-star/assets/ecs';
 import { Entity, EntityCommands, Startup, query, read, system, write } from '@dark-star/ecs';
 import { ActiveCamera, Animation, CameraUp, Mesh, OrbitCamera3, PerspectiveCamera3, Tint } from '@dark-star/graphics';
 import { AnimationClips, CameraProjection3 } from '@dark-star/render';
-import { Position3, Rotation3 } from '@dark-star/transforms3';
+import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 import { expect, it } from 'vitest';
 
 import { createShowcase } from '../src/bootstrap';
@@ -63,7 +63,9 @@ it('uses world-local asset IDs for the terrain, creatures and their movement cli
 		ids.terrain,
 		ids.towerBase,
 		ids.turret,
-		ids.impact,
+		ids.flash,
+		ids.smoke,
+		ids.spark,
 		ids.projectile
 	]) {
 		expect(assets.status(id)).toBe(AssetStatus.Ready);
@@ -96,8 +98,8 @@ it('publishes late gameplay commands to scene systems before the automatic tick-
 			}
 		});
 	const spawnImpact = system([EntityCommands], (commands) => {
-		commands.spawn([Impact], (impact) => {
-			impact.seconds = 2;
+		commands.spawn([Impact, Scale3, Tint], (impact) => {
+			impact.duration = impact.seconds = 2;
 		});
 	});
 
@@ -108,7 +110,7 @@ it('publishes late gameplay commands to scene systems before the automatic tick-
 		.registerSystem(inspectScene, ScenePhase)
 		.registerSystem(spawnImpact)
 		.build();
-	world.registry.createEntity([Impact], (impact) => {
+	world.registry.createEntity([Impact, Scale3, Tint], (impact) => {
 		impact.seconds = 0;
 	});
 
@@ -314,6 +316,7 @@ it('keeps the active camera, impact quads and placement overlay in sync with the
 		.resolve(world);
 	const effect = world.registry.createEntity([Impact, Rotation3], (impact) => {
 		impact.seconds = 1;
+		impact.cosHalfRoll = 1;
 	});
 
 	const build = write(BuildResult).resolve(world);

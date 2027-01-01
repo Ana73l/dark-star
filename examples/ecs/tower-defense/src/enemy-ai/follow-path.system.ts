@@ -40,8 +40,6 @@ export const followPath = query()
 		}
 		const inverseStep = 1 / deltaSeconds;
 		for (const [count, ids, pathIds, waypointIndexes, positions, velocities, speeds, progress, rotations] of followers) {
-			const { x: positionsX, y: positionsY, z: positionsZ } = positions;
-			const { x: velocitiesX, y: velocitiesY, z: velocitiesZ } = velocities;
 			for (let i = 0; i < count; i++) {
 				const pathId = pathIds.value[i];
 				let waypointIndex = waypointIndexes.value[i];
@@ -53,15 +51,15 @@ export const followPath = query()
 						commands.attach(ids[i], ReachedGoal);
 					}
 					progress.value[i] = waypoints ? 1 : 0;
-					velocitiesX[i] = 0;
-					velocitiesY[i] = 0;
-					velocitiesZ[i] = 0;
+					velocities.x[i] = 0;
+					velocities.y[i] = 0;
+					velocities.z[i] = 0;
 					continue;
 				}
 
-				let dx = waypoint.x - positionsX[i];
-				let dy = waypoint.y - positionsY[i];
-				let dz = waypoint.z - positionsZ[i];
+				let dx = waypoint.x - positions.x[i];
+				let dy = waypoint.y - positions.y[i];
+				let dz = waypoint.z - positions.z[i];
 				let distSq = dx * dx + dy * dy + dz * dz;
 
 				if (distSq <= ARRIVAL_EPSILON_SQ) {
@@ -71,9 +69,9 @@ export const followPath = query()
 					if (!waypoint) {
 						commands.attach(ids[i], ReachedGoal);
 						progress.value[i] = 1;
-						velocitiesX[i] = 0;
-						velocitiesY[i] = 0;
-						velocitiesZ[i] = 0;
+						velocities.x[i] = 0;
+						velocities.y[i] = 0;
+						velocities.z[i] = 0;
 						continue;
 					}
 
@@ -83,25 +81,25 @@ export const followPath = query()
 					rotations.z[i] = rotation.z;
 					rotations.w[i] = rotation.w;
 					progress.value[i] = waypointIndex / (waypoints.length - 1);
-					dx = waypoint.x - positionsX[i];
-					dy = waypoint.y - positionsY[i];
-					dz = waypoint.z - positionsZ[i];
+					dx = waypoint.x - positions.x[i];
+					dy = waypoint.y - positions.y[i];
+					dz = waypoint.z - positions.z[i];
 					distSq = dx * dx + dy * dy + dz * dz;
 				}
 
 				const speed = speeds.value[i];
 				if (speed <= 0 || distSq === 0) {
-					velocitiesX[i] = 0;
-					velocitiesY[i] = 0;
-					velocitiesZ[i] = 0;
+					velocities.x[i] = 0;
+					velocities.y[i] = 0;
+					velocities.z[i] = 0;
 					continue;
 				}
 
 				// Let a fast enemy reach its waypoint in this step without crossing it.
 				const scale = Math.min(speed / Math.sqrt(distSq), inverseStep);
-				velocitiesX[i] = dx * scale;
-				velocitiesY[i] = dy * scale;
-				velocitiesZ[i] = dz * scale;
+				velocities.x[i] = dx * scale;
+				velocities.y[i] = dy * scale;
+				velocities.z[i] = dz * scale;
 				progress.value[i] = waypointIndex / (waypoints.length - 1);
 			}
 		}

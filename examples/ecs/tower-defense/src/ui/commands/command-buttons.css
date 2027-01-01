@@ -1,0 +1,84 @@
+.command {
+	display: flex;
+	align-items: center;
+	flex-direction: column;
+	align-self: flex-start;
+	font: bold 15px/1.2 var(--display);
+	color: #ffebc5;
+	text-shadow: 0 2px 2px #000;
+	min-width: 76px;
+	gap: 2px;
+}
+
+.command .icon {
+	position: relative;
+	width: calc(var(--dock) - 94px);
+	background: url('../../../assets/ui/mallowfen/slot-rare.png') center / contain no-repeat;
+	margin: 2px auto 6px;
+	transition: filter 120ms;
+}
+
+.icon.cannon { --glyph: url('../../../assets/ui/cannon.svg'); }
+.icon.hammer { --glyph: url('../../../assets/ui/hammer.svg'); }
+.icon.map { --glyph: url('../../../assets/ui/compass.png'); }
+
+.icon::before, .icon::after {
+	content: '';
+	position: absolute;
+	inset: 17%;
+	mask: var(--glyph) center / contain no-repeat;
+}
+
+.icon::before { background: #070e20; transform: translateY(2px); }
+.icon::after { background: var(--gilt); }
+
+.command:hover:enabled .icon, .command[aria-pressed=true] .icon {
+	background-image: url('../../../assets/ui/mallowfen/slot-legendary.png');
+	filter: brightness(1.12);
+}
+
+.command:active:enabled .icon { transform: translateY(2px); }
+.command:disabled .icon { filter: grayscale(0.75) brightness(0.64); }
+.command:disabled { color: #abacb1; }
+.command:disabled .cost { color: #c2b9a2; }
+.command kbd {
+	position: absolute;
+	z-index: 1;
+	bottom: 0;
+	right: 0;
+	min-width: 18px;
+	border: 1px solid #cca85e;
+	border-radius: 2px;
+	background: #0c101bee;
+	font: bold 12px/16px var(--display);
+	color: #ffdc84;
+}
+
+.command .cost { display: flex; gap: 4px; align-items: center; font: bold 15px/1.2 var(--text); }
+.cost .coin { width: 15px; }
+#sector { width: 148px; font-size: 14px; }
+
+@media (max-width: 1050px) {
+	.command { font-size: 14px; min-width: 66px; }
+	.command .icon { max-width: 62px; }
+}
+
+@media (max-width: 670px) {
+	.command { font-size: 13px; gap: 0; }
+	.command .icon { width: 36px; margin: 0 auto 4px; }
+	.command .cost { font-size: 12px; }
+	.cost .coin { width: 12px; }
+	#sector { width: min(40vw, 138px); font-size: 13px; }
+}
+
+@media (max-height: 540px) and (orientation: landscape) {
+	.command { gap: 0; font-size: 12px; min-width: 50px; }
+	.command .icon { width: 34px; margin: 1px auto 3px; }
+	.command .cost { font-size: 11px; }
+	.cost .coin { width: 11px; }
+	#sector { max-width: 19vw; font-size: 12px; }
+}
+
+@media (pointer: coarse), (max-width: 670px) {
+	.command kbd { display: none; }
+}

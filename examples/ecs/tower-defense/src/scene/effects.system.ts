@@ -1,44 +1,57 @@
 import { Entity, EntityCommands, Time, query, read, system, write } from '@dark-star/ecs';
+import { Tint } from '@dark-star/graphics';
+import { Scale3 } from '@dark-star/transforms3';
 
 import { applyDamage } from '../combat/apply-damage.system';
-import { ImpactPrefab, impactFields } from '../prefabs/impact.prefab';
+import { MatchState } from '../core/match-state.component';
 import { ProjectileHit } from '../projectiles/projectile-hit.event';
 
 import { BattlefieldMeshes } from './battlefield-meshes.singleton';
+import { ImpactEmitter } from './impact-emitter.resource';
 import { Impact } from './impact.component';
 
+/** Consume the hit positions after combat so even a lethal shot produces a burst. */
 export const showImpacts = system(
-	[write(ProjectileHit), EntityCommands, read(BattlefieldMeshes)],
-	(hits, commands, meshes) => {
+	[write(ProjectileHit), EntityCommands, read(BattlefieldMeshes), write(ImpactEmitter)],
+	(hits, commands, meshes, emitter) => {
 		if (hits.count === 0) {
 			return;
 		}
 
-		hits.each(({ x, y, z }) => {
-			commands.spawn(ImpactPrefab, impactFields, (position, mesh) => {
-				position.x = x;
-				position.y = y + 0.5;
-				position.z = z;
-				mesh.asset = meshes.impact;
-			});
-		});
+		for (const batch of hits) {
+			emitter.emit(commands, batch, meshes);
+		}
 		hits.clear();
 	}
 )
 	.after(applyDamage)
 	.forceOnMainThread();
 
-export const expireImpacts = query()
-	.with(Impact)
-	.select(Entity, write(Impact))
-	.system([read(Time), EntityCommands], (effects, time, commands) => {
+/** Fade and resize live particles. Kinematics3 handles their motion, including spark gravity. */
+export const updateImpacts = query()
+	.with(Impact, Scale3, Tint)
+	.select(Entity, write(Impact), write(Scale3), write(Tint))
+	.system([read(Time), read(MatchState), EntityCommands], (effects, time, match, commands) => {
 		const { deltaSeconds } = time;
-		for (const [count, ids, impacts] of effects) {
+		if (match.paused || deltaSeconds === 0) {
+			return;
+		}
+
+		for (const [count, ids, impacts, scales, tints] of effects) {
 			for (let row = 0; row < count; row++) {
-				impacts.seconds[row] -= deltaSeconds;
-				if (impacts.seconds[row] <= 0) {
+				const left = impacts.seconds[row] - deltaSeconds;
+				if (left <= 0) {
 					commands.destroy(ids[row]);
+					continue;
 				}
+
+				impacts.seconds[row] = left;
+				const remaining = left / impacts.duration[row];
+				const age = impacts.duration[row] - left;
+				const size = impacts.endSize[row] + (impacts.startSize[row] - impacts.endSize[row]) * remaining;
+				scales.x[row] = size;
+				scales.y[row] = size;
+				tints.a[row] = age < impacts.fadeIn[row] ? remaining * age / impacts.fadeIn[row] : remaining;
 			}
 		}
 	})
