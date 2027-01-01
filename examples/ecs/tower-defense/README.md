@@ -54,11 +54,9 @@ Each wave supplies a repeating `creatures` list. For example, `[Creature.Orc, Cr
 
 ## Cannon impacts
 
-Once combat applies damage, the [effects system](src/scene/effects.system.ts) reads the hit positions and spawns a flash, two smoke puffs and four sparks for each nearby hit. It batches each layer across the hits in an event page, so the particles can appear even if the enemy has already died.
+After combat applies damage, the [effects system](src/scene/effects.system.ts) publishes one `ParticleBurst3` event at each hit position. Even a lethal shot produces a flash because the event carries its own coordinates.
 
-Each world creates its [impact emitter](src/scene/impact-emitter.resource.ts) once and reuses its spawn callbacks for every burst. The emitter checks the last rendered view with extra room for drifting smoke and camera movement. Distant battles still deal damage and award gold without spawning particles across the entire map.
-
-The [prefabs](src/prefabs/impact.prefab.ts) use [textures](assets/vfx) on a shared quad that faces the camera. `Kinematics3` moves the smoke and applies gravity to the sparks, while the effects system changes each particle’s size and opacity over its lifetime.
+The [impact asset](src/scene/battlefield-assets.ts) combines a flash, two rising puffs of smoke and four sparks. The renderer faces each [sprite](assets/vfx) toward the camera, applies gravity to the sparks and fades the layers over their lifetimes. Only the projectile needs an entity for gameplay.
 
 ## Graphics and stress testing
 

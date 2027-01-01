@@ -6,6 +6,7 @@ import { registerGeometryLoader } from '../geometry/geometry-loader';
 import { ModelClipType, SpriteClipType, type ModelClipAsset, type SpriteClipAsset } from './clips';
 import { loadMaterial, MaterialType, type MaterialAsset } from './material';
 import { loadMesh, MeshType, type MeshAsset } from './mesh';
+import { loadParticleEffect, ParticleEffectType, type ParticleEffectAsset } from './particles';
 import { loadSkyTexture, SkyTextureType, type SkyTextureAsset } from './sky';
 import { loadSprite, SpriteType, type SpriteAsset } from './sprite';
 
@@ -18,6 +19,9 @@ import { loadSprite, SpriteType, type SpriteAsset } from './sprite';
  * ID owned by a different loader in that manager.
  */
 export interface GraphicsStores {
+	/** Layer configurations and their retained sprite, clip or model dependencies. */
+	readonly particleEffects: AssetStore<ParticleEffectAsset>;
+
 	/**
 	 * Vertex attributes, triangle indices and local bounds indexed by geometry ID.
 	 */
@@ -85,6 +89,7 @@ export const registerGraphicsLoaders = (assets: AssetManager): GraphicsStores =>
 		geometries: registerGeometryLoader(assets),
 		materials: assets.addLoader(MaterialType, { load: loadMaterial }),
 		meshes: assets.addLoader(MeshType, { load: loadMesh }),
+		particleEffects: assets.addLoader(ParticleEffectType, { load: loadParticleEffect }),
 		skies: assets.addLoader(SkyTextureType, { load: loadSkyTexture }),
 		sprites: assets.addLoader(SpriteType, { load: loadSprite }),
 		spriteClips: assets.addLoader(SpriteClipType, {

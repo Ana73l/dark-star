@@ -139,6 +139,40 @@ Add `Rotation2`, `Scale2` or `Tint` to change individual instances. Positive rot
 
 The renderer draws 2D views over the finished 3D scene. Use `CameraViewport` to position each 2D view and `RenderLayers` to filter its sprites. A 2D view preserves the scene underneath wherever its sprites are transparent.
 
+## Particles
+
+Load a [particle effect](https://ana73l.github.io/dark-star/plugins/graphics/#particle-effects) through `Assets`. The renderer draws persistent sources with `ParticleEmitter` and consumes one-shot requests from `ParticleBurst2` and `ParticleBurst3` during `RenderPhase`. A hit needs only the effect ID and its position.
+
+```ts
+import { Assets } from '@dark-star/assets/ecs';
+import { write } from '@dark-star/ecs';
+import {
+	ParticleBlend, ParticleBurst3, overLifetime, particleEffect, range, sprite
+} from '@dark-star/graphics';
+
+const sparks = particleEffect()
+	.burst(12, {
+		sprite: sprite('/vfx/spark.png'),
+		lifetime: range(0.25, 0.5),
+		speed: range(3, 8),
+		acceleration: [0, -9.81, 0],
+		size: overLifetime(0.2, 0.02),
+		blend: ParticleBlend.Additive
+	})
+	.build();
+
+const assets = world.resources.get(Assets);
+const ids = await assets.preload({ sparks });
+
+await world.execute([write(ParticleBurst3)], bursts => {
+	bursts.emit({ effect: ids.sparks, x: 2, y: 1, z: 0 });
+});
+```
+
+The renderer batches births across sources and uploads only the new records. Simple motion is evaluated from age in the vertex shader. Layers with drag, turbulence or attractors update persistent state once per tick using WebGPU compute or WebGL2 transform feedback. A second camera reuses that state. 3D particles test scene depth without writing it, while 2D particles composite after sprites. Alpha layers draw in submission order. Particle meshes use unlit rest-pose geometry.
+
+Write `ParticleSettings` to pause simulation (`paused`), scale new births (`emissionScale`), cap occupied slots (`maxParticles`) or clear the effect pool (`enabled: false`). `renderer.stats(world).particleCount` reports occupied slots, including shorter-lived particles waiting for their group to expire. Use an ECS entity for any projectile that needs its own gameplay state.
+
 ## Animation
 
 Pair `Sprite2` with `Animation` to play a [named clip](../graphics/README.md#animation-clips) from a sprite sheet. Load the group once during startup and share the IDs across instances.

@@ -271,6 +271,116 @@ The renderer samples joint and node transforms when the model loads. WebGL2 and 
 
 The sampling rate controls how closely playback follows the original motion. Omit `.bakeBones()` to use 30 samples per second, or increase `fps` if fast rotations look uneven. More samples use more memory, while the length of the clip and the simulation tick rate stay the same. A missing or incompatible clip leaves the archer in its rest pose. Morph target animation is currently unsupported.
 
+## Particle effects
+
+A campfire can keep emitting smoke for minutes, while a single hit might throw sparks for half a second. Both use a `particleEffect()` asset. Each layer describes what appears, how often particles start and how they move as they age. The same asset can serve hundreds of sources in a world.
+
+### Continuous emitters
+
+Attach [`ParticleEmitter`](#particleemitter) to an entity with a position. A burning log emits 12 puffs per second while `emitting` is true. Each puff rises at its own speed and expands as it fades. Moving the log leaves the old smoke in the air because the default simulation space is `ParticleSpace.World`.
+
+```js
+import { Assets } from '@dark-star/assets/ecs';
+import { EntityCommands, write } from '@dark-star/ecs';
+import {
+	ParticleEmitter, overLifetime, particleEffect, range, sprite
+} from '@dark-star/graphics';
+import { Position3 } from '@dark-star/transforms3';
+
+const smoke = particleEffect()
+	.continuous(12, {
+		sprite: sprite('/vfx/smoke.png'),
+		lifetime: range(1, 2),
+		velocity: { x: range(-0.2, 0.2), y: range(1, 2) },
+		size: overLifetime(0.25, 1.5),
+		opacity: overLifetime(0.7, 0)
+	})
+	.build();
+
+await world.execute([write(Assets), EntityCommands], async (assets, commands) => {
+	const ids = await assets.preload({ smoke });
+	commands.spawn([Position3, ParticleEmitter], (position, emitter) => {
+		position.y = 0.4;
+		emitter.effect = ids.smoke;
+		emitter.rateScale = 1;
+		emitter.emitting = true;
+	});
+});
+```
+
+Use a world with `AssetsPlugin`, `Graphics`, `Render` and an active camera. `Position3` draws a billboard for each 3D camera. With `Position2`, the same effect uses the XY plane and the active 2D cameras. If both positions are present, the renderer uses `Position3`. Optional rotation and scale components transform the launch position and velocity. `Tint` multiplies the layer color and `RenderLayers` selects which cameras can see it.
+
+Set `space: ParticleSpace.Local` for particles that should follow their source, such as a glow around a moving shield. Stopping emission lets existing particles finish. Removing the source leaves local particles at their last transform. `Hidden` suppresses new emissions and hides local particles while their clocks continue. World-space particles that already left the source remain visible.
+
+### One-shot bursts
+
+A projectile can disappear as soon as it hits a wall. Publish a [burst event](#particleburst2-and-particleburst3) at the hit position so the effect can finish independently. Each event fires every `.burst()` layer once. Preload the effect before combat so a hit never waits for a texture.
+
+```js
+import { Assets } from '@dark-star/assets/ecs';
+import { write } from '@dark-star/ecs';
+import {
+	ParticleBlend, ParticleBurst3, curve, particleCone, particleEffect, range, sprite
+} from '@dark-star/graphics';
+
+const impact = particleEffect()
+	.burst(1, {
+		sprite: sprite('/vfx/flash.png'),
+		lifetime: 0.1,
+		size: 2,
+		opacity: curve({ at: 0, value: 1 }, { at: 0.4, value: 0.8 }, { at: 1, value: 0 })
+	})
+	.burst(16, {
+		sprite: sprite('/vfx/spark.png'),
+		lifetime: range(0.25, 0.6),
+		shape: particleCone(Math.PI / 3),
+		speed: range(2, 6),
+		acceleration: [0, -9.81, 0],
+		blend: ParticleBlend.Additive,
+		color: 0xffaa44,
+		size: 0.15
+	})
+	.build();
+
+const assets = world.resources.get(Assets);
+const ids = await assets.preload({ impact });
+
+await world.execute([write(ParticleBurst3)], (bursts) => {
+	bursts.emit({ effect: ids.impact, x: 3, y: 1, z: 0 });
+});
+```
+
+An emitter can also mix bursts with continuous layers. For example, a rocket can flash once when its engine starts and then leave a continuous trail. Turning `emitting` off and back on across ticks repeats the flash. A burst event only plays burst layers.
+
+### Layer options
+
+Choose one visual per layer. A `sprite` uses its original aspect ratio and pivot. A `clip` from a sprite sheet advances from the first frame at birth and loops at its authored frame rate. A `mesh` accepts a procedural mesh or imported model and uses the rest pose, vertex colors, base color and base texture with unlit shading.
+
+| Option | Meaning |
+| --- | --- |
+| `lifetime` | Positive duration in seconds. Use `range(min, max)` to sample a different value at each birth. |
+| `shape` | Defaults to a point. Use `particleSphere(radius)`, `particleDisk(radius)` in XY, `particleBox(width, height, depth)` or `particleCone(halfAngle)` around +Y in radians. A sphere becomes a disk in 2D. |
+| `speed`, `velocity` | Speed along the sampled direction plus independent velocity components in scene units per second. Each accepts a constant or range, with `velocity` specified per axis. |
+| `rotation`, `angularVelocity` | Initial angle in radians and spin in radians per second. Both accept ranges. |
+| `size`, `opacity` | Sprite width or mesh scale, and an opacity multiplier from 0 to 1. Choose a constant, `overLifetime(start, end)` or `curve(...keys)` with 2 to 16 increasing keys from age 0 to 1. |
+| `color`, `blend` | Multiply by a packed sRGB color or linear RGB(A) tuple. `ParticleBlend.Alpha` composites in submission order. `ParticleBlend.Additive` adds light for fire and sparks. |
+| `acceleration`, `drag` | Constant acceleration along each axis and a nonnegative damping coefficient per second. |
+| `turbulence` | Vary acceleration with position and time using `{ strength, frequency, speed }`. Frequency is in radians per unit and speed in radians per second. |
+| `attractor` | Pull toward `{ position: [x, y, z], strength, softening }` in simulation space. Negative strength repels. Positive softening limits the force near the center. |
+
+### Particle budget
+
+The native renderer registers `ParticleSettings` from `@dark-star/render` once per world. Write the singleton before `RenderPhase` to change quality or freeze live effects while a menu is open.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `enabled` | `bool` | Defaults to true. Disabling particles releases live batches and discards requests. |
+| `paused` | `bool` | Freezes particle motion and lifetime. Requests received during a pause are consumed without replay. |
+| `maxParticles` | `u32` | Defaults to 1,000,000 slots across all views and layers. Buffers grow on demand. A lower budget suppresses new births while existing particles finish. |
+| `emissionScale` | `f32` | Multiplies rates and burst sizes. The default is 1. Each burst rounds to the nearest whole particle. |
+
+`renderer.stats(world).particleCount` counts occupied slots once across all cameras. A group born together reserves slots until the longest possible lifetime in its layer expires, even when some particles fade earlier. Use ordinary entities for projectiles that need individual collision checks or gameplay queries.
+
 ## Procedural meshes
 
 A mesh pairs geometry with a material. Start with `mesh()`, add a shape for each part, then call `build()` to capture a reusable descriptor. The builder keeps its parts, so adding another shape and building again creates a variant while the original stays unchanged.
@@ -953,13 +1063,36 @@ Each [animated sprite](#animate-a-sprite) or model has its own playback clock. T
 | `speed` | `f32` | Playback multiplier. Set to `1` for normal speed. A negative value runs backward and zero holds the frame at `startOffset`. |
 | `loop` | `bool` | Repeats the clip when enabled. Defaults to false. |
 
-### Poses and particles
+### Poses
 
 | Component | Fields | Meaning |
 | --- | --- | --- |
 | `SkinPose3` | `pose: u32` | Joint pose supplied by an animation or procedural system. |
 | `MorphWeights3` | `weights: u32` | Weight buffer ordered by the asset's morph targets. |
-| `ParticleEmitter` | `effect: u32`, `rateScale: f32`, `emitting: bool` | Particle effect, emission rate multiplier, and whether to emit new particles. |
+
+### `ParticleEmitter`
+
+**Type** · Structure of arrays (SoA)
+
+A persistent source for a [particle effect](#particle-effects). The renderer accumulates fractional births so a low emission rate stays consistent across different tick rates.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `effect` | `u32` | Loaded effect ID in the current world. Changing the ID starts the new effect independently. |
+| `rateScale` | `f32` | Multiplier for continuous layers. Set to 1 for the authored rate. Zero stops continuous emission. |
+| `emitting` | `bool` | Starts emission and fires the burst layers on activation. Set to false to stop new births. |
+
+## Events
+
+### `ParticleBurst2` and `ParticleBurst3`
+
+Publish a burst from a gameplay system with `write(ParticleBurst2)` or `write(ParticleBurst3)`. The renderer consumes and clears both streams once during `RenderPhase`, including requests for unavailable assets. Worker systems can publish into their own lanes. Events carry a fixed origin and use all render layers.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `effect` | `u32` | Effect ID returned by the world's asset manager. |
+| `x`, `y` | `f32` | Scene coordinates of the burst. |
+| `z` | `f32` | Third coordinate for `ParticleBurst3` only. |
 
 ## API reference
 

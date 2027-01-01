@@ -79,6 +79,7 @@ export type GpuDevice = {
 	createBindGroup(descriptor: object): object;
 	createRenderBundleEncoder(descriptor: object): GpuBundleEncoder;
 	createCommandEncoder(): GpuCommandEncoder;
+	createComputePipeline(descriptor: object): GpuPipeline;
 	createComputePipelineAsync(descriptor: object): Promise<GpuPipeline>;
 	pushErrorScope(filter: 'validation' | 'out-of-memory' | 'internal'): void;
 	popErrorScope(): Promise<{ readonly message: string } | null>;

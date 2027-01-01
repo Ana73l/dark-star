@@ -15,6 +15,7 @@ import {
 	type TextureImage
 } from '../model';
 import { visitPrimitives } from '../model-traversal';
+import type { ParticleRuntime } from '../particles/runtime';
 import type { SpriteBatches } from '../scene/sprite-batches';
 import type { ViewSky } from '../scene/view-sky';
 import type { DirectionalShadows } from '../shadows/directional-shadows';
@@ -193,6 +194,7 @@ export interface TransparentDraw {
 }
 
 export interface Frame {
+	readonly particles?: ParticleRuntime;
 	readonly sprites?: SpriteBatches;
 	readonly width: number;
 	readonly height: number;
@@ -201,6 +203,9 @@ export interface Frame {
 }
 
 export interface ViewFrame {
+	readonly particleCamera?: Float32Array;
+	readonly layers?: number;
+	readonly planes?: Float32Array;
 	readonly sky?: ViewSky;
 	readonly shadows?: DirectionalShadows;
 	readonly view: Float32Array<ArrayBuffer>;

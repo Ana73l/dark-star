@@ -3,6 +3,8 @@ import { assert } from '@dark-star/ecs';
 import {
 	loadMaterial,
 	loadMesh,
+	loadParticleEffect,
+	ParticleEffectType,
 	MaterialType,
 	MeshType,
 	ModelType,
@@ -19,6 +21,7 @@ import { bakeBones, modelAnimations } from '../animation/baked-bones';
 import { prepareMaskedMips } from '../graphics/masked-mips';
 import type { ModelAsset, TextureAsset } from '../model';
 import { registerModelLods, type LodConfig, type ModelLods } from '../model-lods';
+import { prepareEffect } from '../particles/visual';
 import type { ModelLod } from '../render-options';
 import type { SpriteFrame } from '../scene/sprite-batches';
 
@@ -235,5 +238,15 @@ export const registerRenderAssets = (
 		}
 	};
 
-	return { models, lods, sprites, skies, ...registerAnimationClips(assets, clips, sprites, models) };
+	const sequences = registerAnimationClips(assets, clips, sprites, models);
+	const particles = assets.addLoader(ParticleEffectType, {
+		load: (source, inputs) => prepareEffect(
+			loadParticleEffect(source, inputs), sprites, sequences.spriteClips, models
+		),
+		dispose: (effect) => {
+			effect.released = true;
+		}
+	});
+
+	return { models, lods, sprites, skies, particles, ...sequences };
 };

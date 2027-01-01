@@ -1,7 +1,20 @@
 import { AssetStatus, type AssetId } from '@dark-star/assets';
 import { Assets } from '@dark-star/assets/ecs';
 import { EntityCommands, read, system, write, type BulkSpawnInitializer, type EntityCommandBuffer } from '@dark-star/ecs';
-import { mesh, quad, texture, unlit, type GeometryDescriptor } from '@dark-star/graphics';
+import {
+	ParticleBlend,
+	curve,
+	mesh,
+	overLifetime,
+	particleCone,
+	particleEffect,
+	quad,
+	range,
+	sprite,
+	texture,
+	unlit,
+	type GeometryDescriptor
+} from '@dark-star/graphics';
 
 import { BuildGrid } from '../building/build-grid';
 import type { SceneryBatch } from '../config/battlefield';
@@ -19,15 +32,44 @@ const towerModel = (name: string) => new URL(`../../assets/towers/${name}.glb`, 
 const paint = unlit({ doubleSided: true });
 const unlitModel = (geometry: GeometryDescriptor) => mesh().add(geometry, paint).build();
 
-// Material opacity enables blending. Tint controls the fade of each particle.
-const particle = quad();
 const glow = texture(new URL('../../assets/vfx/flash04.png', import.meta.url).href);
 const explosion = texture(new URL('../../assets/vfx/explosion02.png', import.meta.url).href);
 const puff = texture(new URL('../../assets/vfx/whitePuff02.png', import.meta.url).href);
 const projectile = unlit({ baseColorTexture: glow, color: [1, 0.32, 0.04, 0.98] });
-const flash = unlit({ baseColorTexture: explosion, color: [1, 1, 1, 0.98] });
-const smoke = unlit({ baseColorTexture: puff, color: [1, 1, 1, 0.55] });
-const spark = unlit({ baseColorTexture: glow, color: [1, 1, 1, 0.95] });
+const roll = range(0, Math.PI * 2);
+
+/** Flash immediately, then let smoke rise while the sparks fall back toward the road. */
+const impact = particleEffect()
+	.burst(1, {
+		sprite: sprite(explosion),
+		lifetime: range(0.07, 0.09),
+		rotation: roll,
+		size: overLifetime(6, 10),
+		opacity: overLifetime(0.98, 0)
+	})
+	.burst(2, {
+		sprite: sprite(puff),
+		lifetime: range(0.6, 0.9),
+		rotation: roll,
+		velocity: { x: range(-2.5, 2.5), y: range(3, 7), z: range(-2.5, 2.5) },
+		color: [0.32, 0.28, 0.24],
+		size: overLifetime(2, 6),
+		opacity: curve({ at: 0, value: 0 }, { at: 0.13, value: 0.5 }, { at: 1, value: 0 })
+	})
+	.burst(4, {
+		sprite: sprite(glow),
+		lifetime: range(0.2, 0.4),
+		rotation: roll,
+		shape: particleCone(Math.PI / 2),
+		speed: range(9, 19),
+		velocity: { y: 4 },
+		acceleration: [0, -48, 0],
+		blend: ParticleBlend.Additive,
+		color: [1, 0.55, 0.12],
+		size: overLifetime(1.6, 0.2),
+		opacity: overLifetime(0.95, 0)
+	})
+	.build();
 
 /** Initialize one batch per model. The placements can be released after the startup commit. */
 const spawnScenery = (
@@ -75,9 +117,7 @@ export const loadBattlefieldMeshes = system(
 			turret: towerModel('cannon-1'),
 			creatures: creatureAssets,
 			projectile: mesh().add(quad({ width: 1.6, height: 1.6 }), projectile).build(),
-			flash: mesh().add(particle, flash).build(),
-			smoke: mesh().add(particle, smoke).build(),
-			spark: mesh().add(particle, spark).build(),
+			impact,
 			...(battlefield.pads.length > 0 && { pad: unlitModel(createPadMesh()) }),
 			...(grid.enabled && {
 				reinforcedTurret: towerModel('cannon-2'),

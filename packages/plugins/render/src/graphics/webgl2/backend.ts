@@ -43,6 +43,7 @@ import { DrawCommands, type InstancedMultiDraw } from './multi-draw';
 import { GL_TEXTURE_NAMES, glScreenFragment, glScreenVertex, webGlShaders } from './shaders';
 import { GlShadowMap, SHADOW_BINDING, SHADOW_UNIT } from './shadow-map';
 import { GlSky } from './sky';
+import { GlParticles } from './particles';
 import { GlSprites, glSpriteFragment, glSpriteVertex } from './sprites';
 import { GlTimer } from './timer';
 
@@ -167,7 +168,7 @@ const compile = (gl: WebGL2RenderingContext, type: number, source: string): WebG
 	return shader;
 };
 
-const link = (gl: WebGL2RenderingContext, vertex: string, fragment: string): WebGLProgram => {
+const link = (gl: WebGL2RenderingContext, vertex: string, fragment: string, outputs?: string[]): WebGLProgram => {
 	const vs = compile(gl, gl.VERTEX_SHADER, vertex);
 
 	try {
@@ -178,6 +179,9 @@ const link = (gl: WebGL2RenderingContext, vertex: string, fragment: string): Web
 			assert(program, 'Could not allocate a WebGL program');
 			gl.attachShader(program, vs);
 			gl.attachShader(program, fs);
+			if (outputs) {
+				gl.transformFeedbackVaryings(program, outputs, gl.INTERLEAVED_ATTRIBS);
+			}
 			gl.linkProgram(program);
 
 			return program;
@@ -196,8 +200,8 @@ const checkLink = (gl: WebGL2RenderingContext, program: WebGLProgram): void => {
 };
 
 /** Fullscreen passes use their program immediately, without a fallback variant. */
-const linkChecked = (gl: WebGL2RenderingContext, vertex: string, fragment: string): WebGLProgram => {
-	const program = link(gl, vertex, fragment);
+const linkChecked = (gl: WebGL2RenderingContext, vertex: string, fragment: string, outputs?: string[]): WebGLProgram => {
+	const program = link(gl, vertex, fragment, outputs);
 
 	try {
 		checkLink(gl, program);
@@ -217,6 +221,7 @@ class WebGlBackend implements GraphicsBackend {
 	#shadowDrawn = false;
 	#sky?: GlSky;
 	#sprites?: GlSprites;
+	#particles?: GlParticles;
 
 	readonly #models = new Map<ModelAsset, GlModel>();
 	readonly #programs = new Map<number, GlProgram>();
@@ -391,7 +396,16 @@ class WebGlBackend implements GraphicsBackend {
 			return false;
 		}
 
-		let opaque = !frame.sprites?.count;
+		if (frame.particles?.pages.length && !this.#particles) {
+			this.#particles = new GlParticles(gl, linkChecked, this.#textureStorage, this.#maxTextureSize);
+			this.#boundVao = undefined;
+		}
+		this.#particles?.prepare(frame.particles);
+		if (this.#particles?.simulated) {
+			this.#boundVao = undefined;
+			this.#boundProgram = undefined;
+		}
+		let opaque = !frame.sprites?.count && !frame.particles?.pages.length;
 		this.#shadowDrawn = false;
 		for (const view of frame.views) {
 			this.#prepareView(view);
@@ -449,6 +463,16 @@ class WebGlBackend implements GraphicsBackend {
 
 			this.#setCullBack(false);
 			this.#sprites.draw(frame.sprites, frame.height);
+		}
+		if (this.#particles?.hasFlat && frame.sprites) {
+			this.#setCullBack(false);
+			gl.disable(gl.DEPTH_TEST);
+			gl.enable(gl.BLEND);
+			for (const view of frame.sprites.views) {
+				gl.viewport(view.x, frame.height - view.y - view.height, view.width, view.height);
+				this.#particles.draw(gl, view);
+			}
+			gl.disable(gl.BLEND);
 		}
 		if (!direct) {
 			this.#present(frame);
@@ -604,13 +628,26 @@ class WebGlBackend implements GraphicsBackend {
 			gl.depthMask(true);
 			gl.disable(gl.BLEND);
 		}
+		if (this.#particles?.hasSpatial) {
+			this.#setCullBack(false);
+			gl.enable(gl.BLEND);
+			gl.depthMask(false);
+			gl.activeTexture(gl.TEXTURE0);
+			this.#particles.draw(gl, frame);
+			gl.depthMask(true);
+			gl.disable(gl.BLEND);
+			this.#boundVao = undefined;
+			this.#boundProgram = undefined;
+			this.#boundMaterial = undefined;
+			this.#boundTextures[0] = undefined;
+		}
 	}
 
 	#present(frame: Frame): void {
 		const gl = this.gl;
 		gl.invalidateFramebuffer(gl.FRAMEBUFFER, this.#depthAttachments);
 		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-		if (!frame.fullscreen || frame.sprites?.count) {
+		if (!frame.fullscreen || frame.sprites?.count || this.#particles?.hasFlat) {
 			gl.viewport(0, 0, frame.width, frame.height);
 		}
 		gl.bindVertexArray(null);
@@ -631,6 +668,7 @@ class WebGlBackend implements GraphicsBackend {
 	}
 
 	public releaseSpriteTexture(texture: TextureAsset): void {
+		this.#particles?.textures.release(texture);
 		this.#sprites?.textures.release(texture);
 	}
 
@@ -644,6 +682,11 @@ class WebGlBackend implements GraphicsBackend {
 	}
 
 	public release(asset: ModelAsset): void {
+		if (this.#particles) {
+			for (const texture of asset.textures) {
+				this.#particles.textures.release(texture);
+			}
+		}
 		const model = this.#models.get(asset);
 
 		if (model === undefined) {
@@ -696,6 +739,7 @@ class WebGlBackend implements GraphicsBackend {
 	public [Symbol.dispose](): void {
 		this.#sky?.[Symbol.dispose]();
 		this.#sprites?.[Symbol.dispose]();
+		this.#particles?.[Symbol.dispose]();
 		this.#timer?.[Symbol.dispose]();
 		this.#shadowTimer?.[Symbol.dispose]();
 		this.#disposed = true;

@@ -1,4 +1,4 @@
-import { bool, component, f32, tag, u32 } from '@dark-star/ecs';
+import { bool, component, event, f32, tag, u32 } from '@dark-star/ecs';
 
 /**
  * Hides an entity's {@link Sprite2}, {@link Mesh} or {@link Skybox3} from every camera.
@@ -54,10 +54,25 @@ export const Tint = component({ r: f32, g: f32, b: f32, a: f32 }).meta({
  * The effect defines the particle appearance, lifetime, and base emission rate.
  * The `rateScale` field multiplies the base rate. Use `1` for the authored rate and `0` for
  * zero continuous emission. The `emitting` field controls the creation of new particles.
- * Existing particles can continue through their lifetime after emission stops.
+ * Existing particles continue through their lifetime after emission stops.
+ * Starting emission also fires the effect's burst layers once. Attach Position2
+ * or Position3 to choose the camera space and set rateScale to one for normal speed.
  */
 export const ParticleEmitter = component({ effect: u32, rateScale: f32, emitting: bool }).meta({
 	displayName: 'Particle Emitter',
 	name: '@dark-star/graphics/ParticleEmitter',
 	description: 'References a particle effect and controls its emission rate and active state.'
 });
+
+/**
+ * Plays all burst layers of an effect once at a 2D scene position.
+ * Emit before RenderPhase. The renderer clears the stream after consuming it.
+ */
+export const ParticleBurst2 = event({ effect: u32, x: f32, y: f32 });
+
+/**
+ * Plays all burst layers of an effect once at a 3D world position.
+ * Each event carries a world-local effect ID and requires no temporary entity.
+ * The renderer consumes the stream once per tick across all cameras.
+ */
+export const ParticleBurst3 = event({ effect: u32, x: f32, y: f32, z: f32 });

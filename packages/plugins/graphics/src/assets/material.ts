@@ -317,6 +317,9 @@ const rgba = (value: Color): Color4 => {
 	return value.length === 4 ? value : Object.freeze([...value, 1]);
 };
 
+/** Validate a packed sRGB or linear tuple color and return immutable linear RGBA channels. */
+export const linearColor = (value: Color): Color4 => rgba(color(value));
+
 /**
  * Resolves a material into linear surface parameters and manager-local image IDs.
  *

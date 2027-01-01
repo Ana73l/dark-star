@@ -66,6 +66,7 @@ import { Occlusion, type OcclusionPacket } from './occlusion';
 import { BONE_BINDING, mipShader, webGpuShader } from './shaders';
 import { GpuShadowMap } from './shadow-map';
 import { GpuSky } from './sky';
+import { GpuParticles } from './particles';
 import { GpuSprites } from './sprites';
 import { GpuTimer } from './timer';
 
@@ -300,6 +301,7 @@ class WebGpuBackend implements GraphicsBackend {
 	#depth?: GpuTexture;
 	#sky?: GpuSky;
 	#sprites?: GpuSprites;
+	#particles?: GpuParticles;
 	#depthView?: object;
 	#width = 0;
 	#height = 0;
@@ -555,6 +557,10 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 
 		const commands = this.device.createCommandEncoder();
+		if (frame.particles?.pages.length) {
+			this.#particles ??= new GpuParticles(this.device, this.#textureStorage, this.viewFormat, DEPTH_FORMAT);
+		}
+		this.#particles?.prepare(commands, frame.particles);
 		this.#drawShadows(commands, frame);
 		const color = this.context.getCurrentTexture().createView({ format: this.viewFormat });
 		let occluder: ModelBatch | undefined;
@@ -809,6 +815,9 @@ class WebGpuBackend implements GraphicsBackend {
 			this.#drawOccluder(pass, view, occluder);
 		}
 		this.#drawView(pass, frame, view);
+		if (this.#particles?.hasSpatial) {
+			this.#particles.draw(pass, frame);
+		}
 		this.#drawSprites(pass, sprites);
 		pass.end();
 		return occluder;
@@ -834,6 +843,9 @@ class WebGpuBackend implements GraphicsBackend {
 				this.#clearViewport(pass);
 			}
 			this.#drawView(pass, frame, this.#views.get(frame)!);
+			if (this.#particles?.hasSpatial) {
+				this.#particles.draw(pass, frame);
+			}
 		}
 		this.#drawSprites(pass, sprites);
 		pass.end();
@@ -843,6 +855,13 @@ class WebGpuBackend implements GraphicsBackend {
 		if (sprites?.count) {
 			this.#sprites ??= new GpuSprites(this.device, this.#textureStorage, this.viewFormat, DEPTH_FORMAT);
 			this.#sprites.draw(pass, sprites);
+		}
+		if (this.#particles?.hasFlat && sprites) {
+			for (const view of sprites.views) {
+				pass.setViewport(view.x, view.y, view.width, view.height, 0, 1);
+				pass.setScissorRect(view.x, view.y, view.width, view.height);
+				this.#particles.draw(pass, view);
+			}
 		}
 	}
 
@@ -988,6 +1007,7 @@ class WebGpuBackend implements GraphicsBackend {
 	}
 
 	public releaseSpriteTexture(texture: TextureAsset): void {
+		this.#particles?.textures.release(texture);
 		this.#sprites?.textures.release(texture);
 	}
 
@@ -1010,6 +1030,11 @@ class WebGpuBackend implements GraphicsBackend {
 	}
 
 	public release(asset: ModelAsset): void {
+		if (this.#particles) {
+			for (const texture of asset.textures) {
+				this.#particles.textures.release(texture);
+			}
+		}
 		const model = this.#models.get(asset);
 
 		if (model === undefined) {
@@ -1072,6 +1097,7 @@ class WebGpuBackend implements GraphicsBackend {
 	public [Symbol.dispose](): void {
 		this.#sky?.[Symbol.dispose]();
 		this.#sprites?.[Symbol.dispose]();
+		this.#particles?.[Symbol.dispose]();
 		this.#timer?.[Symbol.dispose]();
 		this.#shadowTimer?.[Symbol.dispose]();
 		for (const frame of this.#views.keys()) {

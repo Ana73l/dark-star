@@ -3,7 +3,7 @@ import { Assets } from '@dark-star/assets/ecs';
 import { Entity, EntityCommands, Startup, query, read, system, write } from '@dark-star/ecs';
 import { ActiveCamera, Animation, CameraUp, Mesh, OrbitCamera3, PerspectiveCamera3, Tint } from '@dark-star/graphics';
 import { AnimationClips, CameraProjection3 } from '@dark-star/render';
-import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
+import { Position3, Rotation3 } from '@dark-star/transforms3';
 import { expect, it } from 'vitest';
 
 import { createShowcase } from '../src/bootstrap';
@@ -20,13 +20,14 @@ import { campaign } from '../src/config/campaign';
 import { Creature } from '../src/config/creatures';
 import { WaveState } from '../src/enemy-ai/wave-state.component';
 import { ScenePhase } from '../src/phases';
+import { Lifetime } from '../src/projectiles/lifetime.component';
+import { Projectile } from '../src/projectiles/projectile.tag';
 import { loadBattlefieldMeshes } from '../src/scene/battlefield-assets';
 import { BattlefieldMeshes } from '../src/scene/battlefield-meshes.singleton';
 import { frameCamera, isOverview, pointAtElevation } from '../src/scene/camera';
 import { CameraControls } from '../src/scene/camera-controls.component';
 import { CameraAction, CameraInput } from '../src/scene/camera-input.event';
 import { CreatureModels } from '../src/scene/creature-models.resource';
-import { Impact } from '../src/scene/impact.component';
 import { PlacementCursor, PlacementGrid } from '../src/scene/placement.tag';
 import { cellCenter } from '../src/terrain/build-cells';
 import { DEFENSE_HEIGHT } from '../src/terrain/defense-terrain';
@@ -63,9 +64,7 @@ it('uses world-local asset IDs for the terrain, creatures and their movement cli
 		ids.terrain,
 		ids.towerBase,
 		ids.turret,
-		ids.flash,
-		ids.smoke,
-		ids.spark,
+		ids.impact,
 		ids.projectile
 	]) {
 		expect(assets.status(id)).toBe(AssetStatus.Ready);
@@ -88,18 +87,18 @@ it('uses world-local asset IDs for the terrain, creatures and their movement cli
 it('publishes late gameplay commands to scene systems before the automatic tick-end commit', async () => {
 	const visible: number[] = [];
 	const inspectScene = query()
-		.with(Impact)
-		.select(read(Impact))
+		.with(Projectile, Lifetime)
+		.select(read(Lifetime))
 		.system((rows) => {
-			for (const [count, impacts] of rows) {
+			for (const [count, lifetimes] of rows) {
 				for (let row = 0; row < count; row++) {
-					visible.push(impacts.seconds[row]);
+					visible.push(lifetimes.seconds[row]);
 				}
 			}
 		});
-	const spawnImpact = system([EntityCommands], (commands) => {
-		commands.spawn([Impact, Scale3, Tint], (impact) => {
-			impact.duration = impact.seconds = 2;
+	const spawnProjectile = system([EntityCommands], (commands) => {
+		commands.spawn([Projectile, Lifetime], (lifetime) => {
+			lifetime.seconds = 2;
 		});
 	});
 
@@ -108,11 +107,8 @@ it('publishes late gameplay commands to scene systems before the automatic tick-
 	await using world = await builder
 		.useThreads(1)
 		.registerSystem(inspectScene, ScenePhase)
-		.registerSystem(spawnImpact)
+		.registerSystem(spawnProjectile)
 		.build();
-	world.registry.createEntity([Impact, Scale3, Tint], (impact) => {
-		impact.seconds = 0;
-	});
 
 	await world.tick(1 / 60);
 	expect(visible).toEqual([2]);
@@ -301,7 +297,7 @@ it('picks a pad on the campaign map even when the build grid is enabled', async 
 	expect([...turrets][0][0]).toBe(1);
 });
 
-it('keeps the active camera, impact quads and placement overlay in sync with the current tick', async () => {
+it('keeps the active camera, projectiles and placement overlay in sync with the current tick', async () => {
 	const { builder } = createShowcase();
 	await using world = await builder.useThreads(1).build();
 	const ids = read(BattlefieldMeshes).resolve(world);
@@ -314,10 +310,7 @@ it('keeps the active camera, impact quads and placement overlay in sync with the
 		.with(ActiveCamera, PerspectiveCamera3, Rotation3)
 		.select(read(PerspectiveCamera3), read(Rotation3))
 		.resolve(world);
-	const effect = world.registry.createEntity([Impact, Rotation3], (impact) => {
-		impact.seconds = 1;
-		impact.cosHalfRoll = 1;
-	});
+	const projectile = world.registry.createEntity([Projectile, Rotation3]);
 
 	const build = write(BuildResult).resolve(world);
 	build.mode = 1;
@@ -325,7 +318,7 @@ it('keeps the active camera, impact quads and placement overlay in sync with the
 	Object.assign(preview, { column: 284, row: 114, cell: CellStatus.Open });
 	await world.tick(1 / 60);
 
-	const rotation = world.registry.getComponent(effect, Rotation3)!;
+	const rotation = world.registry.getComponent(projectile, Rotation3)!;
 	let cameraCount = 0;
 	cameras.each((lens, pose) => {
 		cameraCount++;

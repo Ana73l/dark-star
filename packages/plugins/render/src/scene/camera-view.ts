@@ -105,6 +105,10 @@ export class CameraView implements ViewFrame, FrustumView3 {
 		return this.scene.padding;
 	}
 
+	public get particleCamera(): Float32Array {
+		return this.#camera;
+	}
+
 	public get layers(): number {
 		return this.#viewLayers;
 	}

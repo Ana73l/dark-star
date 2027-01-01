@@ -1,0 +1,117 @@
+import type { ViewFrame } from '../graphics/frame';
+import type { SpriteView } from '../scene/sprite-batches';
+
+import { ALL_LAYERS, type ParticlePage } from './page';
+import type { ParticleRuntime } from './runtime';
+import { ParticleUniforms } from './uniforms';
+import type { ParticleSurface } from './visual';
+
+/** @internal A backend mesh is shared by all pages and owners using its surface. */
+export interface ParticleGeometry<T> extends Disposable {
+	readonly vertices: T;
+	readonly indices?: T;
+	refs: number;
+}
+
+/** @internal Device buffers are released with their owning page, including idle and unloaded layers. */
+export class PageStorage<T> implements Disposable {
+	public readonly geometry: (ParticleGeometry<T> | undefined)[] = [];
+	public instances: T;
+
+	readonly #cache: WeakMap<ParticleSurface, ParticleGeometry<T>>;
+	readonly #surfaces: readonly ParticleSurface[];
+	readonly #release: (buffer: T) => void;
+
+	public constructor(
+		instances: T,
+		cache: WeakMap<ParticleSurface, ParticleGeometry<T>>,
+		surfaces: readonly ParticleSurface[],
+		release: (buffer: T) => void
+	) {
+		this.instances = instances;
+		this.#cache = cache;
+		this.#surfaces = surfaces;
+		this.#release = release;
+	}
+
+	public [Symbol.dispose](): void {
+		this.#release(this.instances);
+		for (let i = 0, length = this.geometry.length; i < length; i++) {
+			const geometry = this.geometry[i];
+			if (geometry && --geometry.refs === 0) {
+				this.#cache.delete(this.#surfaces[i]);
+				geometry[Symbol.dispose]();
+			}
+		}
+	}
+}
+
+/**
+ * @internal
+ *
+ * Both devices use the same camera filtering, projected transforms and layer
+ * order. A page may be visible to multiple cameras but only advances once.
+ */
+export abstract class ParticlePass<T, Context> {
+	public hasFlat = false;
+	public hasSpatial = false;
+
+	protected readonly uniforms = new ParticleUniforms();
+	protected readonly geometry = new WeakMap<ParticleSurface, ParticleGeometry<T>>();
+	protected runtime?: ParticleRuntime;
+
+	public draw(context: Context, view: ViewFrame | SpriteView): void {
+		const runtime = this.runtime;
+		if (!runtime) {
+			return;
+		}
+		const flat = 'span' in view;
+		if (flat) {
+			this.uniforms.orthographic(view);
+		} else {
+			this.uniforms.camera(view);
+		}
+		const layers = view.layers ?? ALL_LAYERS;
+		const pages = runtime.pages;
+		for (let i = 0, length = pages.length; i < length; i++) {
+			const page = pages[i];
+			if (flat !== page.flat || page.local?.hidden || !(layers & (page.local?.mask ?? page.mask))) {
+				continue;
+			}
+			if (flat ? !page.visible2(this.uniforms.data) : view.planes && !page.visible(view.planes)) {
+				continue;
+			}
+			this.uniforms.layer(page, runtime);
+			const storage = page.storage as PageStorage<T>;
+			const surfaces = page.program.surfaces;
+			for (let j = 0, total = surfaces.length; j < total; j++) {
+				const surface = surfaces[j];
+				let mesh = storage.geometry[j];
+				if (surface.vertices && !mesh) {
+					mesh = this.geometry.get(surface);
+					if (!mesh) {
+						mesh = this.createGeometry(surface.vertices, surface.indices);
+						this.geometry.set(surface, mesh);
+					}
+					storage.geometry[j] = mesh;
+					mesh.refs++;
+				}
+				this.uniforms.surface(surface);
+				this.submit(context, page, storage.instances, surface, mesh);
+			}
+		}
+	}
+
+	protected abstract createGeometry(
+		vertices: Float32Array<ArrayBuffer>,
+		indices?: Uint32Array<ArrayBuffer>
+	): ParticleGeometry<T>;
+
+	protected abstract submit(
+		context: Context,
+		page: ParticlePage,
+		instances: T,
+		surface: ParticleSurface,
+		mesh?: ParticleGeometry<T>
+	): void;
+}

@@ -6,9 +6,7 @@ import { CameraInput } from './camera-input.event';
 import { controlCamera } from './camera.system';
 import { CameraControls } from './camera-controls.component';
 import { CreatureModels } from './creature-models.resource';
-import { showImpacts, updateImpacts } from './effects.system';
-import { ImpactEmitter } from './impact-emitter.resource';
-import { Impact } from './impact.component';
+import { showImpacts } from './effects.system';
 import { PlacementCursor, PlacementGrid } from './placement.tag';
 import { WaveLoad } from './wave-load.resource';
 
@@ -16,16 +14,13 @@ import { WaveLoad } from './wave-load.resource';
 export const PresentationPlugin = plugin((builder) => {
 	builder
 		.registerComponent(BattlefieldMeshes, {})
-		.registerComponent(Impact)
 		.registerComponent(PlacementGrid)
 		.registerComponent(PlacementCursor)
 		.registerComponent(CameraControls)
 		.registerResource(CameraPicking)
 		.registerResource(CreatureModels)
-		.registerResource(ImpactEmitter)
 		.registerResource(WaveLoad)
 		.registerEvent(CameraInput)
 		.registerSystem(controlCamera)
-		.registerSystem(updateImpacts)
 		.registerSystem(showImpacts);
 });

@@ -1,11 +1,11 @@
 import { Entity, NIL_ID, query, read, write } from '@dark-star/ecs';
 import { Point3 } from '@dark-star/geometry3';
-import { Mesh, ShadowCaster3, ShadowReceiver3, Tint } from '@dark-star/graphics';
+import { Mesh, ParticleBurst3, ShadowCaster3, ShadowReceiver3 } from '@dark-star/graphics';
 import { Acceleration3, Velocity3 } from '@dark-star/kinematics3';
 import { ShadowSettings3 } from '@dark-star/render';
 import { SpatialStatic } from '@dark-star/spatial';
-import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
-import { expect, it } from 'vitest';
+import { Position3, Rotation3 } from '@dark-star/transforms3';
+import { expect, it, vi } from 'vitest';
 
 import createGame, { createShowcase } from '../src/bootstrap';
 import { BuildGrid } from '../src/building/build-grid';
@@ -41,8 +41,6 @@ import { Lifetime } from '../src/projectiles/lifetime.component';
 import { Projectile } from '../src/projectiles/projectile.tag';
 import { ProjectileHit } from '../src/projectiles/projectile-hit.event';
 import { BattlefieldMeshes } from '../src/scene/battlefield-meshes.singleton';
-import { ImpactEmitter } from '../src/scene/impact-emitter.resource';
-import { Impact } from '../src/scene/impact.component';
 import { cellCenter } from '../src/terrain/build-cells';
 import { DEFENSE_HEIGHT } from '../src/terrain/defense-terrain';
 
@@ -199,7 +197,8 @@ it('marks arrivals at the last waypoint and charges the base exactly once on the
 });
 
 it('resolves a lethal hit at the gate before base damage, rewards and impact cleanup', async () => {
-	await using world = await createGame().useThreads(1).build();
+	const { renderer, builder } = createShowcase();
+	await using world = await builder.useThreads(1).build();
 	const { registry } = world;
 	const position = { x: 100, y: 0, z: -100 };
 	const enemy = registry.createEntity([Enemy, Point3, Position3, Health, Reward, ReachedGoal]);
@@ -218,50 +217,29 @@ it('resolves a lethal hit at the gate before base damage, rewards and impact cle
 	expect(registry.getComponent(enemy, Health)).toBeNull();
 	expect(base.current).toBe(base.max);
 	expect(gold.value).toBe(initialGold + 9);
-	const impacts = query().with(Impact, Mesh).select(read(Mesh)).resolve(world);
-	const meshes = read(BattlefieldMeshes).resolve(world);
-	const particles = () => {
-		const assets: number[] = [];
-		for (const [count, mesh] of impacts) {
-			for (let row = 0; row < count; row++) {
-				assets.push(mesh.asset[row]);
-			}
-		}
-
-		return assets.sort();
-	};
-	const burst = [
-		meshes.flash, meshes.smoke, meshes.smoke,
-		meshes.spark, meshes.spark, meshes.spark, meshes.spark
-	].sort();
-	expect(particles()).toEqual(burst);
+	const stats = renderer.stats(world);
+	expect(stats.particleCount).toBe(7);
 
 	await world.tick(STEP);
 	expect(gold.value).toBe(initialGold + 9);
-	expect(particles()).toEqual(burst);
+	expect(stats.particleCount).toBe(7);
 
 	await world.tick(0.1);
-	expect(particles()).toEqual(burst.filter(id => id !== meshes.flash));
+	expect(stats.particleCount).toBe(6);
 	await world.tick(0.3);
-	expect(particles()).toEqual([meshes.smoke, meshes.smoke]);
+	expect(stats.particleCount).toBe(2);
 	await world.tick(0.5);
-	expect(particles()).toEqual([]);
+	expect(stats.particleCount).toBe(0);
 });
 
-it('skips distant bursts without skipping damage and pauses motion and fading together', async () => {
-	await using world = await createGame().useThreads(1).build();
+it('applies damage independently of visibility and freezes live bursts while paused', async () => {
+	const { renderer, builder } = createShowcase();
+	await using world = await builder.useThreads(1).build();
 	const { registry } = world;
-	const meshes = read(BattlefieldMeshes).resolve(world);
+	const stats = renderer.stats(world);
 	const target = registry.createEntity([Health], (health) => {
 		health.current = 100;
 	});
-	// At z = -50 the camera sees x = 100..200. Keep both edges, including drifting smoke.
-	world.resources.get(ImpactEmitter).setCamera(
-		{ x: 150, y: 20, z: 0 },
-		{ x: 0, y: 0, z: 0, w: 1 },
-		{ near: 1, far: 1000, fovY: Math.PI / 2 },
-		1
-	);
 	await world.execute([write(ProjectileHit)], (hits) => {
 		hits.emit({ target, amount: 1, x: 500, y: 20, z: -50 });
 		hits.emit({ target, amount: 1, x: 100, y: 20, z: -50 });
@@ -270,50 +248,18 @@ it('skips distant bursts without skipping damage and pauses motion and fading to
 	});
 	await world.tick(STEP);
 
-	const particles = query()
-		.with(Impact, Position3, Mesh)
-		.select(Entity, read(Position3), read(Mesh))
-		.resolve(world);
-	const origins: number[] = [];
-	let smoke = NIL_ID;
-	let spark = NIL_ID;
-	for (const [count, ids, positions, models] of particles) {
-		for (let row = 0; row < count; row++) {
-			origins.push(positions.x[row]);
-			if (models.asset[row] === meshes.smoke) {
-				smoke = ids[row];
-			}
-			if (models.asset[row] === meshes.spark) {
-				spark = ids[row];
-			}
-		}
-	}
-	expect(origins.sort()).toEqual([...Array(7).fill(100), ...Array(7).fill(200)]);
 	expect(registry.getComponent(target, Health)!.current).toBe(96);
-
-	const puff = () => ({
-		y: registry.getComponent(smoke, Position3)!.y,
-		size: registry.getComponent(smoke, Scale3)!.x,
-		opacity: registry.getComponent(smoke, Tint)!.a,
-		seconds: registry.getComponent(smoke, Impact)!.seconds
-	});
-	const start = puff();
-	const launchSpeed = registry.getComponent(spark, Velocity3)!.y;
-	expect(start.opacity).toBe(0);
-	await world.tick(0.1);
-	const rising = puff();
-	expect(rising.y).toBeGreaterThan(start.y);
-	expect(rising.size).toBeGreaterThan(start.size);
-	expect(rising.opacity).toBeGreaterThan(0);
-	expect(registry.getComponent(spark, Velocity3)!.y).toBeLessThan(launchSpeed);
+	expect(stats.particleCount).toBe(28);
 
 	const toggle = () => world.execute([write(PauseRequested)], (requests) => requests.emit({ toggle: 1 }));
 	await toggle();
 	await world.tick(1);
-	expect(puff()).toEqual(rising);
+	expect(stats.particleCount).toBe(28);
 	await toggle();
 	await world.tick(0.1);
-	expect(puff().opacity).toBeLessThan(rising.opacity);
+	expect(stats.particleCount).toBe(24);
+	await world.tick(1);
+	expect(stats.particleCount).toBe(0);
 });
 
 it('fires along the barrel toward a lower target and raises the impact above the hit', async () => {
@@ -343,19 +289,16 @@ it('fires along the barrel toward a lower target and raises the impact above the
 		expect(velocities[axis][0]).toBeCloseTo(PROJECTILE_SPEED * direction[index]);
 	}
 
+	const burst = vi.spyOn(ParticleBurst3.resolve(world), 'emit');
 	await world.tick((length - MUZZLE_LENGTH) / PROJECTILE_SPEED);
 	expect(registry.getComponent(target, Health)!.current).toBeLessThan(100);
-	const impacts = query().with(Impact, Position3).select(read(Position3)).resolve(world);
-	let hitCount = 0;
-	for (const [size, hits] of impacts) {
-		hitCount += size;
-		for (let row = 0; row < size; row++) {
-			expect(hits.x[row]).toBeCloseTo(112);
-			expect(hits.y[row]).toBeCloseTo(22.25);
-			expect(hits.z[row]).toBeCloseTo(-64);
-		}
-	}
-	expect(hitCount).toBe(7);
+	expect(burst).toHaveBeenCalledTimes(1);
+	expect(burst).toHaveBeenCalledWith({
+		effect: read(BattlefieldMeshes).resolve(world).impact,
+		x: expect.closeTo(112),
+		y: expect.closeTo(22.25),
+		z: expect.closeTo(-64)
+	});
 });
 
 it('uses 3D center distances, breaks ties in enemy order and drops despawned targets', async () => {

@@ -21,6 +21,7 @@ import { ProjectilesPlugin } from './projectiles/projectiles.plugin';
 import { loadBattlefieldMeshes, loadWaveModels } from './scene/battlefield-assets';
 import { toLinear } from './scene/color';
 import { CreaturePlayback, createCreaturePlayback, queueCreaturePlayback } from './scene/creature-playback.system';
+import { pauseImpacts } from './scene/effects.system';
 import { updatePlacement } from './scene/overlay.system';
 import { PresentationPlugin } from './scene/presentation.plugin';
 import { commitScene, createCameraFraming, createFaceCamera } from './scene/scene.system';
@@ -76,8 +77,9 @@ export const createShowcase = (
 		.registerSystem(commitScene, SceneCommitPhase)
 		.registerSystem(loadWaveModels, ScenePhase)
 		.registerSystem(framing, ScenePhase)
+		.registerSystem(pauseImpacts, ScenePhase)
 		.registerSystem(updatePlacement, ScenePhase)
-		.registerSystem(createFaceCamera(renderer, options.canvas), RenderPhase)
+		.registerSystem(createFaceCamera(renderer), RenderPhase)
 		.registerSystem(createCreaturePlayback(renderer), RenderPhase)
 		.addPlugin(renderer)
 		.registerComponent(ShadowSettings3, preset.shadows)

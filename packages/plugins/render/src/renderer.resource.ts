@@ -24,6 +24,7 @@ import type { ModelAsset } from './model';
 import type { ModelLods } from './model-lods';
 import { RenderBackend, type RenderOptions } from './render-options';
 import { DirectionalShadows, type ShadowSettings } from './shadows/directional-shadows';
+import { ParticleRuntime } from './particles/runtime';
 import { CameraView } from './scene/camera-view';
 import { SceneEnvironment, type EnvironmentAccess, type EnvironmentRows } from './scene/environment';
 import type { InstanceExtraction } from './scene/instance-extraction';
@@ -77,6 +78,7 @@ export type MeshRows = Rows<typeof meshes>;
 
 /** @internal Owns presentation and all GPU resources created for a world. */
 export class Renderer implements Disposable {
+	public readonly particles: ParticleRuntime;
 	public cpuMilliseconds = 0;
 	public readonly world: World;
 
@@ -109,7 +111,7 @@ export class Renderer implements Disposable {
 		this.#canvas = options.canvas;
 		this.#opaqueDepthOrder = options.opaqueDepthOrder ?? false;
 
-		const { models, lods, sprites, spriteClips, skies } = registerRenderAssets(
+		const { models, lods, sprites, spriteClips, skies, particles } = registerRenderAssets(
 			assets,
 			(model) => this.#release(model),
 			() => this.#uploads?.backend.supportsBlockTextures === true,
@@ -122,7 +124,9 @@ export class Renderer implements Disposable {
 		);
 
 		this.#environment = new SceneEnvironment(skies);
+		this.particles = new ParticleRuntime(particles);
 		this.#frame = {
+			particles: this.particles,
 			width: 0,
 			height: 0,
 			fullscreen: false,
@@ -142,6 +146,11 @@ export class Renderer implements Disposable {
 	/** Most recent completed draw pass, in milliseconds, when GPU timers are available. */
 	public get gpuMilliseconds(): number | undefined {
 		return this.#uploads?.backend.gpuMilliseconds;
+	}
+
+	/** Number of occupied slots across all views, including cohorts awaiting retirement. */
+	public get particleCount(): number {
+		return this.particles.count;
 	}
 
 	/** Acquires graphics resources after the main world creates its resources. */
@@ -346,7 +355,8 @@ export class Renderer implements Disposable {
 			return;
 		}
 
-		if (!sprites.collect(cameras, rows, width, height, now) && views.length === 0) {
+		const hasSpriteViews = sprites.collect(cameras, rows, width, height, now);
+		if (!hasSpriteViews && !views.length && !this.particles.pages.length) {
 			return;
 		}
 
@@ -401,6 +411,7 @@ export class Renderer implements Disposable {
 		}
 		this.#cameras.clear();
 		this.#frame.views.length = 0;
+		this.particles[Symbol.dispose]();
 		this.#queries.length = 0;
 		uploads?.clear();
 		uploads?.backend[Symbol.dispose]();

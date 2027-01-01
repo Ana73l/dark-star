@@ -1,0 +1,451 @@
+import type { AssetStore } from '@dark-star/assets';
+import { Entity, query, read, type ComponentData, type EntityId } from '@dark-star/ecs';
+import {
+	Hidden,
+	ParticleEmitter,
+	ParticleSpace,
+	RenderLayers,
+	Tint,
+	type ParticleBurst2,
+	type ParticleBurst3
+} from '@dark-star/graphics';
+import { Position2, Rotation2, Scale2 } from '@dark-star/transforms2';
+import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
+
+import { compose } from '../matrix';
+
+import { ALL_LAYERS, Origin, ParticlePage } from './page';
+import type { ParticleSettings } from './settings';
+import type { ParticleEffect, ParticleProgram } from './visual';
+
+const INITIAL_CAPACITY = 128;
+const MAX_CAPACITY = 65_536;
+const IDLE_SECONDS = 2;
+const FLAT_KEY = ALL_LAYERS + 1;
+
+export const emitters2 = query()
+	.with(Position2, ParticleEmitter)
+	.without(Hidden, Position3)
+	.withAny(Position2, Rotation2, Scale2, Tint, RenderLayers)
+	.select(
+		Entity,
+		read(Position2),
+		read(ParticleEmitter),
+		read(Rotation2),
+		read(Scale2),
+		read(Tint),
+		read(RenderLayers)
+	);
+
+export const emitters3 = query()
+	.with(Position3, ParticleEmitter)
+	.without(Hidden)
+	.withAny(Position3, Rotation3, Scale3, Tint, RenderLayers)
+	.select(
+		Entity,
+		read(Position3),
+		read(ParticleEmitter),
+		read(Rotation3),
+		read(Scale3),
+		read(Tint),
+		read(RenderLayers)
+	);
+
+export const hiddenEmitters = query().with(ParticleEmitter, Hidden).select(Entity);
+
+/** Fractional births and previous emission state belong to an entity generation. */
+class Emitter extends Origin {
+	public readonly carry: Float64Array;
+	public active = false;
+	public seen = 0;
+
+	public constructor(
+		public readonly id: EntityId,
+		public readonly effect: ParticleEffect,
+		public readonly flat: boolean
+	) {
+		super();
+		this.carry = new Float64Array(effect.programs.length);
+	}
+}
+
+/** World layers share a submission across sources. Local layers bind the current owner transform. */
+class Batch {
+	public readonly pages: ParticlePage[] = [];
+	public idle = 0;
+	#tail?: ParticlePage;
+
+	public constructor(
+		public readonly effect: ParticleEffect,
+		public readonly program: ParticleProgram,
+		public readonly flat: boolean,
+		public readonly key: number | Emitter
+	) {}
+
+	public append(now: number, count: number, origin: Origin): void {
+		this.idle = 0;
+		while (count > 0) {
+			let page = this.#tail;
+			if (!page || page.end === page.capacity) {
+				const capacity = Math.min(
+					MAX_CAPACITY,
+					Math.max(INITIAL_CAPACITY, count, (page?.capacity ?? 0) * 2)
+				);
+				page = undefined;
+				for (let i = 0, length = this.pages.length; i < length; i++) {
+					if (!this.pages[i].end) {
+						page = this.pages[i];
+						break;
+					}
+				}
+				if (!page) {
+					page = new ParticlePage(
+						this.program,
+						capacity,
+						this.flat,
+						typeof this.key === 'number' ? undefined : this.key
+					);
+					page.mask = origin.mask;
+					this.pages.push(page);
+				}
+				this.#tail = page;
+			}
+			const births = Math.min(count, page.capacity - page.end);
+			page.append(now, births, origin);
+			count -= births;
+		}
+	}
+}
+
+/**
+ * @internal
+ *
+ * Owns one world's emitter state, transient burst batches and GPU page lifetimes.
+ * Extraction runs once per tick, independent of the number of views. Expired
+ * cohorts free budget before the next births. Missed births never accumulate
+ * into a deferred burst when the budget or quality setting increases.
+ */
+export class ParticleRuntime implements Disposable {
+	public readonly pages: ParticlePage[] = [];
+	public count = 0;
+	public now = 0;
+	public delta = 0;
+
+	readonly #emitters = new Map<EntityId, Emitter>();
+	readonly #effects: AssetStore<ParticleEffect>;
+	readonly #origin = new Origin();
+	readonly #batches = new Map<ParticleProgram, Map<number | Emitter, Batch>>();
+	#tick = 0;
+	#limit = 0;
+	#scale = 1;
+	#pausedSeconds = 0;
+
+	public constructor(effects: AssetStore<ParticleEffect>) {
+		this.#effects = effects;
+	}
+
+	/** Consume published events once, even when effects are disabled or still loading. */
+	public update(
+		now: number,
+		delta: number,
+		settings: Readonly<ComponentData<typeof ParticleSettings>>,
+		rows2: ReturnType<typeof emitters2.resolve>,
+		rows3: ReturnType<typeof emitters3.resolve>,
+		hidden: ReturnType<typeof hiddenEmitters.resolve>,
+		bursts2: ReturnType<typeof ParticleBurst2.resolve>,
+		bursts3: ReturnType<typeof ParticleBurst3.resolve>
+	): void {
+		if (settings.paused) {
+			this.#pausedSeconds += delta;
+		}
+		this.now = now - this.#pausedSeconds;
+		this.delta = settings.paused ? 0 : delta;
+		this.#tick++;
+		this.#limit = settings.maxParticles;
+		this.#scale = settings.paused ? 0 : Math.max(0, settings.emissionScale);
+		if (!settings.enabled) {
+			this[Symbol.dispose]();
+		} else {
+			this.#retire();
+			this.#collect3(rows3);
+			this.#collect2(rows2);
+			this.#sweep(hidden);
+			if (this.#scale && this.count < this.#limit) {
+				this.#events(bursts2, bursts3);
+			}
+
+			let active = 0;
+			for (const groups of this.#batches.values()) {
+				for (const batch of groups.values()) {
+					for (const page of batch.pages) {
+						if (page.end) {
+							this.pages[active++] = page;
+						}
+					}
+				}
+			}
+			this.pages.length = active;
+		}
+		if (bursts2.count) {
+			bursts2.clear();
+		}
+		if (bursts3.count) {
+			bursts3.clear();
+		}
+	}
+
+	public [Symbol.dispose](): void {
+		for (const groups of this.#batches.values()) {
+			for (const batch of groups.values()) {
+				for (const page of batch.pages) {
+					page.storage?.[Symbol.dispose]();
+				}
+			}
+		}
+		this.pages.length = this.count = 0;
+		this.#batches.clear();
+		this.#emitters.clear();
+	}
+
+	#collect3(rows3: ReturnType<typeof emitters3.resolve>): void {
+		for (const [count, ids, positions, emitters, rotations, scales, tints, layers] of rows3) {
+			const { x: positionsX, y: positionsY, z: positionsZ } = positions;
+			const { effect, emitting, rateScale } = emitters;
+			const rotationsX = rotations?.x;
+			const rotationsY = rotations?.y;
+			const rotationsZ = rotations?.z;
+			const rotationsW = rotations?.w;
+			const scalesX = scales?.x;
+			const scalesY = scales?.y;
+			const scalesZ = scales?.z;
+			const tintsR = tints?.r;
+			const tintsG = tints?.g;
+			const tintsB = tints?.b;
+			const tintsA = tints?.a;
+			const masks = layers?.mask;
+
+			for (let i = 0; i < count; i++) {
+				const owner = this.#owner(ids[i], effect[i], false);
+				if (!owner) {
+					continue;
+				}
+				const sx = scalesX?.[i] ?? 1,
+					sy = scalesY?.[i] ?? 1,
+					sz = scalesZ?.[i] ?? 1;
+				compose(
+					owner.matrix,
+					positionsX[i],
+					positionsY[i],
+					positionsZ[i],
+					rotationsX?.[i] ?? 0,
+					rotationsY?.[i] ?? 0,
+					rotationsZ?.[i] ?? 0,
+					rotationsW?.[i] ?? 1,
+					sx,
+					sy,
+					sz
+				);
+				owner.scale = Math.max(Math.abs(sx), Math.abs(sy), Math.abs(sz));
+				owner.mask = masks?.[i] ?? ALL_LAYERS;
+				owner.setTint(tintsR?.[i] ?? 1, tintsG?.[i] ?? 1, tintsB?.[i] ?? 1, tintsA?.[i] ?? 1);
+				this.#emit(owner, !!emitting[i], rateScale[i]);
+			}
+		}
+	}
+
+	#collect2(rows2: ReturnType<typeof emitters2.resolve>): void {
+		for (const [count, ids, positions, emitters, rotations, scales, tints, layers] of rows2) {
+			const { x: positionsX, y: positionsY } = positions;
+			const { effect, emitting, rateScale } = emitters;
+			const rotationsRadians = rotations?.radians;
+			const scalesX = scales?.x;
+			const scalesY = scales?.y;
+			const tintsR = tints?.r;
+			const tintsG = tints?.g;
+			const tintsB = tints?.b;
+			const tintsA = tints?.a;
+			const masks = layers?.mask;
+
+			for (let i = 0; i < count; i++) {
+				const owner = this.#owner(ids[i], effect[i], true);
+				if (!owner) {
+					continue;
+				}
+				const sx = scalesX?.[i] ?? 1,
+					sy = scalesY?.[i] ?? 1;
+				const angle = rotationsRadians?.[i] ?? 0;
+				compose(
+					owner.matrix,
+					positionsX[i],
+					positionsY[i],
+					0,
+					0,
+					0,
+					Math.sin(angle / 2),
+					Math.cos(angle / 2),
+					sx,
+					sy
+				);
+				owner.angle = angle;
+				owner.scale = Math.max(Math.abs(sx), Math.abs(sy));
+				owner.mask = masks?.[i] ?? ALL_LAYERS;
+				owner.setTint(tintsR?.[i] ?? 1, tintsG?.[i] ?? 1, tintsB?.[i] ?? 1, tintsA?.[i] ?? 1);
+				this.#emit(owner, !!emitting[i], rateScale[i]);
+			}
+		}
+	}
+
+	#sweep(hidden: ReturnType<typeof hiddenEmitters.resolve>): void {
+		if (this.#emitters.size) {
+			for (const [count, ids] of hidden) {
+				for (let i = 0; i < count; i++) {
+					const owner = this.#emitters.get(ids[i]);
+					if (owner && !owner.effect.released) {
+						owner.hidden = true;
+						owner.seen = this.#tick;
+					}
+				}
+			}
+			for (const owner of this.#emitters.values()) {
+				if (owner.seen !== this.#tick) {
+					this.#emitters.delete(owner.id);
+				}
+			}
+		}
+	}
+
+	#events(
+		bursts2: ReturnType<typeof ParticleBurst2.resolve>,
+		bursts3: ReturnType<typeof ParticleBurst3.resolve>
+	): void {
+		if (bursts2.count) {
+			for (const [count, events] of bursts2) {
+				const { effect, x, y } = events;
+				for (let i = 0; i < count; i++) {
+					if (this.count >= this.#limit) {
+						return;
+					}
+					this.#burst(Number(effect[i]), true, Number(x[i]), Number(y[i]), 0);
+				}
+			}
+		}
+		if (bursts3.count) {
+			for (const [count, events] of bursts3) {
+				const { effect, x, y, z } = events;
+				for (let i = 0; i < count; i++) {
+					if (this.count >= this.#limit) {
+						return;
+					}
+					this.#burst(Number(effect[i]), false, Number(x[i]), Number(y[i]), Number(z[i]));
+				}
+			}
+		}
+	}
+
+	#retire(): void {
+		for (const [program, groups] of this.#batches) {
+			for (const batch of groups.values()) {
+				let occupied = 0;
+				for (const page of batch.pages) {
+					this.count -= page.retire(this.now);
+					occupied += page.end - page.first;
+				}
+				if (!batch.effect.released && (occupied || (batch.idle += this.delta) < IDLE_SECONDS)) {
+					continue;
+				}
+				for (const page of batch.pages) {
+					page.storage?.[Symbol.dispose]();
+				}
+				this.count -= occupied;
+				groups.delete(batch.key);
+			}
+			if (groups.size === 0) {
+				this.#batches.delete(program);
+			}
+		}
+	}
+
+	#owner(id: EntityId, asset: number, flat: boolean): Emitter | undefined {
+		const effect = this.#effects.get(asset);
+		if (!effect || effect.released) {
+			return;
+		}
+		let owner = this.#emitters.get(id);
+		if (!owner || owner.effect !== effect || owner.flat !== flat) {
+			owner = new Emitter(id, effect, flat);
+			this.#emitters.set(id, owner);
+		}
+		owner.seen = this.#tick;
+		owner.hidden = false;
+		return owner;
+	}
+
+	#emit(owner: Emitter, active: boolean, rate: number): void {
+		if (active) {
+			const programs = owner.effect.programs;
+			for (let i = 0, length = programs.length; i < length; i++) {
+				const program = programs[i];
+				const { layer } = program;
+				const n = layer.rate
+					? owner.carry[i] + layer.rate * this.delta * Math.max(0, rate) * this.#scale
+					: owner.active
+						? 0
+						: Math.round(layer.count * this.#scale);
+				const births = Math.floor(n);
+				owner.carry[i] = n - births;
+				if (births > 0) {
+					this.#append(owner.effect, program, owner.flat, births, owner);
+				}
+			}
+		}
+		owner.active = active;
+	}
+
+	#burst(asset: number, flat: boolean, x: number, y: number, z: number): void {
+		const effect = this.#effects.get(asset);
+		if (!effect || effect.released) {
+			return;
+		}
+		const origin = this.#origin;
+		origin.matrix[12] = x;
+		origin.matrix[13] = y;
+		origin.matrix[14] = z;
+		const programs = effect.programs;
+		for (let i = 0, length = programs.length; i < length; i++) {
+			const program = programs[i];
+			const count = Math.round(program.layer.count * this.#scale);
+			if (count > 0) {
+				this.#append(effect, program, flat, count, origin);
+			}
+		}
+	}
+
+	#append(
+		effect: ParticleEffect,
+		program: ParticleProgram,
+		flat: boolean,
+		requested: number,
+		origin: Origin
+	): void {
+		const count = Math.min(requested, this.#limit - this.count);
+		if (!(count > 0)) {
+			return;
+		}
+		let groups = this.#batches.get(program);
+		if (!groups) {
+			groups = new Map();
+			this.#batches.set(program, groups);
+		}
+		const key =
+			program.layer.space === ParticleSpace.Local && origin instanceof Emitter
+				? origin
+				: origin.mask + (flat ? FLAT_KEY : 0);
+		let batch = groups.get(key);
+		if (!batch) {
+			batch = new Batch(effect, program, flat, key);
+			groups.set(key, batch);
+		}
+		batch.append(this.now, count, origin);
+		this.count += count;
+	}
+}

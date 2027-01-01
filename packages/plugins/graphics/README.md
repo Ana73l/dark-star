@@ -87,6 +87,48 @@ For a 3D archer, preload the model group and assign `ids.archer.asset` to `Mesh.
 
 The pivot defaults to the center of the image. Set `pivot: { x: 0.5, y: 1 }` to anchor the bottom edge at the entity's position. Set `pixelsPerUnit` to control how many pixels span one world unit before applying `Scale2`.
 
+## Particle effects
+
+Build an effect once and reuse its asset ID for ongoing emission or individual bursts. A rocket can flash as it starts, then emit smoke until the engine shuts off.
+
+```ts
+import { Assets } from '@dark-star/assets/ecs';
+import { EntityCommands } from '@dark-star/ecs';
+import {
+	ParticleEmitter, overLifetime, particleEffect, range, sprite
+} from '@dark-star/graphics';
+import { Position3 } from '@dark-star/transforms3';
+
+const engine = particleEffect()
+	.burst(1, {
+		sprite: sprite('/vfx/flash.png'),
+		lifetime: 0.1,
+		size: 2
+	})
+	.continuous(25, {
+		sprite: sprite('/vfx/smoke.png'),
+		lifetime: range(1, 2),
+		velocity: { y: range(-2, -1) },
+		size: overLifetime(0.25, 1.5),
+		opacity: overLifetime(0.7, 0)
+	})
+	.build();
+
+const assets = world.resources.get(Assets);
+const { exhaust } = await assets.preload({ exhaust: engine });
+
+await world.execute([EntityCommands], commands => {
+	commands.spawn([Position3, ParticleEmitter], (position, emitter) => {
+		position.y = 3;
+		emitter.effect = exhaust;
+		emitter.rateScale = 1;
+		emitter.emitting = true;
+	});
+});
+```
+
+Attach `Position2` for a 2D camera. Each layer accepts a sprite, a sprite-sheet clip or a mesh. Particles normally stay where they were emitted as the source moves. Set `space: ParticleSpace.Local` to keep them attached. See the [particle guide](https://ana73l.github.io/dark-star/plugins/graphics/#particle-effects) for shapes, forces, lifetime curves and burst events.
+
 ## Sky textures
 
 Use `panorama()` for a single 2:1 equirectangular image or `cubemap()` for six square faces of equal size. Both factories accept URLs or existing `texture()` descriptors.

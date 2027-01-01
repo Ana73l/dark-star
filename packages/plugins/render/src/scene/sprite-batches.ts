@@ -82,7 +82,7 @@ export interface SpriteFrame {
 	count: number;
 }
 
-interface SpriteView {
+export interface SpriteView {
 	entity: EntityId;
 	order: number;
 	x: number;
@@ -133,6 +133,10 @@ export class SpriteBatches {
 	) {
 		this.#frames = frames;
 		this.#clips = clips;
+	}
+
+	public get views(): readonly SpriteView[] {
+		return this.#views;
 	}
 
 	/** Counts all visible frames of this base sprite across the current views. */

@@ -32,7 +32,7 @@ import {
 	Mesh,
 	TransformParent3
 } from './components/render3.components';
-import { Hidden, ParticleEmitter, RenderLayers, Tint } from './components/shared.components';
+import { Hidden, ParticleBurst2, ParticleBurst3, ParticleEmitter, RenderLayers, Tint } from './components/shared.components';
 
 /**
  * Registers the shared components for 2D and 3D rendering.
@@ -60,6 +60,8 @@ export const Graphics = plugin((builder) => {
 		.registerComponent(Tint)
 		.registerComponent(Animation)
 		.registerComponent(ParticleEmitter)
+		.registerEvent(ParticleBurst2)
+		.registerEvent(ParticleBurst3)
 		.registerComponent(Sprite2)
 		.registerComponent(DrawOrder2)
 		.registerComponent(ActiveCamera)

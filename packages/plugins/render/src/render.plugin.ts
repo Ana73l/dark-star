@@ -11,6 +11,7 @@ import {
 	type Plugin,
 	type System
 } from '@dark-star/ecs';
+import { ParticleBurst2, ParticleBurst3 } from '@dark-star/graphics';
 import { FrustumQueryBatch3 } from '@dark-star/spatial';
 import { Position2, Rotation2, Scale2 } from '@dark-star/transforms2';
 import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
@@ -18,6 +19,8 @@ import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 import { AnimationClips, ClipLibrary } from './animation/animation-clips.resource';
 import { updateAnimations } from './animation/update-animations.system';
 import { updateCameras } from './camera/update-cameras.system';
+import { emitters2, emitters3, hiddenEmitters } from './particles/runtime';
+import { defaultParticleSettings, ParticleSettings } from './particles/settings';
 import type { RenderOptions } from './render-options';
 import { RenderPhase } from './render.phase';
 import { cameras, meshes, Renderer } from './renderer.resource';
@@ -29,6 +32,8 @@ import { ShadowQuality, ShadowSettings3 } from './shadow-settings3.singleton';
 
 /** Read-only counters for one world's renderer. */
 export interface RenderStats {
+	/** Slots reserved by live birth cohorts, counted once across all cameras. */
+	readonly particleCount: number;
 	/** Wall time in milliseconds from camera preparation through draw submission, including worker waits. */
 	readonly cpuMilliseconds: number;
 	/** Latest completed GPU render pass sample, or undefined until a supported query completes. */
@@ -185,6 +190,7 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 			.registerComponent(Rotation3)
 			.registerComponent(Scale3)
 			.registerComponent(ShadowSettings3, ShadowQuality.Medium)
+			.registerComponent(ParticleSettings, defaultParticleSettings)
 			.registerResource(AnimationClips)
 			.registerResource(renderer)
 			.registerResource(extraction)
@@ -270,8 +276,31 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 			});
 
 		const draw = system(
-			[write(renderer), read(Assets), read(extraction), spriteCameras, sprites, read(Time)],
-			(renderer, _assets, work, cameras, rows, time) => {
+			[
+				write(renderer),
+				read(Assets),
+				read(extraction),
+				spriteCameras,
+				sprites,
+				read(Time),
+				read(ParticleSettings),
+				emitters2,
+				emitters3,
+				hiddenEmitters,
+				write(ParticleBurst2),
+				write(ParticleBurst3)
+			],
+			(renderer, _assets, work, cameras, rows, time, settings, flat, spatial, hidden, bursts2, bursts3) => {
+				renderer.particles.update(
+					time.elapsedSeconds,
+					time.deltaSeconds,
+					settings,
+					flat,
+					spatial,
+					hidden,
+					bursts2,
+					bursts3
+				);
 				renderer.draw(work, cameras, rows, time.elapsedSeconds);
 			}
 		)
