@@ -11,16 +11,18 @@ pnpm run build
 pnpm --filter @dark-star/tower-defense run dev
 ```
 
-Open [the battlefield](http://127.0.0.1:4174) and choose **Build cannon**. Click or tap a green cell to place a cannon for 75 gold. A cannon inside a bend can cover more than one stretch of road.
+Open [the battlefield](http://127.0.0.1:4174) and choose **Cannon** or press **B**. Click or tap a green cell to place a cannon for 75 gold. A cannon inside a bend can cover more than one stretch of road.
 
-Turn off build mode and select an existing cannon to see its stats and upgrade it. Upgrades cost 120 and 190 gold and improve damage, range, and firing rate. Kills pay for reinforcements. Build and upgrade between waves or during an assault.
+Choose **Cancel** or press **Esc** to leave build mode. Select a cannon to compare its current stats with the next level, then choose **Upgrade** or press **U**. Upgrades cost 120 and 190 gold and improve damage, range and firing rate. Kills pay for reinforcements. Build and upgrade between waves or during an assault.
 
-Ironwood opens with the whole route in view. The camera keeps a fixed angle so the road and construction grid stay aligned as you move. Choose **Reset view** to see the whole map again.
+Ironwood opens with the whole route in view. Select a point on the minimap to look closer without placing a cannon. The camera keeps a fixed angle so the road and construction grid stay aligned as you move. Choose **Reset view** or press **M** to see the whole map again.
 
-- **Touch** – Spread two fingers to zoom in, pinch to zoom out and drag to pan. Tap a cannon to select it or a green cell to build. On small screens, **Menu** contains the camera and graphics controls.
+- **Touch** – Spread two fingers to zoom in, pinch to zoom out and drag to pan. Tap a cannon to select it or a green cell to build.
 - **Mouse** – Scroll to zoom, then drag or move the pointer to a screen edge to pan.
 
 **Pause** freezes combat, movement and the wave countdown while the camera remains available.
+
+Open **Menu** to change the graphics backend, toggle shadows, see frame timings or switch between the campaign and stress test. Changing the backend or map starts a new match.
 
 Switching tabs or windows suspends the game. When the game regains focus, it resumes from where it left off. If **Pause** was already active, the match stays paused until you choose **Resume**.
 
@@ -87,10 +89,10 @@ The browser and workers share the same [bootstrap](src/bootstrap.ts). The game g
 
 | Phase | What happens |
 | --- | --- |
-| `Startup` | Load the selected models, then create the terrain, camera and campaign overlays or stress formations. The browser binds the controls and paints the HUD before the first tick. |
-| `PreTick` | After `InputPhase` publishes mouse and touch events, `ControlsPhase` combines them with HUD commands in capture order and handles pause, selection, construction and upgrades. |
+| `Startup` | Load the selected models, then create the terrain, camera and campaign overlays or stress formations. |
+| `PreTick` | After `InputPhase` publishes mouse and touch events, `ControlsPhase` combines them with camera commands in capture order and handles pause, selection, construction and upgrades. |
 | `Tick` | Enemies follow their paths and kinematics updates positions. `SpatialPhase` rebuilds the enemy index for `CombatPhase`. Rewards, impact effects and base damage run after `applyDamage` so enemies killed at the gate award gold without damaging the base. |
-| `PostTick` | `SceneCommitPhase` publishes queued gameplay changes. `ScenePhase` updates camera framing, placement overlays and the HUD. In `RenderPhase`, billboards face the updated camera before the renderer extracts instances. |
+| `PostTick` | `SceneCommitPhase` publishes queued gameplay changes. `ScenePhase` updates camera framing and placement overlays. In `RenderPhase`, billboards face the updated camera before the renderer extracts instances. |
 | `Dispose` | Disconnect the resize observer and remove the browser listeners that drive input and animation frames. |
 
 Phase boundaries leave structural changes queued. [`commitScene`](src/scene/scene.system.ts) calls `world.sync.commit()` explicitly so a projectile fired this tick appears in the same frame. Systems that spawn or remove entities during gameplay can rely on this commit without adding a dependency to `commitScene`.
@@ -98,6 +100,16 @@ Phase boundaries leave structural changes queued. [`commitScene`](src/scene/scen
 The game splits path following and movement across workers because they touch every moving enemy. Turret updates, damage and rewards usually process much smaller batches. Running those systems on the main thread avoids a worker round trip for a handful of hits or an empty event stream.
 
 The [browser entry](src/browser/main.ts) drives `world.tick(deltaSeconds)` from animation frames and reports timings after each tick finishes. The bootstrap configures four ECS workers per world. Vite emits the packaged ECS worker as a static asset. To deploy the example, run `pnpm --filter @dark-star/tower-defense run build` and serve `dist/` with the cross-origin isolation headers from [vite.config.mjs](vite.config.mjs).
+
+## Solid HUD
+
+After `builder.build()` resolves, the [browser entry](src/browser/main.ts) mounts the [HUD](src/ui/hud.tsx) inside a `WorldProvider` from `@dark-star/solid`. The provider publishes committed snapshots after each successful tick. The game loop still owns `world.tick()` and unmounts the HUD when the world is disposed.
+
+- `useSingleton` tracks gold, stronghold health and wave progress. `useCount` counts enemies without copying the IDs of an entire formation.
+- The [command panel](src/ui/command-panel.tsx) follows the selected tower ID with `useComponent`. Its buttons send build and upgrade requests through `useEmit`, so the gameplay systems still validate gold and apply purchases.
+- The [minimap](src/ui/minimap.tsx) draws the preset’s routes and tracks the active camera. Map clicks join the same input sequence as mouse and touch gestures.
+
+The selection panel shows a [3D capture](assets/README.md#selection-portraits) of the stronghold or the cannon at its current level. Each portrait turns once when it appears. The [HUD artwork](assets/README.md#hud-artwork) uses CC0 icons from SVG Repo and Kenney.
 
 ## ECS structure
 
@@ -112,4 +124,4 @@ The battlefield uses a right-handed coordinate system with **+Y up**. Build colu
 - [Combat](src/combat/combat.plugin.ts) positions, aims, and rotates turrets before firing from the barrel tip. Projectile hits publish contact data for damage and impact effects. Kills publish rewards for the economy system.
 - [The asset loader](src/scene/battlefield-assets.ts) preloads the opening formation and the selected map’s models through `@dark-star/assets`. It groups static scenery by model and spawns each group in a single batch. Both maps share the cannon models and meadow tiles. In the stress test, props switch to a simplified model when their projected diameter falls to 24 pixels or less. The `CreatureModels` resource holds each world’s model and clip IDs. Both spawn paths copy those IDs into `Mesh.asset` and `Animation.clip` on the enemy. The `BattlefieldMeshes` singleton holds IDs for terrain, defenses, projectiles and effects.
 - [Camera controls](src/scene/camera.system.ts) steer an `OrbitCamera3` with Y up. The [camera prefab](src/prefabs/camera.prefab.ts) combines the orbit and lens with the game’s controls. The controls update the orbit and zoom directly while `@dark-star/render` derives the camera transform. [Placement](src/building/select-placement.system.ts) uses `CameraProjection3` to intersect a pointer ray with the XZ plane at the height of the platform or turret.
-- [Browser controls](src/browser/input.ts) merge the `@dark-star/input` mouse and touch streams in capture order. [Touch gestures](src/browser/touch.ts) translate taps, drags and pinches into the same camera and placement actions used by the mouse. HUD buttons and menus queue game commands for the next input update.
+- [Browser controls](src/browser/input.ts) merge the `@dark-star/input` mouse and touch streams in capture order. [Touch gestures](src/browser/touch.ts) translate taps, drags and pinches into the same camera and placement actions used by the mouse.

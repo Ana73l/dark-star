@@ -185,6 +185,38 @@ it('fits the campaign on resize, locks its angle and keeps the pinch midpoint on
 	expect(controls.zoom).toBe(initial);
 });
 
+it('focuses a minimap location without building, rotating or zooming out of a close-up', async () => {
+	const { builder } = createShowcase();
+	await using world = await builder.useThreads(1).build();
+	await world.tick(1 / 60);
+	const id = [...query().with(ActiveCamera).select(Entity).resolve(world)][0][1][0];
+	const orbit = world.registry.getComponent(id, OrbitCamera3)!;
+	const controls = world.registry.getComponent(id, CameraControls)!;
+	const { pitch, yaw, targetX, targetZ } = orbit;
+	const initial = controls.zoom;
+	const focus = async (x: number, z: number) => {
+		await world.execute([write(CameraInput)], input => input.emit({ action: CameraAction.Focus, x, y: z }));
+		await world.tick(1 / 60);
+	};
+
+	write(BuildResult).resolve(world).mode = 1;
+	await focus(targetX - 40, targetZ + 30);
+	expect(orbit.targetX).toBeCloseTo(targetX - 40);
+	expect(orbit.targetZ).toBeCloseTo(targetZ + 30);
+	expect(controls.zoom).toBeLessThan(initial);
+	expect(orbit.pitch).toBe(pitch);
+	expect(orbit.yaw).toBe(yaw);
+	expect(read(BuildResult).resolve(world).mode).toBe(1);
+	expect([...query().with(TowerLevel).select(Entity).resolve(world)]).toHaveLength(0);
+
+	controls.zoom = campaign.camera.minZoom;
+	await focus(targetX, targetZ);
+	await focus(campaign.camera.bounds.maxX + 1, targetZ);
+	expect(controls.zoom).toBe(campaign.camera.minZoom);
+	expect(orbit.targetX).toBe(targetX);
+	expect(orbit.targetZ).toBe(targetZ);
+});
+
 it('picks the same XZ cell after orbiting and panning on a map with rotation enabled', async () => {
 	const camera = { ...campaign.camera, orbit: true, maxZoom: 1000 };
 	const { builder } = createShowcase({ preset: { ...campaign, camera } });

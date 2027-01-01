@@ -1,0 +1,12 @@
+{
+	"extends": "../../tsconfig.json",
+	"compilerOptions": {
+		"module": "esnext",
+		"moduleResolution": "bundler",
+		"paths": {},
+		"lib": ["ESNext", "DOM", "DOM.Iterable"],
+		"strict": true,
+		"skipLibCheck": true
+	},
+	"include": ["src", "tests"]
+}

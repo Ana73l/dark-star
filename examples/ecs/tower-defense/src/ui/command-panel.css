@@ -1,0 +1,251 @@
+.dock {
+	grid-area: 3 / 1;
+	position: relative;
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	gap: 7px;
+	padding: 7px clamp(8px, 2vw, 36px);
+	background: linear-gradient(#926133, #322619 4%, #151311 20%, #282321);
+	border-top: 2px solid #d5ab62;
+	box-shadow: 0 -3px #241e19, 0 -8px 18px #090a0d60;
+}
+
+.dock .panel {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 0;
+	gap: clamp(12px, 1.6vw, 30px);
+	padding: 12px clamp(15px, 1.7vw, 34px);
+	border-radius: 6px;
+}
+
+.dock .panel::before, .dock .panel::after {
+	content: '';
+	position: absolute;
+	left: 6px;
+	right: 6px;
+	height: 7px;
+	--stud: radial-gradient(circle at 50% 40%, #ffe6ac, #a47536 40%, #312210 55%, #06080b 70%, transparent 72%);
+	background: var(--stud) left / 7px 7px no-repeat, var(--stud) right / 7px 7px no-repeat;
+	pointer-events: none;
+}
+
+.dock .panel::before { top: 5px; }
+.dock .panel::after { bottom: 5px; }
+.dock .map-frame { padding: 9px; width: calc(var(--dock) * 1.42); }
+.inset, .icon {
+	display: block;
+	border: 2px solid #261b11;
+	outline: 1px solid var(--bronze);
+	box-shadow: 0 0 0 3px #0e0e10, inset 0 0 9px 2px #0a0503cc, 0 3px 4px #000b;
+	border-radius: 2px;
+	overflow: hidden;
+}
+
+.minimap, .minimap svg { width: 100%; height: 100%; display: block; }
+.minimap {
+	background: radial-gradient(ellipse at 48% 42%, #badc83, #8aba62 68%, #64954b);
+}
+.minimap .stronghold { filter: drop-shadow(0 1px 1px #261308); }
+.minimap:hover { filter: brightness(1.13); }
+.portrait, .icon {
+	aspect-ratio: 1;
+	flex: none;
+}
+
+.portrait {
+	position: relative;
+	height: 100%;
+	background:
+		radial-gradient(ellipse 52% 17% at 50% 80%, #080c18 10%, transparent),
+		radial-gradient(ellipse at 45% 45%, #afcde4, #4676a0 39%, #1b344c 64%, #09121e);
+}
+
+/* Each strip captures 16 camera angles. Play the turn once when the selection changes. */
+.portrait img {
+	position: absolute;
+	inset: 0;
+	height: 100%;
+	width: 1600%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+	.portrait img { animation: inspect 1s steps(15) both; }
+}
+
+@keyframes inspect {
+	to { transform: translateX(calc(100% / 16 - 100%)); }
+}
+
+.details {
+	min-width: 0;
+	width: min(100%, 480px);
+	display: grid;
+	gap: 9px;
+}
+
+.details small { font: 16px var(--serif); margin-left: 6px; color: #e3c697; }
+.health {
+	position: relative;
+	width: min(100%, 320px);
+	height: 19px;
+	background: #100e0c;
+	border: 1px solid #9a7b42;
+	box-shadow: 0 0 0 2px #08080b, 0 3px #ffffff1a;
+}
+
+.health i {
+	display: block;
+	height: 100%;
+	background: linear-gradient(#a6d96a, #468733 31%, #24611b 80%, #3b832c);
+}
+
+.health span {
+	position: absolute;
+	inset: 0;
+	text-align: center;
+	font: bold 13px/17px 'Segoe UI', sans-serif;
+	color: white;
+	text-shadow: 0 1px 3px black, 0 0 3px black;
+}
+
+#feedback { color: #e1d8c6; font-size: 14px; }
+.details dl { margin-top: 7px; display: flex; gap: clamp(10px, 1.5vw, 32px); }
+.details dt { color: #b6c4d6; font-size: 13px; }
+.details dd { font-weight: bold; color: #fff1d2; white-space: nowrap; }
+
+.command {
+	display: flex;
+	align-items: center;
+	flex-direction: column;
+	align-self: flex-start;
+	font: bold 16px/1.2 var(--serif);
+	color: #ffebc5;
+	text-shadow: 0 2px 2px #000;
+	min-width: 76px;
+	gap: 2px;
+}
+
+.command .icon {
+	position: relative;
+	width: calc(var(--dock) - 94px);
+	background: radial-gradient(ellipse at 45% 38%, #436ca0, #142945 63%, #060c16);
+	outline: 2px solid #c1904d;
+	margin: 2px auto 6px;
+	transition: filter 120ms, outline-color 120ms;
+}
+
+.icon.cannon { --glyph: url('../../assets/ui/cannon.svg'); }
+.icon.hammer { --glyph: url('../../assets/ui/hammer.svg'); }
+.icon.map { --glyph: url('../../assets/ui/compass.png'); }
+
+.icon::before, .icon::after {
+	content: '';
+	position: absolute;
+	inset: 12%;
+	mask: var(--glyph) center / contain no-repeat;
+}
+
+.icon::before { background: #070e20; transform: translateY(2px); }
+.icon::after { background: var(--gilt); }
+
+.command:hover:enabled .icon, .command[aria-pressed=true] .icon {
+	filter: brightness(1.2);
+	outline-color: #ffdf71;
+	box-shadow: 0 0 8px 2px #fabe40;
+}
+
+.command:active:enabled .icon { transform: translateY(2px); }
+.command:disabled .icon { filter: grayscale(0.75) brightness(0.64); }
+.command:disabled { color: #abacb1; }
+.command:disabled .cost { color: #c2b9a2; }
+.command kbd {
+	position: absolute;
+	z-index: 1;
+	bottom: 0;
+	right: 0;
+	min-width: 18px;
+	border: 1px solid #cca85e;
+	border-radius: 2px;
+	background: #0c101bee;
+	font: bold 12px/16px 'Segoe UI', sans-serif;
+	color: #ffdc84;
+}
+
+.command .cost { display: flex; gap: 4px; align-items: center; font: bold 14px/1.2 'Segoe UI', sans-serif; }
+.cost .coin { width: 15px; }
+#sector { width: 148px; font-size: 14px; padding: 0 4px; }
+
+@media (max-width: 1050px) {
+	.dock { padding-inline: 5px; gap: 4px; }
+	.dock .map-frame { width: 19vw; }
+	.dock .panel { gap: 10px; padding-inline: 10px; }
+	.command { font-size: 14px; min-width: 66px; }
+	.command .icon { max-width: 62px; }
+	.details h2 { font-size: 21px; }
+	#feedback { font-size: 13px; }
+	.portrait { height: auto; width: 9vw; }
+	.details dl { font-size: 13px; }
+}
+
+@media (max-width: 900px) {
+	.portrait { width: 8vw; }
+	.details dd { font-size: 12px; }
+	.details dl { gap: 9px; }
+}
+
+@media (max-width: 670px) {
+	:root body { --dock: 184px; }
+	.dock {
+		grid-template-columns: min(31%, 100% - 236px) minmax(0, 1fr);
+		grid-template-rows: 1fr 1fr;
+		padding: 4px;
+	}
+	.dock .panel { padding: 7px 10px; }
+	.dock .selection { padding-inline: 8px; gap: 6px; }
+	.dock .map-frame { width: auto; padding: 6px; }
+	.portrait { width: min(14vw, 60px); }
+	.dock .commands { grid-column: 1 / -1; justify-content: space-evenly; gap: 4px; }
+	.command { font-size: 13px; gap: 0; }
+	.command .icon { width: 36px; margin: 0 auto 4px; }
+	.command .cost { font-size: 12px; }
+	.cost .coin { width: 12px; }
+	#sector { width: min(40vw, 138px); font-size: 13px; }
+	.details { gap: 4px; }
+	.details h2 { font-size: 17px; }
+	.health { height: 14px; }
+	.health span { font-size: 11px; line-height: 12px; }
+	.details dt, #feedback { font-size: 11px; }
+	.details dl { margin-top: 3px; justify-content: space-between; gap: 3px; }
+	.details dd { font-size: 11px; }
+	.details small { font-size: 12px; }
+}
+
+@media (max-height: 540px) and (orientation: landscape) {
+	:root body { --dock: 90px; }
+	.dock { padding: 4px; gap: 4px; grid-template: 1fr / 16vw minmax(0, 1fr) auto; }
+	.dock .panel { padding: 6px 10px; gap: 10px; }
+	.dock .commands { grid-column: auto; }
+	.dock .map-frame { padding: 6px; width: auto; }
+	.portrait { width: min(9vw, 58px); }
+	.command { gap: 0; font-size: 12px; min-width: 50px; }
+	.command .icon { width: 34px; margin: 1px auto 3px; }
+	.command .cost { font-size: 11px; }
+	.cost .coin { width: 11px; }
+	#sector { max-width: 19vw; font-size: 12px; }
+	.details { gap: 3px; }
+	.details h2 { font-size: 16px; }
+	.details dt, #feedback { font-size: 11px; }
+	.details dd { font-size: 11px; }
+}
+
+@media (max-width: 670px), (max-height: 540px) and (orientation: landscape) {
+	.dock .panel::before, .dock .panel::after { display: none; }
+	.selection:not(.placing) #tower-panel + #feedback, .placing #tower-panel dl { display: none; }
+}
+
+@media (pointer: coarse), (max-width: 670px) {
+	.command kbd { display: none; }
+}

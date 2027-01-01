@@ -780,7 +780,7 @@ describe('Reactive systems', () => {
 			.registerSystem(removed)
 			.build();
 		const id = world.registry.createEntity([Ready]);
-		world.onDispose([World], (world) => {
+		world.onDispose((world) => {
 			world.commands.destroy(id);
 			world.commands.apply();
 		});

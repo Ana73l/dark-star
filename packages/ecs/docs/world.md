@@ -97,7 +97,33 @@ The frame loop advances the simulation, while input handlers may need to request
 - **Advance.** Await `world.tick(deltaSeconds)` to run the next step. The world updates its built-in [`Time` singleton](#time) before running systems. Calls made while a tick is in flight share that tick and its delta.
 - **Execute.** Use `world.execute(dependencies, callback)` for one-off work, such as placing a tower after a click. The callback runs on main when the world is idle. Its promise finishes after the ECS applies queued changes and shares them with workers. If the callback throws, the promise rejects. Changes it already made still take effect.
 
-Await `world.execute()` from application code outside a running system or another world callback, because the queued operation waits for current work to finish. A failed tick rejects its promise and prevents future ticks and command commits on the failed world.
+Await `world.execute()` from application code outside a running system or another world callback, because the queued operation waits for current work to finish. If a system or commit fails, the tick rejects and the world stops accepting ticks and command commits.
+
+## Read the world after a tick
+
+A replay timeline needs one update for each completed simulation step. `world.onAfterTick(callback)` runs on the main thread after the world applies the final commands and before the tick promise resolves. A listener can read the committed state without joining the system schedule.
+
+```js
+import { Time, createWorld, read } from '@dark-star/ecs';
+
+const world = await createWorld().build();
+const clock = read(Time);
+const stop = world.onAfterTick((current) => {
+	const time = clock.resolve(current);
+	console.log(time.tick, time.elapsedSeconds);
+});
+
+await world.tick(0.5); // 1, 0.5
+stop();
+await world.tick(0.5);
+await world.dispose();
+```
+
+Listeners run in registration order once per successful tick, even when several callers share its promise. Startup, manual commits, `world.execute()`, and failed simulation steps produce no notification. Calling the returned function removes that subscription immediately. A listener added during publication starts on the next tick.
+
+For an initial read outside the callback, check `world.isBusy`. When it returns `false`, application code can read the world synchronously. A panel that opens while workers are running can wait for the next notification. The tick remains busy during publication, when listeners can already read its committed data.
+
+Keep listeners synchronous and copy any values needed later, because a later tick can reuse the same storage. The world does not await listener promises. If a listener throws, the remaining listeners still run and `tick()` rejects. The simulation has already committed, so the next tick can proceed.
 
 ## Startup systems
 
@@ -195,6 +221,19 @@ See [Multithreading](threading.md) for how the scheduler distributes work and th
 
 ## Cleanup
 
-Closing a match or editor preview can leave a tick or an application callback in progress. Await `world.dispose()` so accepted work finishes before the world releases its resources, storage, and workers. Register cleanup systems with `.registerSystem(saveMatch, Dispose)` while configuring the builder. For cleanup added after the world is built, use `world.onDispose(parameters, callback)`. It returns a function that removes the callback before shutdown reaches it.
+Closing a match or editor preview can leave a tick or an application callback in progress. Await `world.dispose()` so accepted work finishes before the world releases its resources, storage, and workers. Register cleanup that needs injected parameters with `.registerSystem(saveMatch, Dispose)` while configuring the builder.
+
+For application objects that connect to a running world, `world.onDispose(callback)` accepts a single callback that receives the closing world. For example, a match can stop its browser listeners automatically when the world shuts down.
+
+```js
+const controls = new AbortController();
+window.addEventListener('keydown', handleKey, { signal: controls.signal });
+
+const cancelCleanup = world.onDispose(() => {
+	controls.abort();
+});
+```
+
+Call `cancelCleanup()` if the controls disconnect early. Otherwise, after the `Dispose` systems finish, the world awaits each remaining callback once in registration order. Resources are still available, though new ticks and `world.execute()` calls are closed. Disposal also releases all after-tick subscriptions.
 
 See [`WorldBuilder`](https://ana73l.github.io/dark-star/api/dark-star/ecs/classes/worldbuilder/) and [`World`](https://ana73l.github.io/dark-star/api/dark-star/ecs/interfaces/world/) in the API Reference.

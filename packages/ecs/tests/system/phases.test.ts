@@ -174,7 +174,7 @@ describe('one-shot schedules', () => {
 			.registerSystem(save, phase(Saving))
 			.build();
 		expect(calls).toEqual(['init', 'seed 0', 'added', 'inspect 1']);
-		world.onDispose([], () => { calls.push('hook'); });
+		world.onDispose(() => { calls.push('hook'); });
 		await world.tick();
 		await world.tick();
 		await Promise.all([world.dispose(), world.dispose()]);

@@ -3,7 +3,7 @@ import type { QueryRegistry, Registry, RegistryView } from '@dark-star/entities'
 import type { EventRegistry } from '../event';
 import type { Executor, ReactiveSystem, System } from '../system';
 import type { Plugin } from '../plugin';
-import type { ParametersOf, SystemFunction, ValidSystemParameters } from '../system/system';
+import type { ParametersOf, ValidSystemParameters } from '../system/system';
 import type { MainParameter, SystemParameters } from '../system/system-parameter';
 import type { ThreadRegistry } from '../threads';
 import type { EntityCommandBuffer, MainCommandBuffer } from '../commands';
@@ -86,6 +86,14 @@ export interface World extends WorldContext, AsyncDisposable {
 	 */
 	readonly sync: WorldSync;
 	/**
+	 * Whether world work is pending or storage is unavailable for an immediate read.
+	 *
+	 * @remarks A UI attaching between frames can take its initial snapshot synchronously
+	 *   when this is false. During a tick, wait for `onAfterTick` to read committed data.
+	 *   The flag describes this instant only and cannot reserve storage across an await.
+	 */
+	readonly isBusy: boolean;
+	/**
 	 * Whether shutdown has passed any in-flight tick and reached service cleanup.
 	 */
 	readonly isDisposed: boolean;
@@ -114,19 +122,28 @@ export interface World extends WorldContext, AsyncDisposable {
 		callback: (...args: ParametersOf<TDependencies>) => TResult
 	): Promise<Awaited<TResult>>;
 	/**
-	 * Registers a main-thread callback to run once during shutdown.
+	 * Subscribes to the committed state of each successful simulation tick.
 	 *
-	 * @remarks Callbacks run in registration order after active work finishes and before
-	 *   resources, storage, and worker handles are released.
-	 * @typeParam TDependencies - Ordered system parameter tuple for the callback.
-	 * @param dependencies - Descriptors resolved when shutdown reaches the callback.
-	 * @param callback - Cleanup operation receiving the resolved dependencies.
-	 * @returns A function that removes the callback before it starts.
+	 * @remarks Listeners run synchronously on the main thread in registration order,
+	 *   after the final commit and before `tick()` resolves. Calls that share a tick
+	 *   produce one notification. Startup, `execute()` and failed ticks produce none.
+	 *   Copy values needed after the callback returns. A listener error rejects the
+	 *   tick after the remaining listeners run, without rolling back simulation work.
+	 * @param callback - Synchronous reader receiving the world that finished ticking.
+	 * @returns An idempotent unsubscribe function. Disposal also releases the listener.
 	 */
-	onDispose<const TDependencies extends SystemParameters>(
-		dependencies: ValidSystemParameters<TDependencies>,
-		callback: SystemFunction<TDependencies>
-	): () => void;
+	onAfterTick(callback: (world: World) => void): () => void;
+	/**
+	 * Registers application cleanup for the end of this world's lifetime.
+	 *
+	 * @remarks The main thread waits for accepted work and `Dispose` systems, then
+	 *   awaits each callback in registration order before releasing world services.
+	 *   Register a `Dispose` system on the builder for cleanup that needs injected
+	 *   system parameters. New ticks and one-off operations are closed during shutdown.
+	 * @param callback - Synchronous or asynchronous cleanup receiving the closing world.
+	 * @returns An idempotent function that cancels cleanup before it starts.
+	 */
+	onDispose(callback: (world: World) => void | Promise<void>): () => void;
 	/**
 	 * Stops the world and releases its threads, resource instances, and storage.
 	 *

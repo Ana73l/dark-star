@@ -12,7 +12,7 @@ import type { Thread } from '../threads';
 import { ThreadRegistry } from '../threads';
 import type { Executor, ExecutorClass, Phase, System } from '../system';
 import { ReactiveSystem } from '../system/reactive-system';
-import type { ParametersOf, SystemFunction, ValidSystemParameters } from '../system/system';
+import type { ParametersOf, ValidSystemParameters } from '../system/system';
 import type { SystemParameters } from '../system/system-parameter';
 import { SystemParameterBindings } from '../system/system-parameter-bindings';
 import { PooledExecutor } from '../system/executors/pooled-executor';
@@ -29,6 +29,14 @@ import type { WorldHook } from './world-callback';
 import { Time } from './time.singleton';
 
 import type { SystemControls, World, WorldContext } from './world';
+
+/**
+ * @internal
+ *
+ * A registration stays in the current iteration after cancellation, with its
+ * callback cleared. This keeps removal independent of the listener's identity.
+ */
+type AfterTickHook = { callback?: (world: World) => void };
 
 /**
  * @internal
@@ -338,7 +346,13 @@ export class MainWorld implements World {
 	/**
 	 * @private
 	 *
-	 * Main-thread callbacks resolved and run before service cleanup.
+	 * Listeners allocated on demand and read directly on the successful tick path.
+	 */
+	#afterTickHooks?: AfterTickHook[];
+	/**
+	 * @private
+	 *
+	 * Dispose systems followed by callbacks registered on the running world.
 	 */
 	#disposeHooks?: Set<WorldHook>;
 	/**
@@ -357,10 +371,28 @@ export class MainWorld implements World {
 	/**
 	 * @private
 	 *
-	 * Clears the in-flight tick reference after settlement.
+	 * Publishes the final commit while concurrent callers still share this tick.
+	 * Capturing the length defers new subscriptions until the next tick.
 	 */
 	readonly #finishTick = (): void => {
+		const hooks = this.#afterTickHooks;
+		let errors: unknown[] | undefined;
+		if (hooks) {
+			const count = hooks.length;
+			for (let i = 0; i < count; i++) {
+				const callback = hooks[i].callback;
+				try {
+					callback?.(this);
+				} catch (error) {
+					(errors ??= []).push(error);
+				}
+			}
+		}
+
 		this.#activeTick = undefined;
+		if (errors) {
+			throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'After-tick callbacks failed');
+		}
 	};
 
 	/**
@@ -373,7 +405,7 @@ export class MainWorld implements World {
 	readonly #failTick = (error: unknown): never => {
 		this.#tickFailed = true;
 		this.#sync.abort();
-		this.#finishTick();
+		this.#activeTick = undefined;
 		throw error;
 	};
 
@@ -495,6 +527,16 @@ export class MainWorld implements World {
 	}
 
 	/**
+	 * Checks whether a new synchronous reader must wait for a committed snapshot.
+	 *
+	 * @returns True during setup, queued work, worker publication, failure or shutdown.
+	 */
+	public get isBusy(): boolean {
+		return !this.#ready || this.#tickFailed || !!this.#disposal || !!this.#activeTick ||
+			!!this.#pendingExecution || (this.#sync instanceof PooledWorldSync && !!this.#sync.pendingCommit);
+	}
+
+	/**
 	 * Exposes world-local resource lookup.
 	 *
 	 * @returns The resource store's lookup interface.
@@ -573,20 +615,39 @@ export class MainWorld implements World {
 	}
 
 	/**
-	 * Registers a callback to run before the world releases its services.
+	 * Reads the committed world after every successful tick on the main thread.
 	 *
-	 * @typeParam TDependencies - Ordered system parameter tuple for the callback.
-	 * @param dependencies - Descriptors resolved when shutdown reaches the callback.
-	 * @param callback - Cleanup operation receiving the resolved dependencies.
-	 * @returns A function that removes the callback before it starts.
+	 * @param callback - Synchronous listener called before the tick promise resolves.
+	 * @returns A function that removes this registration, including during publication.
 	 */
-	public onDispose<const TDependencies extends SystemParameters>(
-		dependencies: ValidSystemParameters<TDependencies>,
-		callback: SystemFunction<TDependencies>
-	): () => void {
+	public onAfterTick(callback: (world: World) => void): () => void {
 		assert(!this.#disposal, 'World is shutting down');
+		assert(typeof callback === 'function', 'onAfterTick expects a callback');
 
-		const hook = bindWorldCallback<TDependencies, void | Promise<void>>(dependencies, callback);
+		const hook: AfterTickHook = { callback };
+		(this.#afterTickHooks ??= []).push(hook);
+
+		return () => {
+			const hooks = this.#afterTickHooks;
+			if (hook.callback && hooks) {
+				// Keep any in-flight iteration stable and skip the listener immediately.
+				hook.callback = undefined;
+				this.#afterTickHooks = hooks.length === 1 ? undefined : hooks.filter(entry => entry !== hook);
+			}
+		};
+	}
+
+	/**
+	 * Runs application cleanup after the Dispose phase and before service release.
+	 *
+	 * @param callback - Cleanup that can read the world and return a promise.
+	 * @returns A function that removes this registration before it starts.
+	 */
+	public onDispose(callback: (world: World) => void | Promise<void>): () => void {
+		assert(!this.#disposal, 'World is shutting down');
+		assert(typeof callback === 'function', 'onDispose expects a callback');
+
+		const hook: WorldHook = world => callback(world);
 		const hooks = this.#disposeHooks ??= new Set();
 		hooks.add(hook);
 
@@ -694,6 +755,7 @@ export class MainWorld implements World {
 	 */
 	async #dispose(tick?: Promise<void>, execution?: Promise<void>): Promise<void> {
 		await tick?.catch(() => {});
+		this.#afterTickHooks = undefined;
 		if (execution) {
 			await execution;
 		}

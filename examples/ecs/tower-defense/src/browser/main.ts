@@ -1,164 +1,133 @@
-import { AssetStatus } from '@dark-star/assets';
-import { Entity, Startup, assert, query, read, system, write } from '@dark-star/ecs';
-import { RenderBackend } from '@dark-star/render';
+import { assert, type World } from '@dark-star/ecs';
+import { RenderBackend, type RenderPlugin } from '@dark-star/render';
 
-import { seedBattlefield } from '../battlefield';
 import { createShowcase } from '../bootstrap';
-import { Enemy } from '../combat/enemy.tag';
-import { Battlefield } from '../config/battlefield.resource';
 import { campaign } from '../config/campaign';
 import { MAX_ENEMIES, stressTest } from '../config/stress';
 import { CreatureModels } from '../scene/creature-models.resource';
-import { WaveLoad } from '../scene/wave-load.resource';
+import { mountHud, showError } from '../ui/hud';
 
 import { startFrameLoop } from './frame-loop';
-import { bindHud, createHudUpdate, getHudControls } from './hud';
-import { BrowserControls, createHudInput } from './input';
+import { BrowserControls } from './input';
 
-const enemies = query().with(Enemy).select(Entity);
+const REPORT_INTERVAL_MS = 350;
+const MAX_PIXEL_RATIO = 1.5;
+const MAX_WIDTH = 1920;
+const MAX_HEIGHT = 1080;
 
-/** Connects DOM input and animation timing to the ECS match and presentation. */
+/** Measure the playable area after the command panels have taken their share of the viewport. */
+const observeCanvas = (canvas: HTMLCanvasElement): ResizeObserver => {
+    const resize = () => {
+        const width = canvas.clientWidth;
+        const height = canvas.clientHeight;
+        const ratio = Math.min(
+            window.devicePixelRatio,
+            MAX_PIXEL_RATIO,
+            MAX_WIDTH / width,
+            MAX_HEIGHT / height
+        );
+        canvas.width = Math.max(1, Math.round(width * ratio));
+        canvas.height = Math.max(1, Math.round(height * ratio));
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(canvas);
+    resize();
+    return observer;
+};
+
+/** Keep the simulation clock independent of the slower HUD performance readout. */
+const runBattlefield = (
+    world: World,
+    renderer: RenderPlugin,
+    root: HTMLElement,
+    canvas: HTMLCanvasElement
+): void => {
+    const input = world.resources.get(BrowserControls);
+    const { signal } = input.session;
+    const report = mountHud(root, world);
+    input.resize = observeCanvas(canvas);
+    const output = renderer.stats(world);
+    const models = world.resources.get(CreatureModels);
+    let reportStart = 0;
+    let frames = 0;
+    let simulation = 0;
+    let submission = 0;
+
+    startFrameLoop(async (now, deltaSeconds) => {
+        try {
+            if (deltaSeconds === 0) {
+                reportStart = now;
+                frames = simulation = submission = 0;
+            }
+            const start = performance.now();
+            await world.tick(deltaSeconds);
+            if (signal.aborted) {
+                return;
+            }
+            simulation += performance.now() - start - output.cpuMilliseconds;
+            submission += output.cpuMilliseconds;
+            frames++;
+            if (now - reportStart >= REPORT_INTERVAL_MS) {
+                let drawn = 0;
+                for (const { asset } of models) {
+                    drawn += output.countInstances(asset);
+                }
+                report({
+                    drawn,
+                    fps: Math.round((frames * 1000) / (now - reportStart)),
+                    tick: simulation / frames,
+                    draw: submission / frames,
+                    gpu: output.gpuMilliseconds
+                });
+                reportStart = now;
+                frames = simulation = submission = 0;
+            }
+        } catch (error) {
+            await world.dispose();
+            showError(root, error);
+        }
+    }, signal);
+};
+
+/** Only the browser entry point mounts Solid. Workers use the same battlefield builder without a DOM. */
 export const startShowcase = async (): Promise<void> => {
-	const controls = getHudControls();
-	const { canvas, backendChoice, shadows, mode, status, metrics } = controls;
+    const canvas = document.querySelector('canvas');
+    const root = document.getElementById('ui');
+    assert(canvas && root, 'The battlefield requires a canvas and a HUD root');
 
-	const url = new URL(location.href);
-	const backendName = url.searchParams.get('renderer') ?? 'webgl2';
-	const profile = url.searchParams.has('profile');
-	const stress = url.searchParams.get('mode') === 'stress';
+    const params = new URL(location.href).searchParams;
+    const backend = params.get('renderer') ?? 'webgl2';
+    const stress = params.get('mode') === 'stress';
+    let world: World | undefined;
+    try {
+        const preset = stress ? stressTest(Number(params.get('enemies') ?? MAX_ENEMIES)) : campaign;
+        assert(backend === 'webgl2' || backend === 'webgpu', 'Choose the WebGL2 or WebGPU backend');
+        const { builder, renderer } = createShowcase({
+            canvas,
+            backend: backend === 'webgpu' ? RenderBackend.WebGPU : RenderBackend.WebGL2,
+            profile: params.has('profile'),
+            preset
+        });
+        world = await builder.build();
+        const input = world.resources.get(BrowserControls);
+        const { signal } = input.session;
+        input.canvas = canvas;
+        input.shadows = params.has('shadows')
+            ? params.get('shadows') === 'on'
+            : preset.shadows.enabled;
+        window.addEventListener(
+            'pagehide',
+            (event) => {
+                if (!event.persisted) {
+                    void world?.dispose();
+                }
+            },
+            { signal }
+        );
 
-	backendChoice.value = backendName;
-	const alternate = new URL(url);
-	alternate.searchParams.delete('shadows');
-	if (stress) {
-		alternate.searchParams.delete('mode');
-		alternate.searchParams.delete('enemies');
-		mode.textContent = 'Play campaign';
-	} else {
-		alternate.searchParams.set('mode', 'stress');
-	}
-	mode.href = alternate.href;
-
-	try {
-		const preset = stress
-			? stressTest(Number(url.searchParams.get('enemies') ?? MAX_ENEMIES))
-			: campaign;
-		assert(
-			backendName === 'webgl2' || backendName === 'webgpu',
-			'Choose the WebGL2 or WebGPU backend'
-		);
-		const backend = backendName === 'webgpu' ? RenderBackend.WebGPU : RenderBackend.WebGL2;
-		const backendLabel = backend === RenderBackend.WebGPU ? 'WebGPU' : 'WebGL2';
-		const { builder, renderer } = createShowcase({
-			canvas, backend, profile, preset
-		});
-		const attachControls = system([write(BrowserControls), read(Battlefield)], (input, map) => {
-			const { signal } = input.session;
-			backendChoice.addEventListener('change', () => {
-				url.searchParams.set('renderer', backendChoice.value);
-				location.href = url.href;
-			}, { signal });
-
-			shadows.checked = url.searchParams.has('shadows')
-				? url.searchParams.get('shadows') === 'on'
-				: map.shadows.enabled;
-			input.shadows = shadows.checked;
-			shadows.addEventListener('change', () => {
-				input.shadows = shadows.checked;
-				url.searchParams.set('shadows', shadows.checked ? 'on' : 'off');
-				history.replaceState(null, '', url.href);
-			}, { signal });
-
-			input.hud = controls;
-			bindHud(controls, map, signal);
-
-			input.resize = new ResizeObserver(() => {
-				const width = canvas.clientWidth;
-				const height = canvas.clientHeight;
-				const ratio = Math.min(window.devicePixelRatio, 1.5, 1920 / width, 1080 / height);
-				canvas.width = Math.max(1, Math.round(width * ratio));
-				canvas.height = Math.max(1, Math.round(height * ratio));
-			});
-			input.resize.observe(canvas);
-		})
-			.after(seedBattlefield);
-
-		const attachInput = createHudInput(controls)
-			.after(attachControls);
-		const paintHud = createHudUpdate()
-			.after(attachControls);
-		const world = await builder
-			.registerSystem(attachControls, Startup)
-			.registerSystem(attachInput, Startup)
-			.registerSystem(paintHud, Startup)
-			.build();
-
-		const { signal } = world.resources.get(BrowserControls).session;
-		const output = renderer.stats(world);
-		const models = world.resources.get(CreatureModels);
-		const load = world.resources.get(WaveLoad);
-		const activeEnemies = enemies.resolve(world);
-		let reportStart = 0;
-		let frames = 0;
-		let simulation = 0;
-		let submission = 0;
-		controls.restart.addEventListener('click', () => {
-			if (load.status === AssetStatus.Failed) {
-				load.status = AssetStatus.Unloaded;
-			} else if (load.status === AssetStatus.Ready) {
-				location.reload();
-			}
-		}, { signal });
-		window.addEventListener('pagehide', (event) => {
-			if (!event.persisted) {
-				void world.dispose();
-			}
-		}, { signal });
-
-		const frame = async (now: number, deltaSeconds: number): Promise<void> => {
-			try {
-				if (deltaSeconds === 0) {
-					reportStart = now;
-					frames = simulation = submission = 0;
-				}
-				const tickStart = performance.now();
-				await world.tick(deltaSeconds);
-				if (signal.aborted) {
-					return;
-				}
-				simulation += performance.now() - tickStart - output.cpuMilliseconds;
-				submission += output.cpuMilliseconds;
-				frames++;
-				if (now - reportStart >= 350) {
-					let enemyCount = 0;
-					for (const [count] of activeEnemies) {
-						enemyCount += count;
-					}
-					let visibleEnemies = 0;
-					for (const { asset } of models) {
-						visibleEnemies += output.countInstances(asset);
-					}
-					const fps = Math.round((frames * 1000) / (now - reportStart));
-					const core = world.threads.ecsCount;
-					const timing = (simulation / frames).toFixed(2);
-					const draw = (submission / frames).toFixed(2);
-					status.textContent = `${enemyCount.toLocaleString()} enemies · ${visibleEnemies.toLocaleString()} drawn · ${core || 1} ${core ? 'workers' : 'thread'}`;
-					const gpu = output.gpuMilliseconds;
-					metrics.textContent = `${backendLabel} · ${fps} fps · ${timing} ms tick · ${draw} ms draw CPU${gpu === undefined ? '' : ` · ${gpu.toFixed(2)} ms GPU`}`;
-					reportStart = now;
-					frames = simulation = submission = 0;
-				}
-			} catch (error) {
-				await world.dispose();
-				controls.menu.setAttribute('aria-expanded', 'true');
-				status.textContent = error instanceof Error ? error.message : String(error);
-			}
-		};
-
-		status.textContent = 'Starting battlefield';
-		startFrameLoop(frame, signal);
-	} catch (error) {
-		controls.menu.setAttribute('aria-expanded', 'true');
-		status.textContent = error instanceof Error ? error.message : String(error);
-	}
+        runBattlefield(world, renderer, root, canvas);
+    } catch (error) {
+        await world?.dispose();
+        showError(root, error);
+    }
 };

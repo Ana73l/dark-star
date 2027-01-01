@@ -9,7 +9,7 @@ export const CameraPrefab = prefab()
 	.with(ActiveCamera)
 	.with(CameraControls)
 	.with(OrbitCamera3, { upAxis: CameraUp.Y })
-	.with(PerspectiveCamera3, { near: 1, far: 16_000, fovY: (2 * Math.PI) / 7 })
+	.with(PerspectiveCamera3, { near: 1, far: 16_000, fovY: Math.PI / 5 })
 	.with(Position3)
 	.with(Rotation3, { w: 1 });
 

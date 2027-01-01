@@ -1,0 +1,57 @@
+{
+	"name": "@dark-star/solid",
+	"version": "0.0.1",
+	"description": "Reactive SolidJS bindings for Dark Star ECS worlds, components, queries, and events.",
+	"author": "ana73l",
+	"keywords": [
+		"ecs",
+		"entity-component-system",
+		"solid-js",
+		"solidjs",
+		"game-development",
+		"typescript"
+	],
+	"license": "Apache-2.0",
+	"homepage": "https://ana73l.github.io/dark-star/plugins/solid/",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Ana73l/dark-star.git",
+		"directory": "packages/solid"
+	},
+	"bugs": {
+		"url": "https://github.com/Ana73l/dark-star/issues"
+	},
+	"main": "dist/cjs/index.js",
+	"module": "dist/esm/index.js",
+	"types": "dist/esm/index.d.ts",
+	"exports": {
+		".": {
+			"import": {
+				"types": "./dist/esm/index.d.ts",
+				"default": "./dist/esm/index.js"
+			},
+			"require": {
+				"types": "./dist/cjs/index.d.ts",
+				"default": "./dist/cjs/index.js"
+			}
+		}
+	},
+	"files": ["dist", "README.md", "LICENSE"],
+	"sideEffects": false,
+	"scripts": {
+		"build": "pnpm run build:cjs && pnpm run build:esm",
+		"build:cjs": "node ../../scripts/build-package.cjs cjs",
+		"build:esm": "node ../../scripts/build-package.cjs esm"
+	},
+	"peerDependencies": {
+		"@dark-star/ecs": "^0.0.1",
+		"solid-js": "^1.9.0"
+	},
+	"devDependencies": {
+		"@dark-star/ecs": "workspace:*",
+		"solid-js": "^1.9.0"
+	},
+	"publishConfig": {
+		"access": "public"
+	}
+}

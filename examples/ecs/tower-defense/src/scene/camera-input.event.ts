@@ -9,14 +9,18 @@ export const CameraAction = {
 	Click: 5,
 	Hover: 6,
 	Leave: 7,
-	EdgeScroll: 8
+	EdgeScroll: 8,
+	Focus: 9
 } as const;
+
+export type CameraAction = typeof CameraAction[keyof typeof CameraAction];
 
 /**
  * Shared camera commands for the HUD, mouse and touchscreen.
  *
  * @remarks
- * Clicks and hover use normalized viewport coordinates. A pan carries the
+ * Focus carries world X and Z from the minimap in x and y. Clicks and
+ * hover use normalized viewport coordinates. A pan carries the
  * movement in CSS pixels and the normalized endpoint under the pointer or
  * midpoint between fingers. A pinch also supplies the previous separation
  * divided by the new separation, so spreading fingers reduces orbit distance.

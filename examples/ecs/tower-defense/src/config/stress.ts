@@ -91,8 +91,8 @@ const southGate = {
 	x: STRONGHOLD.x + STRONGHOLD.halfWidth / 2,
 	z: STRONGHOLD.z + STRONGHOLD.halfWidth + 34,
 	zoom: 270,
-	yaw: 0.38,
-	pitch: 0.82
+	yaw: 0,
+	pitch: Math.PI * 0.3
 };
 const camera: CameraLayout = {
 	sectors: [
@@ -111,7 +111,7 @@ const camera: CameraLayout = {
 	overview: {
 		x: STRONGHOLD.x,
 		z: STRONGHOLD.z,
-		zoom: 5200,
+		zoom: 6550,
 		threshold: 1400,
 		focus: { yaw: Math.PI / 2 - 1.34, pitch: 0.96, zoom: 188 }
 	},
@@ -128,6 +128,7 @@ export const stressTest = (population = MAX_ENEMIES): BattlefieldPreset => {
 	return {
 		name: 'Stress test',
 		objective: 'Defend the stronghold',
+		routes: STRESS_ROADS.map(road => road.waypoints),
 		startingGold: 1200,
 		baseHealth: 200_000,
 		loseOnBreach: false,

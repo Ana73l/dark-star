@@ -1,0 +1,241 @@
+---
+title: '@dark-star/solid'
+description: Display world state in SolidJS, follow entity selections, and send gameplay events from UI controls.
+---
+
+import InstallTabs from '../../../components/InstallTabs.astro';
+
+`@dark-star/solid` connects a SolidJS interface to a running [world](/dark-star/guides/ecs/world/). A tower panel can follow the player's selection, display its level, and request an upgrade. The game decides whether the upgrade succeeds, and the panel shows the result when the tick finishes.
+
+## Install
+
+Add the bindings to a Solid project that already uses `@dark-star/ecs`.
+
+<InstallTabs packages="@dark-star/solid" />
+
+For a new project, install both peer dependencies alongside the bindings.
+
+<InstallTabs packages="@dark-star/solid @dark-star/ecs solid-js" />
+
+## Usage
+
+Pass the world to `WorldProvider` when mounting the interface. The provider attaches to a built world, so the builder only needs the game's components, events, and systems.
+
+A score panel can send a request from a button while a system owns the score. The button below queues a point. Press **Advance** to run the next simulation step and see the new total.
+
+```jsx
+import { render } from 'solid-js/web';
+import { createWorld, event, singleton, system, u32, write } from '@dark-star/ecs';
+import { WorldProvider, useEmit, useSingleton, useWorld } from '@dark-star/solid';
+
+const Score = singleton({ points: u32 });
+const AwardPoints = event({ amount: u32 });
+
+const scorePoints = system([write(AwardPoints), write(Score)], (awards, score) => {
+	for (const [count, { amount }] of awards) {
+		for (let row = 0; row < count; row++) {
+			score.points += Number(amount[row]);
+		}
+	}
+	awards.clear();
+});
+
+const world = await createWorld()
+	.registerComponent(Score, { points: 0 })
+	.registerEvent(AwardPoints)
+	.registerSystem(scorePoints)
+	.build();
+
+const ScorePanel = () => {
+	const game = useWorld();
+	const points = useSingleton(Score, score => score.points);
+	const award = useEmit(AwardPoints);
+
+	return (
+		<section>
+			<p>Score: {points() ?? 0}</p>
+			<button onClick={() => award({ amount: 1 })}>Queue a point</button>
+			<button onClick={() => game.tick()}>Advance</button>
+		</section>
+	);
+};
+
+const unmount = render(() => (
+	<WorldProvider world={world}>
+		<ScorePanel />
+	</WorldProvider>
+), document.body);
+
+world.onDispose(unmount);
+```
+
+In a game, the existing loop calls `world.tick(deltaSeconds)` in place of the **Advance** button. Keep the provider around the controls that share a world so they can reuse the same subscriptions.
+
+## World access
+
+### `WorldProvider`
+
+A provider registers one [after-tick listener](/dark-star/guides/ecs/world/#read-the-world-after-a-tick) for its subtree. When the tick commits, the provider reads the observed data and updates Solid signals in one batch. Two controls reading the same component on the same entity share a single snapshot.
+
+A panel mounted between ticks can read its initial values immediately. If the world is busy, new readers wait for the next successful tick. One-off operations such as `world.execute()` can change the world between ticks, but existing readers refresh at the next tick boundary.
+
+Unmounting releases the subscriptions. Replacing the `world` prop remounts the children against the new world. The application owns the simulation and calls `world.dispose()` when the game ends.
+
+### `useWorld()`
+
+A component can access the nearest provider's world to run a one-off operation. Call the hook during component setup and use the returned world inside the handler.
+
+```jsx
+import { useWorld } from '@dark-star/solid';
+
+const StepButton = () => {
+	const world = useWorld();
+
+	return <button onClick={() => world.tick(1 / 60)}>Step once</button>;
+};
+```
+
+## Reading state
+
+### `useSingleton()`
+
+A match timer can display whole seconds even if the game ticks many times per second. Pass a selector to limit updates to changes in the displayed value.
+
+```jsx
+import { Time } from '@dark-star/ecs';
+import { useSingleton } from '@dark-star/solid';
+
+const Timer = () => {
+	const seconds = useSingleton(Time, time => Math.floor(time.elapsedSeconds));
+
+	return <span>{seconds() ?? 0} seconds</span>;
+};
+```
+
+Omit the selector to read the entire singleton. Both `useSingleton()` and `useComponent()` return accessors. Call them inside JSX or another reactive expression so Solid tracks the read. The accessor returns `undefined` until the data is available. Snapshots are frozen copies, so holding a previous value is safe across ticks.
+
+### `useComponent()`
+
+A selection singleton can store the full [entity ID](/dark-star/guides/ecs/entities/). Passing an accessor lets the panel switch towers automatically as the selection changes. Passing a fixed ID keeps the panel attached to one entity.
+
+```jsx
+import { component, singleton, u32, u64 } from '@dark-star/ecs';
+import { useComponent, useSingleton } from '@dark-star/solid';
+
+const SelectedTower = singleton({ id: u64 });
+const Tower = component({ level: u32 });
+
+const TowerPanel = () => {
+	const selected = useSingleton(SelectedTower, selection => selection.id);
+	const level = useComponent(selected, Tower, tower => tower.level);
+
+	return <span>{level() ?? 'No tower selected'}</span>;
+};
+```
+
+An empty selection (`NIL_ID`, `null`, or `undefined`), a destroyed entity, and a missing component all produce `undefined`. The ID includes the generation, so reusing a destroyed tower's index leaves the old selection empty.
+
+### `useHas()`
+
+When a control depends only on the presence of a tag or component, `useHas()` returns a boolean accessor. An empty selection or a missing component produces `false`.
+
+```jsx
+import { tag } from '@dark-star/ecs';
+import { useHas, useSingleton } from '@dark-star/solid';
+
+const Upgrading = tag();
+
+const UpgradeStatus = () => {
+	const selected = useSingleton(SelectedTower, selection => selection.id);
+	const busy = useHas(selected, Upgrading);
+
+	return <span>{busy() && 'Upgrade in progress'}</span>;
+};
+```
+
+### `useCount()`
+
+An enemy counter only needs the number of enemies still in play. Pass the game's [query](/dark-star/guides/ecs/queries/) to `useCount()` and read the returned accessor in JSX.
+
+```jsx
+import { query, tag } from '@dark-star/ecs';
+import { useCount } from '@dark-star/solid';
+
+const Enemy = tag();
+const Defeated = tag();
+const activeEnemies = query()
+	.with(Enemy)
+	.without(Defeated);
+
+const EnemyCounter = () => {
+	const remaining = useCount(activeEnemies);
+
+	return <span>{remaining()} enemies left</span>;
+};
+```
+
+For component filters, `useCount()` adds up the row counts of matching storage pages. Relationship filters can match part of a page, so the hook counts only the matching ranges. Neither path builds a list of entity IDs.
+
+Controls that pass the same query to `useCount()` share one count within a provider. If one enemy spawns while another leaves during the same tick, the total stays the same and Solid skips the update. A control mounted while the world is busy reads `0` until the next successful tick.
+
+Both `useCount()` and `useQuery()` accept a query builder or a selector ending in `.select(Entity)`. Page change filters describe only part of a result, so both hooks reject them. Relationship filters must resolve without additional bindings.
+
+### `useQuery()`
+
+A roster needs stable entity IDs so Solid can keep the same list items while individual fields change. Define the query once and reuse it across controls.
+
+```jsx
+import { For } from 'solid-js';
+import { component, query, u32 } from '@dark-star/ecs';
+import { useComponent, useQuery } from '@dark-star/solid';
+
+const Health = component({ current: u32 });
+const withHealth = query()
+	.with(Health);
+
+const Roster = () => {
+	const ids = useQuery(withHealth);
+
+	return (
+		<ul>
+			<For each={ids()}>{id => {
+				const hp = useComponent(id, Health, health => health.current);
+
+				return <li>{String(id)} · {hp()} HP</li>;
+			}}</For>
+		</ul>
+	);
+};
+```
+
+The provider scans the matching IDs once per tick for each distinct list query and reuses the frozen array while the IDs and their order stay the same. Keep list queries focused on the rows the panel displays. If a panel only shows a total, [`useCount()`](#usecount) avoids that scan.
+
+## Sending events
+
+### `useEmit()`
+
+A click can arrive while a worker is updating the selected tower. `useEmit()` copies the payload and uses `world.execute()` to publish the [event](/dark-star/guides/ecs/events/) when the world is available. Register the descriptor with `.registerEvent()` during setup.
+
+```jsx
+import { event, u64 } from '@dark-star/ecs';
+import { useEmit, useSingleton } from '@dark-star/solid';
+
+const UpgradeRequested = event({ tower: u64 });
+
+const UpgradeButton = () => {
+	const selected = useSingleton(SelectedTower, selection => selection.id);
+	const upgrade = useEmit(UpgradeRequested);
+	const request = () => {
+		const tower = selected();
+		if (tower) {
+			return upgrade({ tower });
+		}
+	};
+
+	return <button disabled={!selected()} onClick={request}>Upgrade</button>;
+};
+```
+
+The sender returns a promise for the stream's boolean `emit()` result. Successful publication means the request reached the stream. The receiving system still needs to check the tower ID and cost, then clear the stream after all readers finish. Calls during shutdown reject.
+
+[`@dark-star/solid` API reference](/dark-star/api/dark-star/solid/)

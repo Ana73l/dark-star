@@ -3,11 +3,13 @@ import { Startup, assert, read, system, write } from '@dark-star/ecs';
 import { ShadowSettings3 } from '@dark-star/render';
 
 import createGame, { createShowcase } from '../src/bootstrap';
-import { applyBrowserInput, BrowserControls, createHudInput } from '../src/browser/input';
+import { applyBrowserInput, BrowserControls, queueCameraAction } from '../src/browser/input';
+import { BuildResult } from '../src/building/build-result.component';
 import { selectPlacement } from '../src/building/select-placement.system';
 import { campaign } from '../src/config/campaign';
 import { stressTest } from '../src/config/stress';
 import { MatchState } from '../src/core/match-state.component';
+import { PauseRequested } from '../src/core/pause-requested.event';
 import { ControlsPhase } from '../src/phases';
 import { CameraAction, CameraInput } from '../src/scene/camera-input.event';
 import { controlCamera } from '../src/scene/camera.system';
@@ -37,14 +39,11 @@ afterEach(() => {
 
 const createBrowser = async (preset = campaign) => {
 	class Canvas extends EventTarget {
-		classList = { contains: () => true };
 		getBoundingClientRect() {
 			return { left: 0, top: 0, width: 400, height: 200 };
 		}
 	}
 	const canvas = new Canvas();
-	const pause = new EventTarget();
-	const sector = Object.assign(new EventTarget(), { value: '3' });
 	vi.stubGlobal('window', new EventTarget());
 	vi.stubGlobal('document', { querySelector: () => canvas });
 	vi.stubGlobal('HTMLElement', Canvas);
@@ -66,14 +65,12 @@ const createBrowser = async (preset = campaign) => {
 	})
 		.after(applyBrowserInput)
 		.before(selectPlacement, controlCamera);
-	const controls = { canvas, pause, sector, build: new EventTarget(), upgrade: new EventTarget(), overview: new EventTarget() };
-	const attachInput = createHudInput(controls as unknown as Parameters<typeof createHudInput>[0]);
 	const world = await createShowcase({ preset }).builder
 		.useThreads(1)
-		.registerSystem(attachInput, Startup)
 		.registerSystem(observe, ControlsPhase)
 		.build();
 	const input = world.resources.get(BrowserControls);
+	input.canvas = canvas as unknown as HTMLCanvasElement;
 	const dispatch = (type: string, properties: object = {}) => {
 		canvas.dispatchEvent(Object.assign(new Event(type), {
 			pointerType: 'mouse', pointerId: 1, clientX: 100, clientY: 100,
@@ -85,23 +82,22 @@ const createBrowser = async (preset = campaign) => {
 		dispatch(type, { pointerType: 'touch', pointerId, clientX, clientY });
 	};
 
-	return { world, input, controls, dispatch, frames, scales, finger };
+	return { world, input, dispatch, frames, scales, finger };
 };
 
 it('maps plugin input and HUD commands in capture order and clears interrupted gestures', async () => {
-	const { world, input, controls, dispatch, frames } = await createBrowser();
-	const { pause, sector } = controls;
+	const { world, input, dispatch, frames } = await createBrowser();
 
 	try {
 		dispatch('pointerdown');
 		dispatch('pointermove', { buttons: 1, clientX: 110, movementX: 10, movementY: 0 });
-		sector.dispatchEvent(new Event('change'));
+		queueCameraAction(world, CameraAction.Sector, 3);
 		dispatch('pointermove', { buttons: 1, clientX: 120, clientY: 105, movementX: 10, movementY: 5, shiftKey: true });
 		dispatch('pointerup', { clientX: 120, clientY: 105 });
 		dispatch('wheel', { deltaMode: 1, deltaX: 0, deltaY: 2 });
 		expect(read(ShadowSettings3).resolve(world).enabled).toBe(true);
 		input.shadows = false;
-		pause.dispatchEvent(new Event('click'));
+		await world.execute([PauseRequested], stream => stream.emit({ toggle: 1 }));
 		await world.tick();
 		expect(frames[0]).toEqual([
 			[CameraAction.Pan, 10, 0], [CameraAction.Sector, 3, 0],
@@ -111,6 +107,7 @@ it('maps plugin input and HUD commands in capture order and clears interrupted g
 		expect(read(ShadowSettings3).resolve(world).enabled).toBe(false);
 
 		input.shadows = true;
+		write(BuildResult).resolve(world).mode = 1;
 
 		dispatch('pointermove', { clientX: 400, movementX: 280, movementY: 0 });
 		await world.tick();
@@ -138,16 +135,15 @@ it('maps plugin input and HUD commands in capture order and clears interrupted g
 	}
 
 	expect(input.session.signal.aborted).toBe(true);
-	pause.dispatchEvent(new Event('click'));
-	expect(input.pauseRequests).toBe(0);
+	expect(input.canvas).toBeUndefined();
 });
 
 it('interleaves short taps with mouse and menu commands without treating a drag as a purchase', async () => {
-	const { world, controls, dispatch, finger, frames } = await createBrowser();
+	const { world, dispatch, finger, frames } = await createBrowser();
 	await using game = world;
 	finger('pointerdown', 5, 96);
 	finger('pointerup', 5, 100);
-	controls.overview.dispatchEvent(new Event('click'));
+	queueCameraAction(game, CameraAction.Overview);
 	dispatch('wheel', { deltaMode: 0, deltaX: 0, deltaY: 5 });
 	await game.tick();
 	expect(frames[0]).toEqual([

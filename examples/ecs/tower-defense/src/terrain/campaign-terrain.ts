@@ -23,6 +23,12 @@ const groves = [
 export const isGrove = (column: number, row: number): boolean =>
 	groves.some(([x, y]) => column === x && row === y);
 
+/** Project the centers of the reserved grove tiles into world space for the minimap. */
+export const getCampaignGroves = () => groves.map(([column, row]) => ({
+	x: cellCenter(CAMPAIGN_AREA.column + center(column)),
+	z: -cellCenter(CAMPAIGN_AREA.row + center(row))
+}));
+
 // Offsets and deck rise at the four slope changes of the 60-unit bridge.
 const bridgeProfile = [[8.64, 4.75], [22.18, 9.05], [37.82, 9.05], [51.36, 4.75], [TILE_SIZE, 0]] as const;
 

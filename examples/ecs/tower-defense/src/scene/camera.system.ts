@@ -8,6 +8,7 @@ import {
 	CameraPicking,
 	dragGround,
 	focusGround,
+	focusMap,
 	focusSector,
 	isOverview,
 	maximumZoom,
@@ -61,6 +62,9 @@ export const controlCamera = query()
 							break;
 						case CameraAction.Sector:
 							focusSector(orbit, controls, layout, x);
+							break;
+						case CameraAction.Focus:
+							focusMap(orbit, controls, layout, x, y);
 							break;
 						case CameraAction.Overview:
 							if (isOverview(controls)) {

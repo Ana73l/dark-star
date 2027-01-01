@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
+import solid from 'vite-plugin-solid';
 
 const server = {
 	host: '127.0.0.1',
@@ -13,6 +14,7 @@ const server = {
 };
 
 export default defineConfig({
+	plugins: [solid()],
 	base: './',
 	build: {
 		target: 'es2022',

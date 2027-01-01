@@ -6,9 +6,11 @@
         "noEmit": false,
         "module": "es2022",
         "moduleResolution": "bundler",
-		"paths": {},
+        "paths": {},
+        "jsx": "preserve",
+        "jsxImportSource": "solid-js",
         "target": "es2022",
         "lib": ["ESNext", "ES2020.BigInt", "DOM"]
     },
-    "include": ["src/**/*.ts"]
+    "include": ["src/**/*.ts", "src/**/*.tsx"]
 }

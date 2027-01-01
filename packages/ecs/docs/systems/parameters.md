@@ -19,7 +19,7 @@ const applyPoints = system([read(PointsAwarded), write(Score)], (awards, score) 
 
 When a system is created with `selector.system(parameters, callback)`, the query result is the first argument, followed by the parameters in order. Use `system([], callback)` when the callback needs no ECS inputs.
 
-Systems in [`Startup` and `Dispose`](phases.md#run-setup-and-cleanup-once) resolve their parameters on the main thread. Application code can also request parameters for one-off work through [`world.execute()`](../world.md#seed-a-world-and-run-one-off-work) and `world.onDispose()`.
+Systems in [`Startup` and `Dispose`](phases.md#run-setup-and-cleanup-once) resolve their parameters on the main thread. Application code can also request parameters for one-off work through [`world.execute()`](../world.md#seed-a-world-and-run-one-off-work).
 
 ## Available parameters
 

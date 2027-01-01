@@ -39,10 +39,12 @@ const createWorld = (registry: Registry, pool: MockThreadPool | null): World => 
 		systems: null as any,
 		commands,
 		sync: null as any,
+		isBusy: false,
 		isDisposed: false,
 		resources: new ResourceStore(),
 		tick: async () => {},
 		execute: vi.fn(),
+		onAfterTick: vi.fn(),
 		onDispose: vi.fn(),
 		dispose: async () => {
 		},

@@ -52,5 +52,6 @@ await world.tick();
 - [Prefabs](https://ana73l.github.io/dark-star/guides/ecs/prefabs/)
 - [Getting started](https://ana73l.github.io/dark-star/guides/ecs/)
 - [System phases](https://ana73l.github.io/dark-star/guides/ecs/systems/phases/)
+- [After-tick subscriptions and cleanup](https://ana73l.github.io/dark-star/guides/ecs/world/#read-the-world-after-a-tick)
 - [Reactive systems](https://ana73l.github.io/dark-star/guides/ecs/systems/reactive/)
 - [API Reference](https://ana73l.github.io/dark-star/api/dark-star/ecs/)

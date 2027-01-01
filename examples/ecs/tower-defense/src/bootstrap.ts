@@ -8,7 +8,6 @@ import { Render, RenderPhase, ShadowSettings3, type RenderOptions } from '@dark-
 import { Spatial3 } from '@dark-star/spatial';
 import { Transforms3 } from '@dark-star/transforms3';
 
-import { createHudUpdate } from './browser/hud';
 import { applyBrowserInput, BrowserControls, disposeBrowserControls } from './browser/input';
 import { BuildingPlugin } from './building/building.plugin';
 import { CombatPlugin } from './combat/combat.plugin';
@@ -78,7 +77,6 @@ export const createShowcase = (
 		.registerSystem(loadWaveModels, ScenePhase)
 		.registerSystem(framing, ScenePhase)
 		.registerSystem(updatePlacement, ScenePhase)
-		.registerSystem(createHudUpdate(), ScenePhase)
 		.registerSystem(createFaceCamera(renderer), RenderPhase)
 		.registerSystem(createCreaturePlayback(renderer), RenderPhase)
 		.addPlugin(renderer)

@@ -14,7 +14,7 @@ export const CombatPhase = phase()
 /** Publish queued gameplay changes before presentation reads the world. */
 export const SceneCommitPhase = phase(PostTick);
 
-/** Frame the camera and refresh the HUD and overlays before instance extraction. */
+/** Frame the camera and refresh placement overlays before instance extraction. */
 export const ScenePhase = phase(PostTick)
 	.after(SceneCommitPhase)
 	.before(RenderPhase);

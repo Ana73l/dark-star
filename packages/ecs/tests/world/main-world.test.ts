@@ -638,6 +638,76 @@ describe('MainWorld', () => {
 		expect(observed).toEqual([5, 7]);
 	});
 
+	it.each([1, 2])('publishes the final commit once per tick with %i requested threads', async (threadCount) => {
+		const Ready = tag();
+		const initialize = system([World], (world) => {
+			world.onAfterTick(publish);
+		});
+		const attach = system([EntityCommands], (commands) => {
+			commands.attach(id, Ready);
+		}).forceOnMainThread();
+		const publish = vi.fn((main: World) => {
+			expect(main).toBe(world);
+			expect(main.registry.hasComponent(id, Ready)).toBe(true);
+		});
+		await using world = await createWorld()
+			.useThreads(threadCount, 'worker-bootstrap.js')
+			.registerComponent(Ready)
+			.registerSystem(initialize, Startup)
+			.registerSystem(attach)
+			.build();
+		const id = await world.execute([World], main => main.registry.createEntity());
+		expect(publish).not.toHaveBeenCalled();
+
+		expect(world.isBusy).toBe(false);
+		const tick = world.tick();
+		expect(world.isBusy).toBe(true);
+		expect(world.tick()).toBe(tick);
+		await tick;
+		expect(world.isBusy).toBe(false);
+		expect(publish).toHaveBeenCalledOnce();
+	});
+
+	it('keeps listener order when callbacks unsubscribe and subscribe during publication', async () => {
+		const world = await createWorld().build();
+		const calls: number[] = [];
+		const stop = world.onAfterTick(() => {
+			stop();
+			cancel();
+			world.onAfterTick(() => { calls.push(3); });
+			calls.push(1);
+		});
+		const cancel = world.onAfterTick(() => { calls.push(2); });
+		world.onAfterTick(() => { calls.push(4); });
+		await world.tick();
+		stop();
+		expect(calls).toEqual([1, 4]);
+
+		const tick = world.tick();
+		const disposal = world.dispose();
+		expect(() => world.onAfterTick(vi.fn())).toThrow('shutting down');
+		expect(() => world.onDispose(vi.fn())).toThrow('shutting down');
+		await tick;
+		await disposal;
+		expect(calls).toEqual([1, 4, 4, 3]);
+	});
+
+	it('reports listener errors after publication without sealing a committed world', async () => {
+		await using world = await createWorld().build();
+		const fail = () => { throw new Error('listener failed'); };
+		const stopFirst = world.onAfterTick(fail);
+		const stopSecond = world.onAfterTick(fail);
+		const publish = vi.fn();
+		world.onAfterTick(publish);
+
+		await expect(world.tick()).rejects.toBeInstanceOf(AggregateError);
+		stopFirst();
+		await expect(world.tick()).rejects.toThrow('listener failed');
+		stopSecond();
+		await world.tick();
+		expect(publish).toHaveBeenCalledTimes(3);
+	});
+
 	it('waits for on-demand work and runs shutdown hooks before releasing resources', async () => {
 		const release = Promise.withResolvers<void>();
 		const order: string[] = [];
@@ -649,13 +719,14 @@ describe('MainWorld', () => {
 		}));
 		const world = await createWorld().registerResource(Data).build();
 		const removed = vi.fn();
-		world.onDispose([], removed)();
-		world.onDispose([read(Data)], async (data) => {
+		world.onDispose(removed)();
+		world.onDispose(async (closing) => {
+			const data = closing.resources.get(Data);
 			await Promise.resolve();
 			order.push(`shutdown ${data.value}`);
 			throw new Error('shutdown hook failed');
 		});
-		world.onDispose([], () => {
+		world.onDispose(() => {
 			order.push('another hook');
 		});
 		const execution = world.execute([write(Data)], async (data) => {
@@ -774,6 +845,8 @@ describe('MainWorld', () => {
 			throw new Error('system failed');
 		});
 		await using world = await createWorld().useThreads(threadCount, 'worker-bootstrap.js').registerSystem(sys).build();
+		const publish = vi.fn();
+		world.onAfterTick(publish);
 		const tick = world.tick();
 		const failed = expect(tick).rejects.toThrow('system failed');
 		try {
@@ -783,6 +856,7 @@ describe('MainWorld', () => {
 			await failed;
 		}
 
+		expect(publish).not.toHaveBeenCalled();
 		await expect(world.tick()).rejects.toThrow('world tick failed');
 		await expect(Promise.resolve().then(() => world.sync.commit())).rejects.toThrow('synchronization');
 	});

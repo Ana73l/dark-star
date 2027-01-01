@@ -128,6 +128,7 @@ const world = await prepareWorld(target).build();
 | [`@dark-star/kinematics2`](https://ana73l.github.io/dark-star/plugins/kinematics2/) | Provides 2D velocity and acceleration components and systems that move entities each tick. |
 | [`@dark-star/kinematics3`](https://ana73l.github.io/dark-star/plugins/kinematics3/) | Provides 3D velocity and acceleration components and systems that move entities each tick. |
 | [`@dark-star/input`](https://ana73l.github.io/dark-star/plugins/input/) | Provides keyboard, mouse, touch and pen snapshots and event streams in the browser. |
+| [`@dark-star/solid`](https://ana73l.github.io/dark-star/plugins/solid/) | Connects a SolidJS interface to a built world through `WorldProvider`. |
 
 ## Plugin metadata
 

@@ -6,6 +6,7 @@ import { BUILD_CELL_SIZE } from '../terrain/build-cells';
 import {
 	CAMPAIGN_AREA,
 	TILE_SIZE,
+	getCampaignGroves,
 	getCampaignRoad,
 	isCampaignBlocked
 } from '../terrain/campaign-terrain';
@@ -22,10 +23,10 @@ const gate = road[0];
 const keep = road[road.length - 1];
 // Frame the entrance arch, every construction cell and the village beyond the bridge.
 const bounds = {
-	minX: gate.x - TILE_SIZE,
+	minX: gate.x - TILE_SIZE / 2,
 	maxX: keep.x + 3 * TILE_SIZE,
-	minZ: -(CAMPAIGN_AREA.row + CAMPAIGN_AREA.rows) * BUILD_CELL_SIZE - TILE_SIZE,
-	maxZ: -CAMPAIGN_AREA.row * BUILD_CELL_SIZE + TILE_SIZE
+	minZ: -(CAMPAIGN_AREA.row + CAMPAIGN_AREA.rows) * BUILD_CELL_SIZE,
+	maxZ: -CAMPAIGN_AREA.row * BUILD_CELL_SIZE
 };
 const x = (bounds.minX + bounds.maxX) / 2;
 const z = (bounds.minZ + bounds.maxZ) / 2;
@@ -67,6 +68,8 @@ const wave = (creature: Creature, index: number): Wave => {
 export const campaign: BattlefieldPreset = {
 	name,
 	objective: 'Assault underway',
+	routes: [road],
+	groves: getCampaignGroves(),
 	startingGold: 525,
 	baseHealth: 16,
 	loseOnBreach: true,
@@ -78,7 +81,7 @@ export const campaign: BattlefieldPreset = {
 	shadows: { ...ShadowQuality.Medium, distance: 1350, mapSize: 2048 },
 	buildArea: { ...CAMPAIGN_AREA, blocked: isCampaignBlocked },
 	camera: {
-		sectors: [{ name, x, z, yaw: 0, pitch: 1.18 }],
+		sectors: [{ name, x, z, yaw: 0, pitch: Math.PI * 0.3 }],
 		initialSector: 0,
 		groundHeight: DEFENSE_HEIGHT,
 		minZoom: 12,

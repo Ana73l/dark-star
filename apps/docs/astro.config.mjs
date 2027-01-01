@@ -96,6 +96,7 @@ export default defineConfig({
 					items: [
 						{ slug: 'plugins/assets' },
 						...pluginPackages.map((name) => ({ slug: `plugins/${name}` })),
+						{ slug: 'plugins/solid' },
 					],
 				},
 				{ label: 'Supporting libraries', collapsed: true, items: libraries },
@@ -107,6 +108,7 @@ export default defineConfig({
 					entryPoints: [
 						...packageDocs.map(({ name }) => `../../packages/${name}`),
 						...pluginPackages.map((name) => `../../packages/plugins/${name}`),
+						'../../packages/solid',
 					],
 					tsconfig: '../../tsconfig.json',
 					sidebar: { label: 'API Reference', collapsed: true },

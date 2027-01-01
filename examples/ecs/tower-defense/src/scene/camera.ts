@@ -22,6 +22,7 @@ const CLOSE_UP_DISTANCE = 40;
 const SECTOR_DISTANCE = 135;
 const CREATURE_HEIGHT = DEFENSE_HEIGHT - 1;
 const OVERVIEW_HEIGHT = 2;
+const MAP_FOCUS_FRACTION = 0.4;
 const MIN_EYE_HEIGHT = DEFENSE_HEIGHT + 2;
 
 /** Camera and build controls reuse the same projection scratch space within one world. */
@@ -271,11 +272,31 @@ export const focusGround = (
 	screenY: number
 ): void => {
 	const point = pointAtElevation(view, screenX, screenY, layout.groundHeight);
+	if (point && layout.overview) {
+		focusMap(orbit, controls, layout, point.x, point.z);
+	}
+};
+
+/** Pan to a map coordinate without changing a close-up zoom or selecting a tower. */
+export const focusMap = (
+	orbit: Orbit,
+	controls: Controls,
+	layout: CameraLayout,
+	x: number,
+	z: number
+): void => {
 	const { bounds, overview } = layout;
-	if (!overview || !point ||
-		point.x < bounds.minX || point.x > bounds.maxX ||
-		point.z < bounds.minZ || point.z > bounds.maxZ
-	) {
+	if (x < bounds.minX || x > bounds.maxX || z < bounds.minZ || z > bounds.maxZ) {
+		return;
+	}
+
+	orbit.targetX = x;
+	orbit.targetZ = z;
+	if (!overview) {
+		controls.zoom = Math.min(controls.zoom, controls.maxZoom * MAP_FOCUS_FRACTION);
+		return;
+	}
+	if (!isOverview(controls)) {
 		return;
 	}
 
@@ -283,16 +304,14 @@ export const focusGround = (
 	let closest = Infinity;
 	const { sectors } = layout;
 	for (let index = 0, count = sectors.length; index < count; index++) {
-		const dx = sectors[index].x - point.x;
-		const dz = sectors[index].z - point.z;
+		const dx = sectors[index].x - x;
+		const dz = sectors[index].z - z;
 		const distance = dx * dx + dz * dz;
 		if (distance < closest) {
 			closest = distance;
 			controls.sector = index;
 		}
 	}
-	orbit.targetX = point.x;
-	orbit.targetZ = point.z;
 	orbit.yaw = overview.focus.yaw;
 	orbit.pitch = overview.focus.pitch;
 	controls.zoom = overview.focus.zoom;

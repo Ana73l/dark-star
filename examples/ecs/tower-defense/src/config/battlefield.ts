@@ -109,6 +109,10 @@ export interface SceneryBatch {
 export interface BattlefieldPreset {
 	readonly name: string;
 	readonly objective: string;
+	/** Ground routes from each enemy entrance to the stronghold, in world coordinates. */
+	readonly routes: readonly (readonly BuildSite[])[];
+	/** Grove centers in world coordinates, when the map has fixed woodland landmarks. */
+	readonly groves?: readonly BuildSite[];
 	readonly startingGold: number;
 	readonly baseHealth: number;
 	readonly loseOnBreach: boolean;
