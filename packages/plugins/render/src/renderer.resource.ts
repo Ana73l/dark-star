@@ -78,9 +78,16 @@ export type MeshRows = Rows<typeof meshes>;
 
 /** @internal Owns presentation and all GPU resources created for a world. */
 export class Renderer implements Disposable {
+	/**
+	 * @internal
+	 *
+	 * Tracks emitters and live particle pages for this world. Each camera
+	 * draws from the same simulation state and computes its own visibility.
+	 */
 	public readonly particles: ParticleRuntime;
-	public cpuMilliseconds = 0;
 	public readonly world: World;
+
+	public cpuMilliseconds = 0;
 
 	readonly #options: RenderOptions;
 	readonly #models: AssetStore<ModelAsset>;

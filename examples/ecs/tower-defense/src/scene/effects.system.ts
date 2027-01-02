@@ -11,12 +11,25 @@ import { BattlefieldMeshes } from './battlefield-meshes.singleton';
 // Lift the flash above the creature so its body doesn't hide the burst.
 const IMPACT_HEIGHT = 2.25;
 
-/** Freeze live bursts while leaving the world clock available to camera controls. */
+/**
+ * Pauses projectile trails and impact bursts with the match.
+ *
+ * @remarks
+ * The world continues ticking so the camera still responds to input. Freezing the particle
+ * clock keeps existing smoke and trails at their current age.
+ */
 export const pauseImpacts = system([read(MatchState), write(ParticleSettings)], (match, particles) => {
 	particles.paused = !!match.paused;
 });
 
-/** Use the hit position even if the enemy died before the renderer draws this frame. */
+/**
+ * Plays one impact effect at each recorded hit after damage has been applied.
+ *
+ * @remarks
+ * Read positions from the hit stream because the target may already be gone. Clear the hits
+ * after the final consumer has read them. The renderer consumes the separate burst stream once
+ * for all cameras.
+ */
 export const showImpacts = system(
 	[write(ProjectileHit), read(BattlefieldMeshes), write(ParticleBurst3)],
 	(hits, meshes, bursts) => {
@@ -34,6 +47,7 @@ export const showImpacts = system(
 				});
 			}
 		}
+
 		hits.clear();
 	}
 )

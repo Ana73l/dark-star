@@ -40,19 +40,27 @@ const SHIFT_ALIGNMENT = 256;
  * page, independent of how many particles the page holds.
  */
 export class ParticleOrderView implements Disposable {
+	public readonly passes: object[] = [];
+
 	public count = 0;
 	public records!: GpuBuffer;
 	public pairs!: GpuBuffer;
 	public parameters!: GpuBuffer;
 	public projection?: object;
-	public readonly passes: object[] = [];
 	public bins?: GpuBuffer;
 
 	#capacity = 0;
 	#words = new Uint32Array(0);
 	#floats = new Float32Array(0);
 
-	/** Retain page-relative times even when one draw spans multiple emission epochs. */
+	/**
+	 * Uploads one range for each visible page in this layer and camera.
+	 *
+	 * @remarks
+	 * Each range maps a consecutive span of sort indices to the shared record buffer and
+	 * carries a page-relative clock. The GPU can therefore compare positions across different
+	 * emission epochs without rewriting launch records.
+	 */
 	public prepare(
 		device: GpuDevice,
 		pages: readonly ParticlePage[],
@@ -65,6 +73,7 @@ export class ParticleOrderView implements Disposable {
 		const records = (storage as GpuParticleStorage).instances;
 		const layers = view.layers ?? ALL_LAYERS;
 		const size = HEADER_WORDS + RANGE_WORDS * (end - start);
+
 		if (size > this.#words.length) {
 			this.parameters?.destroy();
 			this.#words = new Uint32Array(Math.max(size, this.#words.length * 2));
@@ -81,14 +90,17 @@ export class ParticleOrderView implements Disposable {
 		const data = this.#floats;
 		let length = HEADER_WORDS;
 		let count = 0;
+
 		for (let i = start; i < end; i++) {
 			const page = pages[i];
+
 			if (
 				!(layers & (local?.mask ?? page.mask)) ||
 				(view.planes && !page.visible(view.planes))
 			) {
 				continue;
 			}
+
 			words[length] = (page.storage as GpuParticleStorage).offset + page.first;
 			words[length + 1] = count;
 			count += page.end - page.first;
@@ -96,7 +108,9 @@ export class ParticleOrderView implements Disposable {
 			data[length + 3] = now - page.epoch;
 			length += RANGE_WORDS;
 		}
+
 		this.count = count;
+
 		if (!count) {
 			return;
 		}
@@ -108,10 +122,12 @@ export class ParticleOrderView implements Disposable {
 		const x = view.view[ray];
 		const y = view.view[ray + 1];
 		const z = view.view[ray + 2];
+
 		// Common translations do not affect relative depth within the layer.
 		data[0] = m ? x * m[0] + y * m[1] + z * m[2] : x;
 		data[1] = m ? x * m[4] + y * m[5] + z * m[6] : y;
 		data[2] = m ? x * m[8] + y * m[9] + z * m[10] : z;
+
 		const a = program.layer.acceleration;
 		data[3] = 0.5 * (data[0] * a[0] + data[1] * a[1] + data[2] * a[2]);
 		words[4] = count;
@@ -124,6 +140,7 @@ export class ParticleOrderView implements Disposable {
 			this.records = records;
 			this.projection = undefined;
 		}
+
 		if (count > this.#capacity) {
 			this.pairs?.destroy();
 			this.#capacity = Math.max(count, this.#capacity * 2);
@@ -154,6 +171,7 @@ export class GpuParticleOrder implements Disposable {
 	readonly #small: GpuPipeline;
 	readonly #generate: GpuPipeline;
 	readonly #shifts: object[] = [];
+
 	#capacity = 0;
 	#scratch?: GpuBuffer;
 	#bins?: GpuBuffer;
@@ -164,6 +182,7 @@ export class GpuParticleOrder implements Disposable {
 
 	public constructor(device: GpuDevice) {
 		this.#device = device;
+
 		const module = device.createShaderModule({ code: projectParticles });
 		this.#small = device.createComputePipeline({
 			label: 'Dark Star small particle order',
@@ -183,12 +202,15 @@ export class GpuParticleOrder implements Disposable {
 	 */
 	public sort(pass: ComputePass, views: readonly ParticleOrderView[]): void {
 		let largest = 0;
+
 		for (const view of views) {
 			largest = Math.max(largest, view.count);
 		}
+
 		if (largest > ORDER_GROUP && largest > this.#capacity) {
 			this.#grow(largest);
 		}
+
 		for (const view of views) {
 			if (view.count) {
 				this.#dispatch(pass, view);
@@ -209,20 +231,31 @@ export class GpuParticleOrder implements Disposable {
 		this.#shiftBuffer?.destroy();
 	}
 
+	/**
+	 * Chooses a single workgroup sort or a sequence of radix passes for the current view.
+	 *
+	 * @remarks
+	 * Large layers alternate between the view's pair buffer and shared scratch storage.
+	 * Rebuild the bindings when either the projection inputs or the histogram allocation
+	 * changes.
+	 */
 	#dispatch(pass: ComputePass, view: ParticleOrderView): void {
 		const groups = Math.ceil(view.count / ORDER_GROUP);
 		const small = groups === 1;
 		const pipeline = small ? this.#small : this.#generate;
 		const bins = small ? undefined : this.#bins;
+
 		if (!view.projection || view.bins !== bins) {
 			const entries = [
 				{ binding: 0, resource: { buffer: view.parameters } },
 				{ binding: 1, resource: { buffer: view.records } },
 				{ binding: 2, resource: { buffer: view.pairs } }
 			];
+
 			if (bins) {
 				entries.push({ binding: 3, resource: { buffer: bins } });
 			}
+
 			view.bins = bins;
 			view.projection = this.#device.createBindGroup({
 				layout: pipeline.getBindGroupLayout(0),
@@ -230,9 +263,11 @@ export class GpuParticleOrder implements Disposable {
 			});
 			view.passes.length = 0;
 		}
+
 		pass.setPipeline(pipeline);
 		pass.setBindGroup(0, view.projection);
 		pass.dispatchWorkgroups(groups);
+
 		if (small) {
 			return;
 		}
@@ -241,6 +276,7 @@ export class GpuParticleOrder implements Disposable {
 			const scratch = this.#scratch!;
 			const pairs = view.pairs;
 			const layout = this.#histogram.getBindGroupLayout(0);
+
 			for (let i = 0; i < 2; i++) {
 				view.passes.push(
 					this.#device.createBindGroup({
@@ -257,6 +293,7 @@ export class GpuParticleOrder implements Disposable {
 		}
 
 		const blocks = Math.ceil((groups * DIGITS) / ORDER_GROUP);
+
 		for (let digit = 0; digit < PASSES; digit++) {
 			pass.setPipeline(this.#histogram);
 			pass.setBindGroup(0, view.passes[digit & 1]);
@@ -269,13 +306,18 @@ export class GpuParticleOrder implements Disposable {
 		}
 	}
 
+	/**
+	 * Reserves space for one pair per record, one histogram per workgroup and the scan totals.
+	 */
 	#grow(count: number): void {
 		if (!this.#shiftBuffer) {
 			this.#createRadix();
 		}
+
 		const capacity = Math.max(count, this.#capacity * 2);
 		this.releaseScratch();
 		this.#capacity = capacity;
+
 		const usage = BufferUsage.Storage;
 		const bins = DIGITS * Math.ceil(capacity / ORDER_GROUP);
 		this.#scratch = this.#device.createBuffer({ size: capacity * PAIR_BYTES, usage });
@@ -285,6 +327,13 @@ export class GpuParticleOrder implements Disposable {
 		});
 	}
 
+	/**
+	 * Creates the histogram, prefix scan and scatter pipelines on the first multi-group sort.
+	 *
+	 * @remarks
+	 * Each digit has a separate aligned shift binding. The same pipelines and immutable shifts
+	 * can be reused across layers and cameras.
+	 */
 	#createRadix(): void {
 		const device = this.#device;
 		const visibility = ShaderStage.Compute;
@@ -318,6 +367,7 @@ export class GpuParticleOrder implements Disposable {
 			size: shifts.byteLength,
 			usage: BufferUsage.Uniform | BufferUsage.CopyDestination
 		}));
+
 		for (let digit = 0; digit < PASSES; digit++) {
 			const offset = digit * SHIFT_ALIGNMENT;
 			shifts[offset / WORD_BYTES] = digit * DIGIT_BITS;
@@ -328,6 +378,7 @@ export class GpuParticleOrder implements Disposable {
 				})
 			);
 		}
+
 		device.queue.writeBuffer(buffer, 0, shifts);
 	}
 }

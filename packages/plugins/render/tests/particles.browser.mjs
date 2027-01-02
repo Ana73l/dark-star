@@ -265,20 +265,34 @@ try {
 					const picture = new Image();
 					picture.src = 'data:image/png;base64,' + image;
 					await picture.decode();
+
 					const context = new OffscreenCanvas(128, 64).getContext('2d');
 					context.drawImage(picture, 0, 0);
-					return pixels.map(([x, y]) => [...context.getImageData(x, y, 1, 1).data].slice(0, 3));
+
+					return pixels.map(([x, y]) =>
+						[...context.getImageData(x, y, 1, 1).data].slice(0, 3)
+					);
 				},
 				{ image, pixels }
 			);
 
 			assert.deepEqual(errors, []);
+
 			for (const [i, [x, y, ...expected]] of pixels.entries()) {
 				assert.ok(
 					actual[i].every((v, j) => Math.abs(v - expected[j]) <= 3),
-					backend + ' ' + name + ' at ' + [x, y] + ' got ' + actual[i] + ', expected ' + expected
+					backend +
+						' ' +
+						name +
+						' at ' +
+						[x, y] +
+						' got ' +
+						actual[i] +
+						', expected ' +
+						expected
 				);
 			}
+
 			return stats;
 		};
 
@@ -306,6 +320,7 @@ try {
 			]),
 			5
 		);
+
 		// Retiring the first birth leaves a nonzero offset in the simulation and draw buffers.
 		assert.equal(
 			await check(0.5, [
@@ -317,6 +332,7 @@ try {
 			1
 		);
 		assert.equal(await check(0.5, [[32, 16, 0, 0, 0]]), 0);
+
 		// The streak grows along +X. The delayed red particle sees only 0.25 seconds of drag.
 		await page.evaluate(() => window.launch());
 		assert.equal(await check(0, [[48, 48, 0, 0, 0]]), 1);
@@ -351,6 +367,7 @@ try {
 		await page.evaluate(() => window.perspective());
 		await check(0, [[32, 16, 188, 0, 188]]);
 		await check(1, []);
+
 		// The older green frame is nearer the left camera. The right camera sees the red birth first.
 		await page.evaluate(() => window.oppositeViews());
 		await check(0, [[32, 32, 255, 0, 0]]);
@@ -359,12 +376,16 @@ try {
 			[32, 32, 0, 255, 0],
 			[96, 32, 255, 0, 0]
 		]);
+
 		// Fill the first page, advance it, then grow the layer. The older cohort
 		// keeps its integrated velocity while the new cohort starts at age zero.
 		await check(1, []);
 		await page.evaluate(() => window.stream());
 		await check(0, [[16, 32, 0, 255, 0]]);
-		await check(0.5, [[32, 32, 0, 255, 0], [96, 32, 0, 255, 0]]);
+		await check(0.5, [
+			[32, 32, 0, 255, 0],
+			[96, 32, 0, 255, 0]
+		]);
 		await page.evaluate(() => window.stream());
 		await check(0.5, [
 			[16, 32, 0, 255, 0],
@@ -376,14 +397,17 @@ try {
 		await page.evaluate(() => window.trails());
 		assert.equal(await check(0, []), 0);
 		await page.evaluate(() => window.moveTrails(false));
-		assert.equal(await check(0.5, [
-			[16, 20, 255, 0, 0],
-			[32, 20, 255, 0, 0],
-			[96, 20, 255, 0, 0],
-			[112, 20, 255, 0, 0],
-			[64, 44, 0, 255, 0],
-			[32, 26, 0, 0, 0]
-		]), 9);
+		assert.equal(
+			await check(0.5, [
+				[16, 20, 255, 0, 0],
+				[32, 20, 255, 0, 0],
+				[96, 20, 255, 0, 0],
+				[112, 20, 255, 0, 0],
+				[64, 44, 0, 255, 0],
+				[32, 26, 0, 0, 0]
+			]),
+			9
+		);
 		await page.evaluate(() => window.moveTrails(true));
 		await check(0.75, [
 			[16, 20, 0, 0, 0],
@@ -397,7 +421,9 @@ try {
 		await page.evaluate(() => window.dispose());
 		assert.deepEqual(errors, []);
 		await page.close();
-		console.log(backend + ' particle motion, atlas, mesh, depth, environment and ordering checks passed');
+		console.log(
+			backend + ' particle motion, atlas, mesh, depth, environment and ordering checks passed'
+		);
 	}
 } finally {
 	await browser.close();

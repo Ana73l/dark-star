@@ -11,7 +11,15 @@ export const WORKGROUP_SIZE = 128;
 const uniforms = (slots: number): string =>
 	`@group(0) @binding(0) var<uniform> u: array<vec4f, ${slots}>;`;
 
-/** Integrate new births only for the fraction of this step after launch. */
+/**
+ * @internal
+ *
+ * Advances the active range of a stateful layer in its storage buffer.
+ *
+ * @remarks
+ * A particle born during this tick integrates only the remaining fraction of the step. Threads
+ * outside the occupied range and records past their lifetime leave the buffer untouched.
+ */
 export const simulateParticles = `
 ${uniforms(Slot.Simulation + 1)}
 ${particleRecord}
@@ -21,24 +29,38 @@ ${particleRecord}
 fn simulate(@builtin(global_invocation_id) id: vec3u) {
 	let bounds = u[${Slot.Simulation}];
 	let i = id.x + u32(bounds.y);
-	if (i >= u32(bounds.z)) { return; }
+
+	if (i >= u32(bounds.z)) {
+		return;
+	}
+
 	let p = particles[i].position;
 	let v = particles[i].velocity;
 	let time = u[${Slot.Time}];
 	let dt = min(time.y, time.x - p.w);
-	if (dt <= 0.0 || time.x - p.w >= v.w) { return; }
+
+	if (dt <= 0.0 || time.x - p.w >= v.w) {
+		return;
+	}
+
 	let gravity = u[${Slot.Acceleration}];
 	let noise = u[${Slot.Noise}];
 	let field = u[${Slot.Field}];
 	var a = gravity.xyz;
+
 	if (field.w != 0.0) {
 		let d = field.xyz - p.xyz;
 		a += d * (field.w / (dot(d,d) + bounds.x));
 	}
+
 	if (noise.x != 0.0) {
 		a += noise.x * sin(p.yzx * noise.y + vec3f(noise.w));
 	}
-	if (bounds.w != 0.0) { a.z = 0.0; }
+
+	if (bounds.w != 0.0) {
+		a.z = 0.0;
+	}
+
 	let next = (v.xyz + a * dt) / (1.0 + gravity.w * dt);
 	particles[i].velocity = vec4f(next, v.w);
 	particles[i].position = vec4f(p.xyz + next * dt, p.w);
@@ -49,16 +71,19 @@ fn gradientColor(t: f32) -> vec4f {
 	let count = u32(u[${Slot.Lengths}].w);
 	var previous = u[${Slot.Gradient + 1}];
 	var start = 0.0;
+
 	for (var i = 1u; i < count; i++) {
 		let k = ${Slot.Gradient}u + 2u * i;
 		let end = u[k].x;
 		let color = u[k + 1u];
+
 		if (t <= end) {
 			return mix(previous, color, (t - start) / (end - start));
 		}
 		start = end;
 		previous = color;
 	}
+
 	return previous;
 }`;
 
@@ -66,6 +91,7 @@ fn gradientColor(t: f32) -> vec4f {
 // authored rotation at rest and when motion points directly at the camera.
 const velocityBillboard = `
 	var v = velocity.xyz;
+
 	if (u[${Slot.Lengths}].z == 0.0) {
 		v += age * u[${Slot.Acceleration}].xyz;
 	}
@@ -74,22 +100,31 @@ const velocityBillboard = `
 	let speed = length(projected);
 	let params = u[${Slot.Simulation}];
 	var xy = rotation * ((corner - pivot.xy) * vec2f(size, -(pivot.z * size + params.z * speed)));
+
 	if (params.y != 0.0 && speed > 0.000001) {
 		let axis = projected / speed;
 		xy = mat2x2f(axis.y, -axis.x, axis.x, axis.y) * xy;
 	}`;
 
-// Expand a shared centerline in this viewport's camera plane. Clip the older
-// endpoint as it expires instead of dropping a complete segment in one frame.
+/**
+ * Expands a ribbon segment in the current camera plane using the tangents stored at its
+ * endpoints.
+ *
+ * @remarks
+ * Adjacent quads share the tangent at their common knot. As the older endpoint expires, the
+ * shader shortens the segment instead of removing the entire quad at once.
+ */
 const ribbonVertex = (gradient: boolean): string => `
 	let side = f32(id & 1u);
 	let head = id >= 2u;
 	let clock = u[${Slot.Time}].xy;
 	let ages = (vec2f(clock.x) - vec2f(birth.w, velocity.w)) * clock.y;
+
 	if (ages.y >= 1.0) {
 		out.position = vec4f(2.0, 2.0, 2.0, 1.0);
 		return out;
 	}
+
 	let point = select(birth, velocity, head);
 	let age = select(ages.x, ages.y, head);
 	let fraction = clamp((age - 1.0) / max(age - ages.y, 1e-8), 0.0, 1.0);
@@ -107,7 +142,16 @@ const ribbonVertex = (gradient: boolean): string => `
 	out.uv = region.xy + vec2f(t, side) * region.zw;
 	out.color = tint * u[${Slot.Color}] * vec4f(1.0, 1.0, 1.0, curve(t, 1u))${gradient ? ' * gradientColor(t)' : ''};`;
 
-/** Specialize geometry and texture bindings once per pipeline, outside the draw loop. */
+/**
+ * @internal
+ *
+ * Builds the WGSL stages and resource bindings for a single particle pipeline.
+ *
+ * @remarks
+ * Ordered layers fetch records by sorted index. Other layers receive the same attributes from
+ * the instance buffer. Both paths use the same lifetime curves, material features and camera
+ * transform.
+ */
 export const particleShader = (key: number): string => {
 	const mesh = !!(key & Feature.Mesh);
 	const ordered = !!(key & Feature.Ordered);
@@ -119,6 +163,7 @@ export const particleShader = (key: number): string => {
 	const fog = !!(key & Feature.Fog);
 	const shadow = !!(key & Feature.Shadow);
 	const additive = !!(key & Feature.Additive);
+
 	return `
 ${world ? viewUniforms(1) : ''}
 ${shadow ? shadows() : ''}
@@ -144,18 +189,24 @@ struct Vertex {
 fn curve(t: f32, channel: u32) -> f32 {
 	let count = u32(u[${Slot.Lengths}][channel]);
 	let offset = channel * 2u;
+
 	if (count == 2u) {
 		return mix(u[${Slot.Keys}][offset + 1u], u[${Slot.Keys + 1}][offset + 1u], t);
 	}
+
 	var previous = u[${Slot.Keys}];
+
 	for (var i = 1u; i < count; i++) {
 		let key = u[${Slot.Keys}u + i];
+
 		if (t <= key[offset]) {
 			let f = (t - previous[offset]) / (key[offset] - previous[offset]);
 			return mix(previous[offset + 1u], key[offset + 1u], f);
 		}
+
 		previous = key;
 	}
+
 	return previous[offset + 1u];
 }
 
@@ -176,14 +227,19 @@ ${gradient ? sampleGradient : ''}
 	}
 ) -> Vertex {
 	var out: Vertex;
-	${key & Feature.Ribbon ? ribbonVertex(gradient) : `
+	${
+		key & Feature.Ribbon
+			? ribbonVertex(gradient)
+			: `
 	${ordered ? orderedAttributes : ''}
 	let clock = u[${Slot.Time}];
 	let age = max(0.0, ${ordered ? 'page.time' : 'clock.x'} - birth.w);
+
 	if (age >= velocity.w) {
 		out.position = vec4f(2.0, 2.0, 2.0, 1.0);
 		return out;
 	}
+
 	let t = age / velocity.w;
 	let size = curve(t, 0u) * spin.z * u[${Slot.Right}].w;
 	let angle = spin.x + spin.y * age + u[${Slot.Up}].w;
@@ -191,9 +247,11 @@ ${gradient ? sampleGradient : ''}
 	let s = sin(angle);
 	let rotation = mat2x2f(c, s, -s, c);
 	var p = birth.xyz;
+
 	if (u[${Slot.Lengths}].z == 0.0) {
 		p += age * (velocity.xyz + 0.5 * age * u[${Slot.Acceleration}].xyz);
 	}
+
 	let local = mat4x4f(u[4],u[5],u[6],u[7]);
 	var center = (local * vec4f(p, 1.0)).xyz;
 	out.color = tint * u[${Slot.Color}] * vec4f(1.0, 1.0, 1.0, curve(t, 1u))${gradient ? ' * gradientColor(t)' : ''};
@@ -212,7 +270,8 @@ ${gradient ? sampleGradient : ''}
 	let frame = floor(age * clock.w) % clock.z;
 	out.uv = region.xy + corner * region.zw + vec2f(frame * pivot.w, 0.0);`
 	}
-	`}
+	`
+	}
 	${world ? 'out.world = center;' : ''}
 	out.position = mat4x4f(u[0],u[1],u[2],u[3]) * vec4f(center, 1.0);
 	out.position.z = (out.position.z + out.position.w) * 0.5;
@@ -228,7 +287,10 @@ ${gradient ? sampleGradient : ''}
 	let fade = u[${Slot.Simulation}];
 	let scale = select(1.0, fade.w - depth, fade.w > 0.0);
 	let gap = (depth - in.position.z) * fade.x / max(scale * in.position.w, 1e-12);
-	if (depth < 1.0) { result.a *= clamp(gap, 0.0, 1.0); }`
+
+	if (depth < 1.0) {
+		result.a *= clamp(gap, 0.0, 1.0);
+	}`
 			: ''
 	}
 	${shadow ? 'result = vec4f(result.rgb * visibility(in.world, vec3f(0.0), 1.0), result.a);' : ''}

@@ -76,23 +76,32 @@ export const ParticleEmitter = component({
 });
 
 /**
- * Plays all burst layers of an effect once at a 2D scene position.
- * Emit before RenderPhase. The renderer clears the stream after consuming it.
+ * Plays the burst layers of a loaded particle effect once at a 2D scene position.
+ *
+ * @remarks
+ * Emit before `RenderPhase` with the effect ID from the current world and the scene
+ * coordinates `x` and `y`. The renderer preserves each layer’s delay and clears the event
+ * stream after reading it. Continuous emission and trails require a {@link ParticleEmitter}.
  */
 export const ParticleBurst2 = event({ effect: u32, x: f32, y: f32 });
 
 /**
- * Plays all burst layers of an effect once at a 3D world position.
- * Each event carries a world-local effect ID and requires no temporary entity.
- * The renderer consumes the stream once per tick across all cameras.
+ * Plays the burst layers of a loaded particle effect once at a 3D world position.
+ *
+ * @remarks
+ * Emit before `RenderPhase` with the effect ID from the current world and the coordinates `x`,
+ * `y` and `z`. The renderer reads the stream once across all cameras and retains the launch
+ * position for delayed layers. A looping effect still plays its bursts only once per event.
  */
 export const ParticleBurst3 = event({ effect: u32, x: f32, y: f32, z: f32 });
 
 /**
- * Plays a 2D burst with the emitter's local +Y axis aligned to a direction.
+ * Plays a 2D burst with its local +Y axis aligned to a direction.
  *
- * The renderer normalizes the vector and rotates the emission shape and
- * initial velocity. A zero direction preserves the authored orientation.
+ * @remarks
+ * The renderer normalizes `directionX` and `directionY` and rotates the emission shape and
+ * initial velocity. Supply a zero vector to preserve the authored orientation. Timing and
+ * consumption follow {@link ParticleBurst2}.
  */
 export const DirectionalParticleBurst2 = event({
 	effect: u32,
@@ -105,8 +114,10 @@ export const DirectionalParticleBurst2 = event({
 /**
  * Plays a 3D burst oriented along a surface normal or travel direction.
  *
- * The renderer rotates local +Y onto the supplied vector, leaving gravity
- * and other world-space forces unchanged. A zero direction preserves +Y.
+ * @remarks
+ * The renderer rotates local +Y onto the supplied direction while leaving gravity and other
+ * world-space forces unchanged. A zero direction preserves +Y. Timing and consumption follow
+ * {@link ParticleBurst3}.
  */
 export const DirectionalParticleBurst3 = event({
 	effect: u32,

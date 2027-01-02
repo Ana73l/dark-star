@@ -3,16 +3,40 @@ import { assert } from '@dark-star/ecs';
 import type { ParticleEffectAsset, ParticleLayer } from '@dark-star/graphics';
 
 import type { SpriteSequence } from '../loaders/animation-clips';
-import { IndexFormat, modelBytes, VERTEX_FLOATS, type ModelAsset, type TextureAsset } from '../model';
+import {
+	IndexFormat,
+	modelBytes,
+	VERTEX_FLOATS,
+	type ModelAsset,
+	type TextureAsset
+} from '../model';
 import { visitPrimitives } from '../model-traversal';
 import type { SpriteFrame } from '../scene/sprite-batches';
 
-/** @internal Position, UV and linear base color, baked once for a rest-pose mesh. */
+/**
+ * @internal
+ *
+ * Number of floats in a mesh particle vertex after baking its rest pose.
+ */
 export const PARTICLE_VERTEX_FLOATS = 9;
+export const PARTICLE_VERTEX_BYTES = PARTICLE_VERTEX_FLOATS * Float32Array.BYTES_PER_ELEMENT;
+export const PARTICLE_UV_OFFSET = 3 * Float32Array.BYTES_PER_ELEMENT;
+export const PARTICLE_COLOR_OFFSET = 5 * Float32Array.BYTES_PER_ELEMENT;
+
+// Source offsets count floats in the original model vertex.
 const UV_OFFSET = 6;
 const COLOR_OFFSET = 10;
 
-/** @internal A single draw can reuse this geometry across all live instances. */
+/**
+ * @internal
+ *
+ * Describes a single draw within a particle layer.
+ *
+ * @remarks
+ * A sprite uses a generated quad and may reference a flipbook sequence. Each primitive of a
+ * mesh supplies its own vertex data and optional index buffer. All surfaces in a layer share
+ * the same particle records.
+ */
 export interface ParticleSurface {
 	readonly texture?: TextureAsset;
 	readonly sprite?: SpriteFrame;
@@ -21,7 +45,16 @@ export interface ParticleSurface {
 	readonly indices?: Uint32Array<ArrayBuffer>;
 }
 
-/** @internal The renderer resolves asset IDs and chooses the simulation path at load time. */
+/**
+ * @internal
+ *
+ * Holds the resolved surfaces, simulation requirements and culling radius of one layer.
+ *
+ * @remarks
+ * Constant acceleration can be evaluated from the launch record and age alone. Drag,
+ * turbulence and attraction require the previous position or velocity, so their programs
+ * retain simulation state between updates.
+ */
 export interface ParticleProgram {
 	readonly layer: ParticleLayer;
 	readonly surfaces: readonly ParticleSurface[];
@@ -30,7 +63,15 @@ export interface ParticleProgram {
 	readonly oriented: boolean;
 }
 
-/** @internal Expiry of the asset cancels all remaining emissions that reference its dependencies. */
+/**
+ * @internal
+ *
+ * Groups the programs and shared emission schedule for one loaded effect.
+ *
+ * @remarks
+ * When the asset releases its dependencies, the runtime discards the remaining pages that
+ * reference those surfaces.
+ */
 export interface ParticleEffect {
 	readonly period: number;
 	readonly distance: boolean;
@@ -38,6 +79,13 @@ export interface ParticleEffect {
 	released: boolean;
 }
 
+/**
+ * Bakes each primitive into the particle vertex layout once when its effect loads.
+ *
+ * @remarks
+ * The node transform places vertices in model space. The base color texture selects the UV
+ * set, while the material factor multiplies any vertex colors.
+ */
 const meshSurfaces = (model: ModelAsset): ParticleSurface[] => {
 	const surfaces: ParticleSurface[] = [];
 	visitPrimitives(model, (primitive, m) => {
@@ -51,7 +99,8 @@ const meshSurfaces = (model: ModelAsset): ParticleSurface[] => {
 			bytes.byteLength / Float32Array.BYTES_PER_ELEMENT
 		);
 		const vertices = new Float32Array(primitive.vertexCount * PARTICLE_VERTEX_FLOATS);
-		for (let i = 0, k = 0; i < src.length; i += VERTEX_FLOATS) {
+
+		for (let i = 0, k = 0, length = src.length; i < length; i += VERTEX_FLOATS) {
 			const x = src[i];
 			const y = src[i + 1];
 			const z = src[i + 2];
@@ -60,6 +109,7 @@ const meshSurfaces = (model: ModelAsset): ParticleSurface[] => {
 			vertices[k++] = m[2] * x + m[6] * y + m[10] * z + m[14];
 			vertices[k++] = src[i + uv];
 			vertices[k++] = src[i + uv + 1];
+
 			for (let c = 0; c < 4; c++) {
 				vertices[k++] =
 					material.baseColor[c] *
@@ -68,17 +118,32 @@ const meshSurfaces = (model: ModelAsset): ParticleSurface[] => {
 		}
 
 		let indices: Uint32Array<ArrayBuffer> | undefined;
+
 		if (primitive.indices) {
 			const data = modelBytes(model, primitive.indices.data);
-			const Index = primitive.indices.format === IndexFormat.Uint16 ? Uint16Array : Uint32Array;
-			indices = new Uint32Array(new Index(data.buffer, data.byteOffset, primitive.indices.count));
+			const Index =
+				primitive.indices.format === IndexFormat.Uint16 ? Uint16Array : Uint32Array;
+			indices = new Uint32Array(
+				new Index(data.buffer, data.byteOffset, primitive.indices.count)
+			);
 		}
+
 		surfaces.push({ vertices, indices, texture: binding && model.textures[binding.texture] });
 	});
+
 	return surfaces;
 };
 
-/** @internal Prepare layer-specific visuals, motion bounds and force requirements once per load. */
+/**
+ * @internal
+ *
+ * Resolves each visual and computes the simulation requirements shared by its emitters.
+ *
+ * @remarks
+ * The radius accounts for the spawn volume, travel over the maximum lifetime, velocity stretch
+ * and the largest visual extent. This lets the renderer reject whole pages without reading
+ * individual particle positions back from the GPU.
+ */
 export const prepareEffect = (
 	asset: ParticleEffectAsset,
 	sprites: AssetStore<SpriteFrame>,
@@ -91,6 +156,7 @@ export const prepareEffect = (
 		const sprite = sprites.get(clip?.asset ?? id);
 		let surfaces: ParticleSurface[];
 		let extent: number;
+
 		if (sprite) {
 			surfaces = [{ texture: sprite.texture, sprite, clip }];
 			extent = Math.hypot(
@@ -101,13 +167,19 @@ export const prepareEffect = (
 			const model = models.get(id);
 			assert(model, 'Unresolved particle visual');
 			surfaces = meshSurfaces(model);
+
 			const { min, max } = model.bounds;
 			extent = Math.hypot(...max.map((v, i) => Math.max(Math.abs(min[i]), Math.abs(v))));
 		}
+
 		const size =
-			Math.max(...layer.size.map((key) => key.value)) * layer.sizeRange.max * layer.sizeScale.max;
+			Math.max(...layer.size.map((key) => key.value)) *
+			layer.sizeRange.max *
+			layer.sizeScale.max;
 		const life = layer.lifetime.max;
-		const velocity = Math.hypot(...layer.velocity.map((v) => Math.max(Math.abs(v.min), Math.abs(v.max))));
+		const velocity = Math.hypot(
+			...layer.velocity.map((v) => Math.max(Math.abs(v.min), Math.abs(v.max)))
+		);
 		const speed = Math.max(Math.abs(layer.speed.min), Math.abs(layer.speed.max));
 		const force =
 			Math.hypot(...layer.acceleration) +
@@ -118,8 +190,16 @@ export const prepareEffect = (
 		const stretch = sprite ? layer.stretch * Math.max(sprite.pivotY, 1 - sprite.pivotY) : 0;
 		const radius = Math.hypot(x, y, z) + travelSpeed * (life + stretch) + size * extent;
 		const stateful = !!(layer.drag || layer.turbulence.strength || layer.attractor.strength);
-		return { layer, surfaces, stateful, radius, oriented: !!(layer.alignment || layer.stretch) };
+
+		return {
+			layer,
+			surfaces,
+			stateful,
+			radius,
+			oriented: !!(layer.alignment || layer.stretch)
+		};
 	});
+
 	return {
 		programs,
 		period: asset.period,

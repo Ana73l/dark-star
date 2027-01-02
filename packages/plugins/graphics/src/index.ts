@@ -26,6 +26,22 @@ export * from './assets/material';
 export * from './assets/mesh';
 export * from './assets/particles';
 export {
+	ParticleAlignment,
+	ParticleBlend,
+	ParticleShape,
+	ParticleSort,
+	ParticleSpace,
+	particleBox,
+	particleCone,
+	particleDisk,
+	particleSphere,
+	type ParticleForces,
+	type ParticleMotion,
+	type ParticleOptions,
+	type ParticleVolume,
+	type RibbonOptions
+} from './assets/particle-options';
+export {
 	colorRange,
 	curve,
 	gradient,

@@ -37,6 +37,7 @@ export const advanceOrdered = (page: ParticlePage, runtime: ParticleRuntime): vo
 		k += PARTICLE_FLOATS
 	) {
 		const age = time - data[k + 3];
+
 		if (age <= 0 || age >= data[k + 7]) {
 			continue;
 		}
@@ -48,6 +49,7 @@ export const advanceOrdered = (page: ParticlePage, runtime: ParticleRuntime): vo
 		let ax = acceleration[0];
 		let ay = acceleration[1];
 		let az = acceleration[2];
+
 		if (attractor.strength) {
 			const dx = field[0] - x;
 			const dy = field[1] - y;
@@ -57,11 +59,13 @@ export const advanceOrdered = (page: ParticlePage, runtime: ParticleRuntime): vo
 			ay += dy * factor;
 			az += dz * factor;
 		}
+
 		if (strength) {
 			ax += strength * Math.sin(y * frequency + phase);
 			ay += strength * Math.sin(z * frequency + phase);
 			az += strength * Math.sin(x * frequency + phase);
 		}
+
 		const decay = 1 / (1 + drag * dt);
 		const vx = (data[k + 4] + ax * dt) * decay;
 		const vy = (data[k + 5] + ay * dt) * decay;
@@ -94,7 +98,16 @@ export class ParticleOrder {
 	#words = new Uint32Array(0);
 	#records = new Float32Array(0);
 
-	/** Project particle centers onto the camera ray, then order the live records far to near. */
+	/**
+	 * Orders live particles from far to near for a single camera.
+	 *
+	 * @remarks
+	 * Projection uses the current position for integrated motion and reconstructs it from age
+	 * for constant acceleration. Small groups use insertion sort, while larger groups skip
+	 * radix digits that are identical across all keys.
+	 *
+	 * @returns The number of records available to gather for this view.
+	 */
 	public sort(
 		pages: readonly ParticlePage[],
 		start: number,
@@ -109,6 +122,7 @@ export class ParticleOrder {
 		const x = view.view[ray];
 		const y = view.view[ray + 1];
 		const z = view.view[ray + 2];
+
 		// Eye position and local translation are constant within a batch.
 		const dx = matrix ? x * matrix[0] + y * matrix[1] + z * matrix[2] : x;
 		const dy = matrix ? x * matrix[4] + y * matrix[5] + z * matrix[6] : y;
@@ -116,10 +130,13 @@ export class ParticleOrder {
 		const a = layer.acceleration;
 		const half = 0.5 * (dx * a[0] + dy * a[1] + dz * a[2]);
 		let capacity = 0;
+
 		for (let i = start; i < end; i++) {
 			capacity += pages[i].end - pages[i].first;
 		}
+
 		this.#reserve(capacity);
+
 		const keys = this.#keys;
 		const depths = this.#depths;
 		const source = this.#source;
@@ -129,22 +146,34 @@ export class ParticleOrder {
 		let count = 0;
 		let varying = 0;
 		const bins =
-			capacity > INSERTION_LIMIT ? (this.#counts ??= new Uint32Array(RADIX * DIGITS)) : undefined;
+			capacity > INSERTION_LIMIT
+				? (this.#counts ??= new Uint32Array(RADIX * DIGITS))
+				: undefined;
 		bins?.fill(0);
+
 		for (let i = start; i < end; i++) {
 			const page = pages[i];
-			if (!(layers & (local?.mask ?? page.mask)) || (view.planes && !page.visible(view.planes))) {
+
+			if (
+				!(layers & (local?.mask ?? page.mask)) ||
+				(view.planes && !page.visible(view.planes))
+			) {
 				continue;
 			}
+
 			const data = page.staging;
 			const time = now - page.epoch;
 			const limit = page.end * PARTICLE_FLOATS;
+
 			for (let k = page.first * PARTICLE_FLOATS; k < limit; k += PARTICLE_FLOATS) {
 				const age = Math.max(0, time - data[k + 3]);
+
 				if (age >= data[k + 7]) {
 					continue;
 				}
+
 				let depth = dx * data[k] + dy * data[k + 1] + dz * data[k + 2];
+
 				if (!stateful) {
 					const velocity = dx * data[k + 4] + dy * data[k + 5] + dz * data[k + 6];
 					depth += age * (velocity + age * half);
@@ -152,15 +181,19 @@ export class ParticleOrder {
 
 				// IEEE-754 magnitudes increase in reverse order for negative depths.
 				depths[count] = depth === 0 ? 0 : depth;
+
 				const bits = keys[count];
 				keys[count] = bits ^ ((bits >> (KEY_BITS - 1)) | SIGN_BIT);
+
 				const key = keys[count];
 				varying |= key ^ keys[0];
+
 				if (bins) {
 					bins[key & DIGIT_MASK]++;
 					bins[RADIX + ((key >>> RADIX_BITS) & DIGIT_MASK)]++;
 					bins[2 * RADIX + (key >>> (2 * RADIX_BITS))]++;
 				}
+
 				source[count] = i;
 				offset[count] = k;
 				indices[count] = count;
@@ -175,12 +208,15 @@ export class ParticleOrder {
 		if (!bins) {
 			for (let i = 1; i < count; i++) {
 				let j = i;
+
 				while (j > 0 && keys[indices[j - 1]] < keys[i]) {
 					indices[j] = indices[j - 1];
 					j--;
 				}
+
 				indices[j] = i;
 			}
+
 			return count;
 		}
 
@@ -189,10 +225,20 @@ export class ParticleOrder {
 				this.#pass(bins, count, shift);
 			}
 		}
+
 		return count;
 	}
 
-	/** Rebase each birth to this frame so one draw can span multiple page epochs. */
+	/**
+	 * Copies a slice of the sorted records into reusable upload storage.
+	 *
+	 * @remarks
+	 * Birth times are rebased to the current frame so one draw can span multiple page epochs.
+	 * Copying the other fields as unsigned words preserves all four tint bytes, even when
+	 * their bits represent a floating-point NaN.
+	 *
+	 * @returns A buffer whose first `count` records remain valid until the next gather.
+	 */
 	public gather(
 		pages: readonly ParticlePage[],
 		start: number,
@@ -200,15 +246,18 @@ export class ParticleOrder {
 		now: number
 	): Float32Array<ArrayBuffer> {
 		const length = count * PARTICLE_FLOATS;
+
 		if (length > this.#words.length) {
 			this.#words = new Uint32Array(Math.max(length, this.#words.length * 2));
 			this.#records = new Float32Array(this.#words.buffer);
 		}
+
 		const indices = this.#indices;
 		const source = this.#source;
 		const offset = this.#offset;
 		const words = this.#words;
 		const records = this.#records;
+
 		for (let k = 0; k < length; k += PARTICLE_FLOATS) {
 			const index = indices[start++];
 			const page = pages[source[index]];
@@ -227,9 +276,14 @@ export class ParticleOrder {
 			words[k + 10] = src[row + 10];
 			words[k + 11] = src[row + 11];
 		}
+
 		return records;
 	}
 
+	/**
+	 * Grows the sort buffers together so each index addresses the same particle in every
+	 * array.
+	 */
 	#reserve(required: number): void {
 		if (required > this.#keys.length) {
 			const capacity = Math.max(required, this.#keys.length * 2);
@@ -242,21 +296,28 @@ export class ParticleOrder {
 		}
 	}
 
+	/**
+	 * Stably distributes the indices by one depth digit and exchanges the input and output
+	 * buffers.
+	 */
 	#pass(bins: Uint32Array, count: number, shift: number): void {
 		const keys = this.#keys;
 		const indices = this.#indices;
 		const scratch = this.#scratch;
 		const first = (shift / RADIX_BITS) * RADIX;
 		let next = 0;
+
 		for (let i = first + DIGIT_MASK; i >= first; i--) {
 			const size = bins[i];
 			bins[i] = next;
 			next += size;
 		}
+
 		for (let i = 0; i < count; i++) {
 			const index = indices[i];
 			scratch[bins[first + ((keys[index] >>> shift) & DIGIT_MASK)]++] = index;
 		}
+
 		this.#indices = scratch;
 		this.#scratch = indices;
 	}

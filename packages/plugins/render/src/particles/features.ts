@@ -4,7 +4,11 @@ import { ViewUniformOffset, type ViewFrame } from '../graphics/frame';
 
 import type { ParticlePage } from './page';
 
-/** @internal Compile only the texture, geometry and environment paths used by a draw. */
+/**
+ * @internal
+ *
+ * Bit flags that select the vertex layout, blend state and shader code for a particle draw.
+ */
 export const ParticleFeature = {
 	Flat: 1,
 	Mesh: 2,
@@ -19,14 +23,30 @@ export const ParticleFeature = {
 	Ribbon: 1024
 } as const;
 
-/** @internal The camera may have no active fog or no directional shadow map this frame. */
+export type ParticleFeature = (typeof ParticleFeature)[keyof typeof ParticleFeature];
+
+/**
+ * @internal
+ *
+ * Identifies the environment effects that the current view can supply to particle layers.
+ */
 export const cameraFeatures = (frame: ViewFrame): number => {
 	const view = frame.view;
-	const fog = view[ViewUniformOffset.AmbientGround + 3] || view[ViewUniformOffset.AmbientHorizon + 3];
+	const fog =
+		view[ViewUniformOffset.AmbientGround + 3] || view[ViewUniformOffset.AmbientHorizon + 3];
+
 	return (fog ? ParticleFeature.Fog : 0) | (frame.shadows?.active ? ParticleFeature.Shadow : 0);
 };
 
-/** @internal Share the same specialization rules between the two backends. */
+/**
+ * @internal
+ *
+ * Builds the common shader key for a single surface.
+ *
+ * @remarks
+ * Fog and shadows require both a layer opt-in and an active camera feature. Only spatial
+ * layers can request depth fading against opaque geometry.
+ */
 export const particleFeatures = (
 	page: ParticlePage,
 	camera: number,
@@ -34,6 +54,7 @@ export const particleFeatures = (
 	texture: boolean
 ): number => {
 	const { layer, oriented } = page.program;
+
 	return (
 		(page.flat ? ParticleFeature.Flat : 0) |
 		(layer.minDistance ? ParticleFeature.Ribbon : 0) |

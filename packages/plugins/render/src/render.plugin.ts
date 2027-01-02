@@ -37,14 +37,24 @@ import { ShadowQuality, ShadowSettings3 } from './shadow-settings3.singleton';
 
 /** Read-only counters for one world's renderer. */
 export interface RenderStats {
-	/** Slots reserved by live birth cohorts, counted once across all cameras. */
+	/**
+	 * Particle and trail slots currently reserved across all cameras.
+	 *
+	 * @remarks
+	 * A particle can stop drawing before its slot is reclaimed. Particles born
+	 * together keep their slots until the longest possible lifetime has elapsed.
+	 */
 	readonly particleCount: number;
+
 	/** Wall time in milliseconds from camera preparation through draw submission, including worker waits. */
 	readonly cpuMilliseconds: number;
+
 	/** Latest completed GPU render pass sample, or undefined until a supported query completes. */
 	readonly gpuMilliseconds?: number;
+
 	/** GPU time for directional shadow depth passes, zero when reused and undefined when unavailable. */
 	readonly shadowGpuMilliseconds?: number;
+
 	/** Counts visible instances of a sprite or model across views, after LOD selection. */
 	countInstances(asset: AssetId): number;
 }
@@ -325,6 +335,7 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 					directional2,
 					directional3
 				);
+
 				renderer.draw(work, cameras, rows, time.elapsedSeconds);
 			}
 		)
