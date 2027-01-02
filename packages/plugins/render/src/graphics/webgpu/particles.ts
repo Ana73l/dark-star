@@ -1,14 +1,15 @@
-import { ParticleBlend } from '@dark-star/graphics';
-
+import { ParticleFeature as Feature, particleFeatures } from '../../particles/features';
 import { PARTICLE_BYTES, PARTICLE_FLOATS, type ParticlePage } from '../../particles/page';
-import { PageStorage, ParticlePass, type ParticleGeometry } from '../../particles/pass';
+import { orderedEnd, ParticlePass, type ParticleGeometry } from '../../particles/pass';
 import type { ParticleRuntime } from '../../particles/runtime';
 import { UNIFORM_BYTES } from '../../particles/uniforms';
 import { PARTICLE_VERTEX_FLOATS, type ParticleSurface } from '../../particles/visual';
+import type { ViewFrame } from '../frame';
 import { SpriteTextures, type TextureStorage } from '../texture-storage';
 
 import {
 	BufferUsage,
+	ShaderStage,
 	type GpuBuffer,
 	type GpuCommandEncoder,
 	type GpuDevice,
@@ -16,9 +17,10 @@ import {
 	type GpuPipeline,
 	type GpuTextureView
 } from './device';
+import { GpuParticleOrder, ParticleOrderView } from './particle-order';
 import { particleShader, simulateParticles, WORKGROUP_SIZE } from './particle-shaders';
+import { GpuParticleStorage, ParticleArenas } from './particle-storage';
 
-const PipelineBit = { Flat: 1, Mesh: 2, Texture: 4, Additive: 8 } as const;
 const INSTANCE_LAYOUT = {
 	arrayStride: PARTICLE_BYTES,
 	stepMode: 'instance',
@@ -42,29 +44,40 @@ interface DrawBinding {
 	buffer: GpuBuffer;
 	pipeline?: GpuPipeline;
 	texture?: object;
+	depth?: object;
+	records?: GpuBuffer;
+	pairs?: GpuBuffer;
+	parameters?: GpuBuffer;
 	group?: object;
 }
 
-interface Simulation {
-	buffer: GpuBuffer;
-	group: object;
-}
-
 /**
- * Instanced particle rendering and persistent simulation on the same buffers.
- * Storage usage is enabled only on force-driven pages. Existing position and
- * velocity records remain on the device across frames, including culled views.
+ * @internal
+ *
+ * Stream births once and integrate force-driven pages before any camera
+ * computes its order. Submission-order draws retain the instance attributes.
+ * Alpha layers fetch the same records through a view-specific index buffer.
  */
 export class GpuParticles extends ParticlePass<GpuBuffer, GpuPass> implements Disposable {
 	public readonly textures: SpriteTextures<GpuTextureView>;
 
+	public depth?: object;
+	public viewBindings?: object;
+	public shadowBindings?: object;
+	public shadowLayout?: object;
+
+	readonly #viewLayout: object;
 	readonly #device: GpuDevice;
 	readonly #format: string;
 	readonly #depthFormat: string;
 	readonly #sampler: object;
 	readonly #pipelines: GpuPipeline[] = [];
 	readonly #draws: DrawBinding[] = [];
-	readonly #simulations = new WeakMap<ParticlePage, Simulation>();
+	readonly #orders: ParticleOrderView[] = [];
+	#arenas?: ParticleArenas;
+	#sorter?: GpuParticleOrder;
+	#order?: ParticleOrderView;
+	#orderCursor = 0;
 	#compute?: GpuPipeline;
 	#cursor = 0;
 
@@ -72,30 +85,51 @@ export class GpuParticles extends ParticlePass<GpuBuffer, GpuPass> implements Di
 		device: GpuDevice,
 		storage: TextureStorage<GpuTextureView>,
 		format: string,
-		depthFormat: string
+		depthFormat: string,
+		viewLayout: object
 	) {
 		super();
+		this.#viewLayout = viewLayout;
 		this.#device = device;
 		this.#format = format;
 		this.#depthFormat = depthFormat;
 		this.textures = new SpriteTextures(storage, device.limits.maxTextureDimension2D);
-		this.#sampler = device.createSampler({ minFilter: 'linear', magFilter: 'linear', lodMaxClamp: 0 });
+		this.#sampler = device.createSampler({
+			minFilter: 'linear',
+			magFilter: 'linear',
+			lodMaxClamp: 0
+		});
 	}
 
-	/** Queue only the new instance suffix, then integrate the previous live interval in a single compute pass. */
-	public prepare(commands: GpuCommandEncoder, runtime?: ParticleRuntime): void {
+	/** Reserve ranges before opening the compute pass, since growth can encode buffer copies. */
+	public prepare(
+		commands: GpuCommandEncoder,
+		views: readonly ViewFrame[],
+		runtime?: ParticleRuntime
+	): void {
 		this.#cursor = 0;
-		this.hasFlat = this.hasSpatial = false;
+		this.hasFlat = this.hasSpatial = this.hasSoft = false;
+		this.#orderCursor = 0;
 		this.runtime = runtime;
 		if (!runtime) {
+			this.#trimOrders(0);
 			return;
 		}
 		const device = this.#device;
+		if (runtime.hasSorted) {
+			for (const page of runtime.pages) {
+				if (page.sorted && !page.storage) {
+					(this.#arenas ??= new ParticleArenas()).add(page);
+				}
+			}
+		}
+		this.#arenas?.prepare(device, commands, this.geometry);
 		let pass: ReturnType<GpuCommandEncoder['beginComputePass']> | undefined;
 		for (const page of runtime.pages) {
 			this.hasFlat ||= page.flat;
 			this.hasSpatial ||= !page.flat;
-			const { stateful } = page.program;
+			this.hasSoft ||= !page.flat && !!page.program.layer.softDistance;
+			const stateful = page.program.stateful;
 			if (!page.storage) {
 				const instances = device.createBuffer({
 					size: PARTICLE_BYTES * page.capacity,
@@ -104,49 +138,76 @@ export class GpuParticles extends ParticlePass<GpuBuffer, GpuPass> implements Di
 						BufferUsage.Vertex |
 						(stateful ? BufferUsage.Storage : 0)
 				});
-				const simulation = stateful ? this.#simulation(instances) : undefined;
-				if (simulation) {
-					this.#simulations.set(page, simulation);
-				}
-				page.storage = new PageStorage(instances, this.geometry, page.program.surfaces, (buffer) => {
-					buffer.destroy();
-					simulation?.buffer.destroy();
-				});
+				page.storage = new GpuParticleStorage(
+					instances,
+					this.geometry,
+					page.program.surfaces,
+					(buffer) => {
+						buffer.destroy();
+					}
+				);
 			}
-			const storage = page.storage as PageStorage<GpuBuffer>;
+			const storage = page.storage as GpuParticleStorage;
 			const pending = page.end - page.uploaded;
 			if (pending) {
 				device.queue.writeBuffer(
 					storage.instances,
-					page.uploaded * PARTICLE_BYTES,
+					(storage.offset + page.uploaded) * PARTICLE_BYTES,
 					page.staging,
 					0,
 					pending * PARTICLE_FLOATS
 				);
 			}
-			const existing = page.uploaded - page.first;
+			page.uploaded = page.end;
+			const existing = page.end - page.first;
 			if (stateful && existing > 0 && runtime.delta > 0) {
+				if (!storage.group) {
+					this.#simulation(storage);
+				}
 				if (!pass) {
 					pass = commands.beginComputePass();
 					pass.setPipeline(this.#compute!);
 				}
-				const simulation = this.#simulations.get(page)!;
-				this.uniforms.motion(page, runtime);
-				device.queue.writeBuffer(simulation.buffer, 0, this.uniforms.data);
-				pass.setBindGroup(0, simulation.group);
+				this.uniforms.motion(page, runtime, storage.offset);
+				device.queue.writeBuffer(storage.motion!, 0, this.uniforms.simulation);
+				pass.setBindGroup(0, storage.group!);
 				pass.dispatchWorkgroups(Math.ceil(existing / WORKGROUP_SIZE));
 			}
-			page.uploaded = page.end;
+		}
+		if (runtime.hasSorted && views.length) {
+			pass ??= commands.beginComputePass();
+			this.#prepareOrders(pass, views, runtime);
+		} else {
+			this.#trimOrders(0);
 		}
 		pass?.end();
 	}
 
 	public [Symbol.dispose](): void {
+		this.#trimOrders(0);
+		this.#sorter?.[Symbol.dispose]();
+		this.#arenas?.[Symbol.dispose]();
 		this.textures[Symbol.dispose]();
 		for (const draw of this.#draws) {
 			draw.buffer.destroy();
 		}
 		this.#draws.length = 0;
+	}
+
+	protected drawOrdered(
+		pass: GpuPass,
+		_view: ViewFrame,
+		runtime: ParticleRuntime,
+		start: number
+	): void {
+		const order = this.#orders[this.#orderCursor++];
+		if (order.count) {
+			const page = runtime.pages[start];
+			this.uniforms.layer(page, runtime);
+			this.#order = order;
+			this.submitPage(pass, page, order.records, 0, order.count);
+			this.#order = undefined;
+		}
 	}
 
 	protected createGeometry(
@@ -182,6 +243,8 @@ export class GpuParticles extends ParticlePass<GpuBuffer, GpuPass> implements Di
 		pass: GpuPass,
 		page: ParticlePage,
 		instances: GpuBuffer,
+		first: number,
+		count: number,
 		surface: ParticleSurface,
 		mesh?: ParticleGeometry<GpuBuffer>
 	): void {
@@ -189,43 +252,116 @@ export class GpuParticles extends ParticlePass<GpuBuffer, GpuPass> implements Di
 		if (surface.texture && !texture) {
 			return;
 		}
-		const additive = page.program.layer.blend === ParticleBlend.Additive;
+		const order = this.#order;
 		const key =
-			(page.flat ? PipelineBit.Flat : 0) |
-			(mesh ? PipelineBit.Mesh : 0) |
-			(texture ? PipelineBit.Texture : 0) |
-			(additive ? PipelineBit.Additive : 0);
-		const pipeline = (this.#pipelines[key] ??= this.#pipeline(page.flat, !!mesh, !!texture, additive));
+			particleFeatures(page, this.camera, !!mesh, !!texture) | (order ? Feature.Ordered : 0);
+		const depth = key & Feature.Soft ? this.depth : undefined;
+		const pipeline = (this.#pipelines[key] ??= this.#pipeline(key));
 		const device = this.#device;
 		const slot = this.#cursor++;
 		// Different views in one command buffer must never observe the last camera's uniforms.
 		const draw: DrawBinding = (this.#draws[slot] ??= { buffer: this.#uniformBuffer() });
-		if (pipeline !== draw.pipeline || texture !== draw.texture) {
-			const uniform = { binding: 0, resource: { buffer: draw.buffer } };
+		if (
+			pipeline !== draw.pipeline ||
+			texture !== draw.texture ||
+			depth !== draw.depth ||
+			order?.records !== draw.records ||
+			order?.pairs !== draw.pairs ||
+			order?.parameters !== draw.parameters
+		) {
+			const entries: object[] = [{ binding: 0, resource: { buffer: draw.buffer } }];
+			if (texture) {
+				entries.push(
+					{ binding: 1, resource: texture },
+					{ binding: 2, resource: this.#sampler }
+				);
+			}
+			if (depth) {
+				entries.push({ binding: 3, resource: depth });
+			}
+			if (order) {
+				entries.push(
+					{ binding: 4, resource: { buffer: order.records } },
+					{ binding: 5, resource: { buffer: order.pairs } },
+					{ binding: 6, resource: { buffer: order.parameters } }
+				);
+			}
+			draw.records = order?.records;
+			draw.pairs = order?.pairs;
+			draw.parameters = order?.parameters;
 			draw.pipeline = pipeline;
 			draw.texture = texture;
+			draw.depth = depth;
 			draw.group = device.createBindGroup({
 				layout: pipeline.getBindGroupLayout(0),
-				entries: texture
-					? [uniform, { binding: 1, resource: texture }, { binding: 2, resource: this.#sampler }]
-					: [uniform]
+				entries
 			});
 		}
-		device.queue.writeBuffer(draw.buffer, 0, this.uniforms.data);
+		device.queue.writeBuffer(
+			draw.buffer,
+			0,
+			key & Feature.Gradient ? this.uniforms.data : this.uniforms.base
+		);
 		pass.setPipeline(pipeline);
 		pass.setBindGroup(0, draw.group!);
-		pass.setVertexBuffer(0, instances, page.first * PARTICLE_BYTES);
-		const count = page.end - page.first;
+		if (key & (Feature.Fog | Feature.Shadow)) {
+			pass.setBindGroup(1, this.viewBindings!);
+			if (key & Feature.Shadow) {
+				pass.setBindGroup(2, this.shadowBindings!);
+			}
+		}
+		if (!order) {
+			pass.setVertexBuffer(0, instances, first * PARTICLE_BYTES);
+		}
 		if (!mesh) {
 			pass.draw(4, count, 0);
 			return;
 		}
-		pass.setVertexBuffer(1, mesh.vertices);
+		pass.setVertexBuffer(order ? 0 : 1, mesh.vertices);
 		if (mesh.indices) {
 			pass.setIndexBuffer(mesh.indices, 'uint32');
 			pass.drawIndexed(surface.indices!.length, count, 0, 0);
 		} else {
 			pass.draw(surface.vertices!.length / PARTICLE_VERTEX_FLOATS, count, 0);
+		}
+	}
+
+	/** Match the layer traversal in ParticlePass.draw, preserving a separate result for every viewport. */
+	#prepareOrders(
+		pass: ReturnType<GpuCommandEncoder['beginComputePass']>,
+		views: readonly ViewFrame[],
+		runtime: ParticleRuntime
+	): void {
+		const pages = runtime.pages;
+		let index = 0;
+		for (const view of views) {
+			for (let i = 0, length = pages.length; i < length; ) {
+				const page = pages[i];
+				if (!page.sorted) {
+					i++;
+					continue;
+				}
+				const end = orderedEnd(pages, i);
+				if (!page.local?.hidden) {
+					const order = (this.#orders[index++] ??= new ParticleOrderView());
+					order.prepare(this.#device, pages, i, end, view, runtime.now);
+				}
+				i = end;
+			}
+		}
+		this.#trimOrders(index);
+		if (index) {
+			this.#sorter ??= new GpuParticleOrder(this.#device);
+			this.#sorter.sort(pass, this.#orders);
+		}
+	}
+
+	#trimOrders(count: number): void {
+		while (this.#orders.length > count) {
+			this.#orders.pop()![Symbol.dispose]();
+		}
+		if (!count) {
+			this.#sorter?.releaseScratch();
 		}
 	}
 
@@ -236,7 +372,7 @@ export class GpuParticles extends ParticlePass<GpuBuffer, GpuPass> implements Di
 		});
 	}
 
-	#simulation(instances: GpuBuffer): Simulation {
+	#simulation(storage: GpuParticleStorage): void {
 		const device = this.#device;
 		this.#compute ??= device.createComputePipeline({
 			label: 'Dark Star particle motion',
@@ -246,38 +382,85 @@ export class GpuParticles extends ParticlePass<GpuBuffer, GpuPass> implements Di
 				entryPoint: 'simulate'
 			}
 		});
-		const buffer = this.#uniformBuffer();
-		const group = device.createBindGroup({
+		const buffer = (storage.motion ??= this.#uniformBuffer());
+		storage.group = device.createBindGroup({
 			layout: this.#compute.getBindGroupLayout(0),
 			entries: [
 				{ binding: 0, resource: { buffer } },
-				{ binding: 1, resource: { buffer: instances } }
+				{ binding: 1, resource: { buffer: storage.instances } }
 			]
 		});
-		return { buffer, group };
 	}
 
-	#pipeline(flat: boolean, mesh: boolean, textured: boolean, additive: boolean): GpuPipeline {
-		const module = this.#device.createShaderModule({ code: particleShader(mesh, textured) });
+	#pipeline(key: number): GpuPipeline {
+		const mesh = !!(key & Feature.Mesh);
+		const ordered = !!(key & Feature.Ordered);
+		const additive = !!(key & Feature.Additive);
+		const flat = !!(key & Feature.Flat);
+		const module = this.#device.createShaderModule({ code: particleShader(key) });
 		const blend = {
 			color: { srcFactor: 'src-alpha', dstFactor: additive ? 'one' : 'one-minus-src-alpha' },
 			alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
 		};
 		return this.#device.createRenderPipeline({
 			label: 'Dark Star particles',
-			layout: 'auto',
+			layout: key & (Feature.Fog | Feature.Shadow) ? this.#environmentLayout(key) : 'auto',
 			vertex: {
 				module,
 				entryPoint: 'vertex',
-				buffers: mesh ? [INSTANCE_LAYOUT, MESH_LAYOUT] : [INSTANCE_LAYOUT]
+				buffers: ordered
+					? mesh
+						? [MESH_LAYOUT]
+						: []
+					: mesh
+						? [INSTANCE_LAYOUT, MESH_LAYOUT]
+						: [INSTANCE_LAYOUT]
 			},
 			primitive: { topology: mesh ? 'triangle-list' : 'triangle-strip' },
-			fragment: { module, entryPoint: 'fragment', targets: [{ format: this.#format, blend }] },
+			fragment: {
+				module,
+				entryPoint: 'fragment',
+				targets: [{ format: this.#format, blend }]
+			},
 			depthStencil: {
 				format: this.#depthFormat,
 				depthWriteEnabled: false,
 				depthCompare: flat ? 'always' : 'less-equal'
 			}
 		});
+	}
+
+	/** Reuse the camera and cascade bindings already populated by the scene pass. */
+	#environmentLayout(key: number): object {
+		const visibility = ShaderStage.Fragment;
+		const entries: object[] = [
+			{ binding: 0, visibility: ShaderStage.Vertex | visibility, buffer: { type: 'uniform' } }
+		];
+		if (key & Feature.Texture) {
+			entries.push(
+				{ binding: 1, visibility, texture: {} },
+				{ binding: 2, visibility, sampler: {} }
+			);
+		}
+		if (key & Feature.Soft) {
+			entries.push({ binding: 3, visibility, texture: { sampleType: 'depth' } });
+		}
+		if (key & Feature.Ordered) {
+			for (const binding of [4, 5, 6]) {
+				entries.push({
+					binding,
+					visibility: ShaderStage.Vertex,
+					buffer: { type: 'read-only-storage' }
+				});
+			}
+		}
+		const bindGroupLayouts = [
+			this.#device.createBindGroupLayout({ entries }),
+			this.#viewLayout
+		];
+		if (key & Feature.Shadow) {
+			bindGroupLayouts.push(this.shadowLayout!);
+		}
+		return this.#device.createPipelineLayout({ bindGroupLayouts });
 	}
 }

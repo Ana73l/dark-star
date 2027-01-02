@@ -1,10 +1,11 @@
-import { MAX_PARTICLE_KEYS } from '@dark-star/graphics';
+import { MAX_PARTICLE_KEYS, ParticleAlignment } from '@dark-star/graphics';
 
-import type { ViewFrame } from '../graphics/frame';
+import { ViewUniformOffset, type ViewFrame } from '../graphics/frame';
 import { identity } from '../matrix';
 import type { SpriteView } from '../scene/sprite-batches';
 
-import { ALL_LAYERS, type ParticlePage } from './page';
+import { ALL_LAYERS } from './emission';
+import type { ParticlePage } from './page';
 import type { ParticleRuntime } from './runtime';
 import type { ParticleSurface } from './visual';
 
@@ -23,18 +24,25 @@ export const Slot = {
 	Field: 16,
 	Simulation: 17,
 	Lengths: 18,
-	Keys: 19
+	Keys: 19,
+	Gradient: 19 + MAX_PARTICLE_KEYS
 } as const;
 
-export const UNIFORM_SLOTS = Slot.Keys + MAX_PARTICLE_KEYS;
-export const UNIFORM_BYTES = UNIFORM_SLOTS * 4 * Float32Array.BYTES_PER_ELEMENT;
+export const UNIFORM_SLOTS = Slot.Gradient;
+// A stop stores a time and four linear channels, each aligned to a vec4 boundary.
+export const GRADIENT_SLOTS = Slot.Gradient + MAX_PARTICLE_KEYS * 2;
+export const UNIFORM_BYTES = GRADIENT_SLOTS * 4 * Float32Array.BYTES_PER_ELEMENT;
 
 const CHANNEL_MAX = 255;
 
 /** @internal A single reusable scratch block, copied by the graphics API before the next submission. */
 export class ParticleUniforms {
-	public readonly data = new Float32Array(UNIFORM_SLOTS * 4);
+	public readonly data = new Float32Array(GRADIENT_SLOTS * 4);
+	public readonly base = this.data.subarray(0, UNIFORM_SLOTS * 4);
+	public readonly simulation = this.data.subarray(0, Slot.Lengths * 4);
 	readonly #identity = identity();
+	#range = 1;
+	#depthOffset = 0;
 
 	/** A 2D layer shares the viewport origin, rotation and vertical span of Sprite2. */
 	public orthographic(view: SpriteView): void {
@@ -61,9 +69,17 @@ export class ParticleUniforms {
 			this.data[i] = view.view[i];
 		}
 		this.#basis(view.particleCamera ?? this.#identity);
+		// Invert just the depth term of the camera projection. The fragment
+		// also has 1/clip.w, so no inverse matrix or world reconstruction is needed.
+		const projection = view.projection;
+		if (projection) {
+			const parallel = view.view[ViewUniformOffset.Eye + 3] !== 0;
+			this.#range = parallel ? -2 / projection[10] : 1;
+			this.#depthOffset = parallel ? 0 : (1 - projection[10]) * 0.5;
+		}
 	}
 
-	public motion(page: ParticlePage, runtime: ParticleRuntime): void {
+	public motion(page: ParticlePage, runtime: ParticleRuntime, offset = 0): void {
 		const data = this.data;
 		const { acceleration, drag, turbulence, attractor } = page.program.layer;
 		const time = Slot.Time * 4;
@@ -86,21 +102,29 @@ export class ParticleUniforms {
 		data[field + 3] = attractor.strength;
 		const simulation = Slot.Simulation * 4;
 		data[simulation] = attractor.softening ** 2;
-		data[simulation + 1] = page.first;
-		data[simulation + 2] = page.uploaded;
+		data[simulation + 1] = offset + page.first;
+		data[simulation + 2] = offset + page.uploaded;
 		data[simulation + 3] = Number(page.flat);
 	}
 
 	public layer(page: ParticlePage, runtime: ParticleRuntime): void {
 		this.motion(page, runtime);
 		const { data } = this;
-		const { size, opacity, color } = page.program.layer;
+		if (page.program.layer.minDistance) {
+			// Ribbon endpoints carry independent timestamps and share a fixed lifetime.
+			data[Slot.Time * 4 + 1] = 1 / page.program.layer.lifetime.max;
+		} else if (page.sorted) {
+			// A sorted draw can contain births from several independent page clocks.
+			data[Slot.Time * 4] = 0;
+		}
+		const { size, opacity, color, gradient, alignment, stretch, softDistance } = page.program.layer;
 		const local = page.local;
 		data.set(local?.matrix ?? this.#identity, Slot.Local * 4);
 		// Mesh vertices use the full local matrix. Billboards retain the camera basis.
 		const billboard = !!page.program.surfaces[0]?.sprite;
 		data[Slot.Right * 4 + 3] = billboard && local ? local.scale : 1;
-		data[Slot.Up * 4 + 3] = billboard && local ? local.angle : 0;
+		data[Slot.Up * 4 + 3] =
+			billboard && local && alignment !== ParticleAlignment.Velocity ? local.angle : 0;
 		const tint = local?.tint ?? ALL_LAYERS;
 		for (let i = 0; i < 4; i++) {
 			data[Slot.Color * 4 + i] = (color[i] * ((tint >>> (8 * i)) & CHANNEL_MAX)) / CHANNEL_MAX;
@@ -108,6 +132,21 @@ export class ParticleUniforms {
 		data[Slot.Lengths * 4] = size.length;
 		data[Slot.Lengths * 4 + 1] = opacity.length;
 		data[Slot.Lengths * 4 + 2] = Number(page.program.stateful);
+		// During drawing, reuse the two simulation bounds for billboard parameters.
+		data[Slot.Simulation * 4 + 1] = alignment;
+		data[Slot.Simulation * 4 + 2] = stretch;
+		if (softDistance) {
+			data[Slot.Simulation * 4] = this.#range / softDistance;
+			data[Slot.Simulation * 4 + 3] = this.#depthOffset;
+		}
+		if (gradient) {
+			const stops = gradient.stops;
+			data[Slot.Lengths * 4 + 3] = stops.length;
+			for (let i = 0, k = Slot.Gradient * 4, length = stops.length; i < length; i++, k += 8) {
+				data[k] = stops[i].at;
+				data.set(stops[i].value, k + 4);
+			}
+		}
 		for (let i = 0, k = Slot.Keys * 4, length = size.length; i < length; i++, k += 4) {
 			data[k] = size[i].at;
 			data[k + 1] = size[i].value;

@@ -1,17 +1,20 @@
-import { Slot, UNIFORM_SLOTS } from '../../particles/uniforms';
+import { ParticleFeature as Feature } from '../../particles/features';
+import { DIRECTION_CENTER, DIRECTION_RADIX } from '../../particles/ribbons';
+import { GRADIENT_SLOTS, Slot, UNIFORM_SLOTS } from '../../particles/uniforms';
+
+import { environmentShader } from './environment';
+import { orderedAttributes, orderedBindings, particleRecord } from './particle-order-shaders';
+import { shadows, viewUniforms } from './shaders';
 
 export const WORKGROUP_SIZE = 128;
 
-const uniforms = `@group(0) @binding(0) var<uniform> u: array<vec4f, ${UNIFORM_SLOTS}>;`;
+const uniforms = (slots: number): string =>
+	`@group(0) @binding(0) var<uniform> u: array<vec4f, ${slots}>;`;
 
-/** One invocation owns one previous-frame record. Newly born slots skip the first integration. */
+/** Integrate new births only for the fraction of this step after launch. */
 export const simulateParticles = `
-${uniforms}
-struct Record {
-	position: vec4f,
-	velocity: vec4f,
-	appearance: vec4u
-}
+${uniforms(Slot.Simulation + 1)}
+${particleRecord}
 @group(0) @binding(1) var<storage, read_write> particles: array<Record>;
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
@@ -22,7 +25,8 @@ fn simulate(@builtin(global_invocation_id) id: vec3u) {
 	let p = particles[i].position;
 	let v = particles[i].velocity;
 	let time = u[${Slot.Time}];
-	if (time.x - p.w >= v.w) { return; }
+	let dt = min(time.y, time.x - p.w);
+	if (dt <= 0.0 || time.x - p.w >= v.w) { return; }
 	let gravity = u[${Slot.Acceleration}];
 	let noise = u[${Slot.Noise}];
 	let field = u[${Slot.Field}];
@@ -35,14 +39,93 @@ fn simulate(@builtin(global_invocation_id) id: vec3u) {
 		a += noise.x * sin(p.yzx * noise.y + vec3f(noise.w));
 	}
 	if (bounds.w != 0.0) { a.z = 0.0; }
-	let next = (v.xyz + a * time.y) / (1.0 + gravity.w * time.y);
+	let next = (v.xyz + a * dt) / (1.0 + gravity.w * dt);
 	particles[i].velocity = vec4f(next, v.w);
-	particles[i].position = vec4f(p.xyz + next * time.y, p.w);
+	particles[i].position = vec4f(p.xyz + next * dt, p.w);
 }`;
 
+const sampleGradient = `
+fn gradientColor(t: f32) -> vec4f {
+	let count = u32(u[${Slot.Lengths}].w);
+	var previous = u[${Slot.Gradient + 1}];
+	var start = 0.0;
+	for (var i = 1u; i < count; i++) {
+		let k = ${Slot.Gradient}u + 2u * i;
+		let end = u[k].x;
+		let color = u[k + 1u];
+		if (t <= end) {
+			return mix(previous, color, (t - start) / (end - start));
+		}
+		start = end;
+		previous = color;
+	}
+	return previous;
+}`;
+
+// Project the current velocity onto this camera's billboard plane. Keep
+// authored rotation at rest and when motion points directly at the camera.
+const velocityBillboard = `
+	var v = velocity.xyz;
+	if (u[${Slot.Lengths}].z == 0.0) {
+		v += age * u[${Slot.Acceleration}].xyz;
+	}
+	v = (local * vec4f(v, 0.0)).xyz;
+	let projected = vec2f(dot(v, u[${Slot.Right}].xyz), dot(v, u[${Slot.Up}].xyz));
+	let speed = length(projected);
+	let params = u[${Slot.Simulation}];
+	var xy = rotation * ((corner - pivot.xy) * vec2f(size, -(pivot.z * size + params.z * speed)));
+	if (params.y != 0.0 && speed > 0.000001) {
+		let axis = projected / speed;
+		xy = mat2x2f(axis.y, -axis.x, axis.x, axis.y) * xy;
+	}`;
+
+// Expand a shared centerline in this viewport's camera plane. Clip the older
+// endpoint as it expires instead of dropping a complete segment in one frame.
+const ribbonVertex = (gradient: boolean): string => `
+	let side = f32(id & 1u);
+	let head = id >= 2u;
+	let clock = u[${Slot.Time}].xy;
+	let ages = (vec2f(clock.x) - vec2f(birth.w, velocity.w)) * clock.y;
+	if (ages.y >= 1.0) {
+		out.position = vec4f(2.0, 2.0, 2.0, 1.0);
+		return out;
+	}
+	let point = select(birth, velocity, head);
+	let age = select(ages.x, ages.y, head);
+	let fraction = clamp((age - 1.0) / max(age - ages.y, 1e-8), 0.0, 1.0);
+	let t = clamp(age, 0.0, 1.0);
+	let code = u32(select(spin.x, spin.y, head));
+	const radix = ${DIRECTION_RADIX}u;
+	let tangent = vec3f(f32(code % radix), f32((code / radix) % radix), f32(code / (radix * radix))) - vec3f(${DIRECTION_CENTER}.0);
+	let right = u[${Slot.Right}].xyz;
+	let up = u[${Slot.Up}].xyz;
+	let axis = vec2f(-dot(tangent, up), dot(tangent, right));
+	let radius = (0.5 - side) * curve(t, 0u) * spin.z;
+	let offset = axis * (radius * inverseSqrt(max(dot(axis, axis), 1e-8)));
+	let center = mix(point.xyz, velocity.xyz, fraction) + offset.x * right + offset.y * up;
+	let region = u[${Slot.Region}];
+	out.uv = region.xy + vec2f(t, side) * region.zw;
+	out.color = tint * u[${Slot.Color}] * vec4f(1.0, 1.0, 1.0, curve(t, 1u))${gradient ? ' * gradientColor(t)' : ''};`;
+
 /** Specialize geometry and texture bindings once per pipeline, outside the draw loop. */
-export const particleShader = (mesh: boolean, textured: boolean): string => `
-${uniforms}
+export const particleShader = (key: number): string => {
+	const mesh = !!(key & Feature.Mesh);
+	const ordered = !!(key & Feature.Ordered);
+	const gradient = !!(key & Feature.Gradient);
+	const oriented = !!(key & Feature.Oriented);
+	const world = !!(key & (Feature.Fog | Feature.Shadow));
+	const textured = !!(key & Feature.Texture);
+	const soft = !!(key & Feature.Soft);
+	const fog = !!(key & Feature.Fog);
+	const shadow = !!(key & Feature.Shadow);
+	const additive = !!(key & Feature.Additive);
+	return `
+${world ? viewUniforms(1) : ''}
+${shadow ? shadows() : ''}
+${fog ? environmentShader(undefined, additive) : ''}
+${soft ? '@group(0) @binding(3) var sceneDepth: texture_depth_2d;' : ''}
+${uniforms(gradient ? GRADIENT_SLOTS : UNIFORM_SLOTS)}
+${ordered ? orderedBindings : ''}
 ${
 	textured
 		? `
@@ -54,7 +137,8 @@ ${
 struct Vertex {
 	@builtin(position) position: vec4f,
 	@location(0) uv: vec2f,
-	@location(1) color: vec4f
+	@location(1) color: vec4f,
+	${world ? '@location(2) world: vec3f,' : ''}
 }
 
 fn curve(t: f32, channel: u32) -> f32 {
@@ -75,11 +159,16 @@ fn curve(t: f32, channel: u32) -> f32 {
 	return previous[offset + 1u];
 }
 
+${gradient ? sampleGradient : ''}
 @vertex fn vertex(
-	@location(0) birth: vec4f,
+	${
+		ordered
+			? '@builtin(instance_index) instance: u32,'
+			: `@location(0) birth: vec4f,
 	@location(1) velocity: vec4f,
 	@location(2) spin: vec3f,
-	@location(3) tint: vec4f,
+	@location(3) tint: vec4f,`
+	}
 	${
 		mesh
 			? '@location(4) point: vec3f, @location(5) uv: vec2f, @location(6) color: vec4f'
@@ -87,8 +176,10 @@ fn curve(t: f32, channel: u32) -> f32 {
 	}
 ) -> Vertex {
 	var out: Vertex;
+	${key & Feature.Ribbon ? ribbonVertex(gradient) : `
+	${ordered ? orderedAttributes : ''}
 	let clock = u[${Slot.Time}];
-	let age = max(0.0, clock.x - birth.w);
+	let age = max(0.0, ${ordered ? 'page.time' : 'clock.x'} - birth.w);
 	if (age >= velocity.w) {
 		out.position = vec4f(2.0, 2.0, 2.0, 1.0);
 		return out;
@@ -105,7 +196,7 @@ fn curve(t: f32, channel: u32) -> f32 {
 	}
 	let local = mat4x4f(u[4],u[5],u[6],u[7]);
 	var center = (local * vec4f(p, 1.0)).xyz;
-	out.color = tint * u[${Slot.Color}] * vec4f(1.0, 1.0, 1.0, curve(t, 1u));
+	out.color = tint * u[${Slot.Color}] * vec4f(1.0, 1.0, 1.0, curve(t, 1u))${gradient ? ' * gradientColor(t)' : ''};
 	${
 		mesh
 			? `
@@ -115,17 +206,33 @@ fn curve(t: f32, channel: u32) -> f32 {
 			: `
 	let corner = vec2f(f32(id & 1u), f32(id >> 1u));
 	let pivot = u[${Slot.Pivot}];
-	let xy = rotation * ((corner - pivot.xy) * vec2f(1.0, -pivot.z) * size);
+	${oriented ? velocityBillboard : `let xy = rotation * ((corner - pivot.xy) * vec2f(1.0, -pivot.z) * size);`}
 	center += u[${Slot.Right}].xyz * xy.x + u[${Slot.Up}].xyz * xy.y;
 	let region = u[${Slot.Region}];
 	let frame = floor(age * clock.w) % clock.z;
 	out.uv = region.xy + corner * region.zw + vec2f(frame * pivot.w, 0.0);`
 	}
+	`}
+	${world ? 'out.world = center;' : ''}
 	out.position = mat4x4f(u[0],u[1],u[2],u[3]) * vec4f(center, 1.0);
 	out.position.z = (out.position.z + out.position.w) * 0.5;
 	return out;
 }
 
 @fragment fn fragment(in: Vertex) -> @location(0) vec4f {
-	return in.color${textured ? ' * textureSample(image, linearSampler, in.uv)' : ''};
+	var result = in.color${textured ? ' * textureSample(image, linearSampler, in.uv)' : ''};
+	${
+		soft
+			? `
+	let depth = textureLoad(sceneDepth, vec2i(in.position.xy), 0);
+	let fade = u[${Slot.Simulation}];
+	let scale = select(1.0, fade.w - depth, fade.w > 0.0);
+	let gap = (depth - in.position.z) * fade.x / max(scale * in.position.w, 1e-12);
+	if (depth < 1.0) { result.a *= clamp(gap, 0.0, 1.0); }`
+			: ''
+	}
+	${shadow ? 'result = vec4f(result.rgb * visibility(in.world, vec3f(0.0), 1.0), result.a);' : ''}
+	${fog ? 'result = vec4f(applyFog(result.rgb, in.world), result.a);' : ''}
+	return result;
 }`;
+};

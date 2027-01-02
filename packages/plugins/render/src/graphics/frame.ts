@@ -203,6 +203,8 @@ export interface Frame {
 }
 
 export interface ViewFrame {
+	/** Camera projection before multiplying by the view matrix. Soft particles invert its depth terms. */
+	readonly projection?: Float32Array;
 	readonly particleCamera?: Float32Array;
 	readonly layers?: number;
 	readonly planes?: Float32Array;

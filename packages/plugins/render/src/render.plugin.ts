@@ -11,7 +11,12 @@ import {
 	type Plugin,
 	type System
 } from '@dark-star/ecs';
-import { ParticleBurst2, ParticleBurst3 } from '@dark-star/graphics';
+import {
+	DirectionalParticleBurst2,
+	DirectionalParticleBurst3,
+	ParticleBurst2,
+	ParticleBurst3
+} from '@dark-star/graphics';
 import { FrustumQueryBatch3 } from '@dark-star/spatial';
 import { Position2, Rotation2, Scale2 } from '@dark-star/transforms2';
 import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
@@ -288,9 +293,26 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 				emitters3,
 				hiddenEmitters,
 				write(ParticleBurst2),
-				write(ParticleBurst3)
+				write(ParticleBurst3),
+				write(DirectionalParticleBurst2),
+				write(DirectionalParticleBurst3)
 			],
-			(renderer, _assets, work, cameras, rows, time, settings, flat, spatial, hidden, bursts2, bursts3) => {
+			(
+				renderer,
+				_assets,
+				work,
+				cameras,
+				rows,
+				time,
+				settings,
+				flat,
+				spatial,
+				hidden,
+				bursts2,
+				bursts3,
+				directional2,
+				directional3
+			) => {
 				renderer.particles.update(
 					time.elapsedSeconds,
 					time.deltaSeconds,
@@ -299,7 +321,9 @@ export const Render = (options: RenderOptions = {}): RenderPlugin => {
 					spatial,
 					hidden,
 					bursts2,
-					bursts3
+					bursts3,
+					directional2,
+					directional3
 				);
 				renderer.draw(work, cameras, rows, time.elapsedSeconds);
 			}

@@ -629,6 +629,9 @@ class WebGlBackend implements GraphicsBackend {
 			gl.disable(gl.BLEND);
 		}
 		if (this.#particles?.hasSpatial) {
+			if (this.#particles.hasSoft) {
+				this.#particles.captureDepth(this.#framebuffer, this.#width, this.#height);
+			}
 			this.#setCullBack(false);
 			gl.enable(gl.BLEND);
 			gl.depthMask(false);

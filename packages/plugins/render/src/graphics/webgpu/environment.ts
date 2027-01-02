@@ -3,7 +3,7 @@ import { FogMode } from '@dark-star/graphics';
 import { loopCount, type ViewFeatures } from '../view-features';
 
 /** Linear ambient illumination and view-space attenuation shared by all WGSL materials. */
-export const environmentShader = (features?: ViewFeatures) => /* wgsl */ `
+export const environmentShader = (features?: ViewFeatures, additive = false) => /* wgsl */ `
 	fn elevation(value: vec3f) -> f32 {
 		return ${features ? (features.zUp ? 'value.z' : 'value.y') : 'select(value.y, value.z, view.cameraRay.w != 0.0)'};
 	}
@@ -83,13 +83,13 @@ export const environmentShader = (features?: ViewFeatures) => /* wgsl */ `
 		for (var i = 0; i < layers; i++) {
 			let layer = view.fogLayers[i];
 			let opacity = fogOpacity(layer, distanceToEye, elevation(world), elevation(direction));
-			result += (layer.color.rgb - color) * (opacity * layer.color.w);
+			result += ${additive ? '-color' : '(layer.color.rgb - color)'} * (opacity * layer.color.w);
 		}
 
 		for (var i = volumes - 1; i >= 0; i--) {
 			let volume = view.fogVolumes[i];
 			let span = mistLength(volume, world - ray, direction, distanceToEye);
-			result = mix(volume.color.rgb, result, exp(-span * volume.color.a));
+			result = ${additive ? 'result * exp(-span * volume.color.a)' : 'mix(volume.color.rgb, result, exp(-span * volume.color.a))'};
 		}
 		return result;
 	}

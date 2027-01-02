@@ -26,7 +26,8 @@ export const mipShader = `
 	}
 `;
 
-const uniforms = `
+/** @internal Bind the scene's existing camera buffer at the group used by the active pipeline. */
+export const viewUniforms = (group: number) => `
 	struct FogLayer {
 		color: vec4f,
 		curve: vec4f,
@@ -62,6 +63,15 @@ const uniforms = `
 		localLights: array<LocalLight, ${MAX_LOCAL_LIGHTS}>
 	}
 
+	@group(${group}) @binding(0) var<uniform> view: View;
+
+	fn rotate(q: vec4f, p: vec3f) -> vec3f {
+		let t = 2.0 * cross(q.xyz, p);
+		return p + q.w * t + cross(q.xyz, t);
+	}
+`;
+
+const uniforms = `${viewUniforms(0)}
 	struct Draw {
 		node: mat4x4f,
 		nodeNormal: mat4x4f,
@@ -73,13 +83,7 @@ const uniforms = `
 		flags: vec4f
 	}
 
-	@group(0) @binding(0) var<uniform> view: View;
-	@group(1) @binding(0) var<uniform> draw: Draw;
-
-	fn rotate(q: vec4f, p: vec3f) -> vec3f {
-		let t = 2.0 * cross(q.xyz, p);
-		return p + q.w * t + cross(q.xyz, t);
-	}
+		@group(1) @binding(0) var<uniform> draw: Draw;
 `;
 
 /** Binding after the material uniform and five texture/sampler pairs. */
@@ -143,7 +147,8 @@ const cascadeIndex = (count: number): string => {
 	return index;
 };
 
-const shadows = (features?: ViewFeatures) => {
+/** @internal Generate the cascade, filter and transition logic shared by every directional shadow receiver. */
+export const shadows = (features?: ViewFeatures) => {
 	const cascades = features?.cascades ?? 4;
 	const filter = features ? features.filter + '.0' : 'params.w';
 

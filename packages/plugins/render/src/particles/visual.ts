@@ -27,10 +27,13 @@ export interface ParticleProgram {
 	readonly surfaces: readonly ParticleSurface[];
 	readonly stateful: boolean;
 	readonly radius: number;
+	readonly oriented: boolean;
 }
 
 /** @internal Expiry of the asset cancels all remaining emissions that reference its dependencies. */
 export interface ParticleEffect {
+	readonly period: number;
+	readonly distance: boolean;
 	readonly programs: readonly ParticleProgram[];
 	released: boolean;
 }
@@ -101,7 +104,8 @@ export const prepareEffect = (
 			const { min, max } = model.bounds;
 			extent = Math.hypot(...max.map((v, i) => Math.max(Math.abs(min[i]), Math.abs(v))));
 		}
-		const size = Math.max(...layer.size.map((key) => key.value));
+		const size =
+			Math.max(...layer.size.map((key) => key.value)) * layer.sizeRange.max * layer.sizeScale.max;
 		const life = layer.lifetime.max;
 		const velocity = Math.hypot(...layer.velocity.map((v) => Math.max(Math.abs(v.min), Math.abs(v.max))));
 		const speed = Math.max(Math.abs(layer.speed.min), Math.abs(layer.speed.max));
@@ -110,9 +114,16 @@ export const prepareEffect = (
 			Math.sqrt(3) * Math.abs(layer.turbulence.strength) +
 			Math.abs(layer.attractor.strength) / (2 * layer.attractor.softening);
 		const { x, y, z } = layer.shape;
-		const radius = Math.hypot(x, y, z) + (velocity + speed + force * life) * life + size * extent;
+		const travelSpeed = velocity + speed + force * life;
+		const stretch = sprite ? layer.stretch * Math.max(sprite.pivotY, 1 - sprite.pivotY) : 0;
+		const radius = Math.hypot(x, y, z) + travelSpeed * (life + stretch) + size * extent;
 		const stateful = !!(layer.drag || layer.turbulence.strength || layer.attractor.strength);
-		return { layer, surfaces, stateful, radius };
+		return { layer, surfaces, stateful, radius, oriented: !!(layer.alignment || layer.stretch) };
 	});
-	return { programs, released: false };
+	return {
+		programs,
+		period: asset.period,
+		distance: asset.layers.some((layer) => layer.perDistance),
+		released: false
+	};
 };

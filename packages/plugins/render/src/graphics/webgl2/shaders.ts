@@ -6,7 +6,8 @@ import type { ViewFeatures } from '../view-features';
 import { environmentShader } from './environment';
 import { lightingShader } from './lighting';
 
-const glUniforms = `
+/** @internal The same camera buffer supplies mesh and particle fragments. */
+export const glViewUniforms = `
 	struct FogLayer {
 		vec4 color;
 		vec4 curve;
@@ -42,6 +43,10 @@ const glUniforms = `
 		LocalLight localLights[${MAX_LOCAL_LIGHTS}];
 	};
 
+`;
+
+const glUniforms = `
+	${glViewUniforms}
 	layout(std140) uniform Draw {
 		mat4 node;
 		mat4 nodeNormal;
@@ -236,15 +241,12 @@ const cascadeIndex = (count: number): string => {
 	return index;
 };
 
-const glFragment = (features?: ViewFeatures) => {
+/** @internal Generate the cascade, filter and transition logic shared by every directional shadow receiver. */
+export const glShadows = (features?: ViewFeatures) => {
 	const cascades = features?.cascades ?? 4;
 	const filter = features ? features.filter + '.0' : 'params.w';
 
 	return `
-	${environmentShader(features)}
-	in vec3 vWorld;
-#if RECEIVE_SHADOW
-	in float vReceives;
 	layout(std140) uniform Shadows {
 		mat4 sunMatrix[4];
 		vec4 splits;
@@ -293,7 +295,7 @@ const glFragment = (features?: ViewFeatures) => {
 		return mix(filterDepth(layer, coord, base), wide, spread);
 	}
 
-	float visibility(vec3 n) {
+	float visibility(vec3 vWorld, vec3 n, float vReceives) {
 		float depth = dot(vWorld - eye.xyz, cameraRay.xyz);
 		if (vReceives < 0.5 || depth >= splits.w) {
 			return 1.0;
@@ -317,6 +319,15 @@ const glFragment = (features?: ViewFeatures) => {
 		}
 		return mix(current, nextVisibility, smoothstep(start, endDepth, depth));
 	}
+`;
+};
+
+const glFragment = (features?: ViewFeatures) => `
+	${environmentShader(features)}
+	in vec3 vWorld;
+#if RECEIVE_SHADOW
+	in float vReceives;
+	${glShadows(features)}
 #endif
 #if !UNLIT
 	${lightingShader}
@@ -414,7 +425,7 @@ const glFragment = (features?: ViewFeatures) => {
 		if (${features?.sun ?? 'light.w > 0.0'}) {
 			direct = directLight(s, light.xyz, radiance.rgb);
 #if RECEIVE_SHADOW
-			direct *= visibility(receiverNormal);
+			direct *= visibility(vWorld, receiverNormal, vReceives);
 #endif
 		}
 		if (${features?.additional ?? 'light.w > 1.0 || radiance.w > 0.0'}) {
@@ -430,7 +441,6 @@ const glFragment = (features?: ViewFeatures) => {
 #endif
 	}
 `;
-};
 
 const textureDefines = ['BASE', 'METAL', 'NORMAL', 'OCCLUSION', 'EMISSIVE'] as const;
 

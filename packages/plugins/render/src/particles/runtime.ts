@@ -6,6 +6,8 @@ import {
 	ParticleSpace,
 	RenderLayers,
 	Tint,
+	type DirectionalParticleBurst2,
+	type DirectionalParticleBurst3,
 	type ParticleBurst2,
 	type ParticleBurst3
 } from '@dark-star/graphics';
@@ -14,12 +16,14 @@ import { Position3, Rotation3, Scale3 } from '@dark-star/transforms3';
 
 import { compose } from '../matrix';
 
-import { ALL_LAYERS, Origin, ParticlePage } from './page';
+import { BurstQueue } from './bursts';
+import { ALL_LAYERS, Emitter, type Origin } from './emission';
+import { MAX_PAGE_CAPACITY, ParticlePage } from './page';
+import { RibbonBatch } from './ribbons';
 import type { ParticleSettings } from './settings';
 import type { ParticleEffect, ParticleProgram } from './visual';
 
 const INITIAL_CAPACITY = 128;
-const MAX_CAPACITY = 65_536;
 const IDLE_SECONDS = 2;
 const FLAT_KEY = ALL_LAYERS + 1;
 
@@ -53,25 +57,10 @@ export const emitters3 = query()
 
 export const hiddenEmitters = query().with(ParticleEmitter, Hidden).select(Entity);
 
-/** Fractional births and previous emission state belong to an entity generation. */
-class Emitter extends Origin {
-	public readonly carry: Float64Array;
-	public active = false;
-	public seen = 0;
-
-	public constructor(
-		public readonly id: EntityId,
-		public readonly effect: ParticleEffect,
-		public readonly flat: boolean
-	) {
-		super();
-		this.carry = new Float64Array(effect.programs.length);
-	}
-}
-
-/** World layers share a submission across sources. Local layers bind the current owner transform. */
-class Batch {
+/** @internal World layers share a submission across sources. Local layers bind the current owner transform. */
+export class Batch implements Disposable {
 	public readonly pages: ParticlePage[] = [];
+	public readonly ribbons?: RibbonBatch;
 	public idle = 0;
 	#tail?: ParticlePage;
 
@@ -80,38 +69,57 @@ class Batch {
 		public readonly program: ParticleProgram,
 		public readonly flat: boolean,
 		public readonly key: number | Emitter
-	) {}
+	) {
+		if (program.layer.minDistance && typeof key === 'number') {
+			this.ribbons = new RibbonBatch(this, key >>> 0);
+		}
+	}
+
+	/** Reserve a contiguous suffix, reusing drained GPU storage across emitters. */
+	public acquire(count: number, mask: number): ParticlePage {
+		let page = this.#tail;
+		if (!page || page.end === page.capacity) {
+			const capacity = Math.min(
+				MAX_PAGE_CAPACITY,
+				Math.max(INITIAL_CAPACITY, count, (page?.capacity ?? 0) * 2)
+			);
+			page = undefined;
+			for (let i = 0, length = this.pages.length; i < length; i++) {
+				if (!this.pages[i].end) {
+					page = this.pages[i];
+					break;
+				}
+			}
+			if (!page) {
+				page = new ParticlePage(
+					this.program,
+					capacity,
+					this.flat,
+					typeof this.key === 'number' ? undefined : this.key
+				);
+				page.mask = mask;
+				this.pages.push(page);
+			}
+			this.#tail = page;
+		}
+		return page;
+	}
+
+	public [Symbol.dispose](): void {
+		for (const page of this.pages) {
+			page.storage?.[Symbol.dispose]();
+		}
+		this.ribbons?.[Symbol.dispose]();
+	}
 
 	public append(now: number, count: number, origin: Origin): void {
 		this.idle = 0;
+		let offset = 0;
 		while (count > 0) {
-			let page = this.#tail;
-			if (!page || page.end === page.capacity) {
-				const capacity = Math.min(
-					MAX_CAPACITY,
-					Math.max(INITIAL_CAPACITY, count, (page?.capacity ?? 0) * 2)
-				);
-				page = undefined;
-				for (let i = 0, length = this.pages.length; i < length; i++) {
-					if (!this.pages[i].end) {
-						page = this.pages[i];
-						break;
-					}
-				}
-				if (!page) {
-					page = new ParticlePage(
-						this.program,
-						capacity,
-						this.flat,
-						typeof this.key === 'number' ? undefined : this.key
-					);
-					page.mask = origin.mask;
-					this.pages.push(page);
-				}
-				this.#tail = page;
-			}
+			const page = this.acquire(count, origin.mask);
 			const births = Math.min(count, page.capacity - page.end);
-			page.append(now, births, origin);
+			page.append(now, births, origin, offset);
+			offset += births;
 			count -= births;
 		}
 	}
@@ -127,21 +135,25 @@ class Batch {
  */
 export class ParticleRuntime implements Disposable {
 	public readonly pages: ParticlePage[] = [];
+	/** Allows WebGPU to bypass the entire sort preparation pass for submission-order effects. */
+	public hasSorted = false;
 	public count = 0;
 	public now = 0;
 	public delta = 0;
 
 	readonly #emitters = new Map<EntityId, Emitter>();
 	readonly #effects: AssetStore<ParticleEffect>;
-	readonly #origin = new Origin();
+	readonly #bursts: BurstQueue;
 	readonly #batches = new Map<ParticleProgram, Map<number | Emitter, Batch>>();
 	#tick = 0;
 	#limit = 0;
 	#scale = 1;
 	#pausedSeconds = 0;
+	#paused = false;
 
 	public constructor(effects: AssetStore<ParticleEffect>) {
 		this.#effects = effects;
+		this.#bursts = new BurstQueue(effects, this.#append.bind(this));
 	}
 
 	/** Consume published events once, even when effects are disabled or still loading. */
@@ -153,8 +165,11 @@ export class ParticleRuntime implements Disposable {
 		rows3: ReturnType<typeof emitters3.resolve>,
 		hidden: ReturnType<typeof hiddenEmitters.resolve>,
 		bursts2: ReturnType<typeof ParticleBurst2.resolve>,
-		bursts3: ReturnType<typeof ParticleBurst3.resolve>
+		bursts3: ReturnType<typeof ParticleBurst3.resolve>,
+		directional2: ReturnType<typeof DirectionalParticleBurst2.resolve>,
+		directional3: ReturnType<typeof DirectionalParticleBurst3.resolve>
 	): void {
+		this.#paused = settings.paused;
 		if (settings.paused) {
 			this.#pausedSeconds += delta;
 		}
@@ -170,21 +185,42 @@ export class ParticleRuntime implements Disposable {
 			this.#collect3(rows3);
 			this.#collect2(rows2);
 			this.#sweep(hidden);
-			if (this.#scale && this.count < this.#limit) {
-				this.#events(bursts2, bursts3);
+			if (!this.#paused) {
+				this.#bursts.update(
+					this.now,
+					this.#scale,
+					this.#limit,
+					bursts2,
+					bursts3,
+					directional2,
+					directional3
+				);
 			}
 
 			let active = 0;
+			let sorted = false;
 			for (const groups of this.#batches.values()) {
 				for (const batch of groups.values()) {
 					for (const page of batch.pages) {
 						if (page.end) {
 							this.pages[active++] = page;
+							sorted ||= page.sorted;
+						}
+					}
+					if (batch.ribbons) {
+						if (!this.#paused) {
+							batch.ribbons.pack(this.now);
+						}
+						for (const page of batch.ribbons.pages) {
+							if (page.end) {
+								this.pages[active++] = page;
+							}
 						}
 					}
 				}
 			}
 			this.pages.length = active;
+			this.hasSorted = sorted;
 		}
 		if (bursts2.count) {
 			bursts2.clear();
@@ -192,25 +228,31 @@ export class ParticleRuntime implements Disposable {
 		if (bursts3.count) {
 			bursts3.clear();
 		}
+		if (directional2.count) {
+			directional2.clear();
+		}
+		if (directional3.count) {
+			directional3.clear();
+		}
 	}
 
 	public [Symbol.dispose](): void {
 		for (const groups of this.#batches.values()) {
 			for (const batch of groups.values()) {
-				for (const page of batch.pages) {
-					page.storage?.[Symbol.dispose]();
-				}
+				batch[Symbol.dispose]();
 			}
 		}
 		this.pages.length = this.count = 0;
+		this.hasSorted = false;
 		this.#batches.clear();
 		this.#emitters.clear();
+		this.#bursts.clear();
 	}
 
 	#collect3(rows3: ReturnType<typeof emitters3.resolve>): void {
 		for (const [count, ids, positions, emitters, rotations, scales, tints, layers] of rows3) {
 			const { x: positionsX, y: positionsY, z: positionsZ } = positions;
-			const { effect, emitting, rateScale } = emitters;
+			const { effect, emitting, rateScale, seed, motionRevision } = emitters;
 			const rotationsX = rotations?.x;
 			const rotationsY = rotations?.y;
 			const rotationsZ = rotations?.z;
@@ -247,8 +289,23 @@ export class ParticleRuntime implements Disposable {
 				);
 				owner.scale = Math.max(Math.abs(sx), Math.abs(sy), Math.abs(sz));
 				owner.mask = masks?.[i] ?? ALL_LAYERS;
-				owner.setTint(tintsR?.[i] ?? 1, tintsG?.[i] ?? 1, tintsB?.[i] ?? 1, tintsA?.[i] ?? 1);
-				this.#emit(owner, !!emitting[i], rateScale[i]);
+				owner.setTint(
+					tintsR?.[i] ?? 1,
+					tintsG?.[i] ?? 1,
+					tintsB?.[i] ?? 1,
+					tintsA?.[i] ?? 1
+				);
+				if (
+					owner.advance(
+						!!emitting[i],
+						seed[i],
+						motionRevision[i],
+						this.delta,
+						this.#paused
+					)
+				) {
+					this.#emit(owner, rateScale[i]);
+				}
 			}
 		}
 	}
@@ -256,7 +313,7 @@ export class ParticleRuntime implements Disposable {
 	#collect2(rows2: ReturnType<typeof emitters2.resolve>): void {
 		for (const [count, ids, positions, emitters, rotations, scales, tints, layers] of rows2) {
 			const { x: positionsX, y: positionsY } = positions;
-			const { effect, emitting, rateScale } = emitters;
+			const { effect, emitting, rateScale, seed, motionRevision } = emitters;
 			const rotationsRadians = rotations?.radians;
 			const scalesX = scales?.x;
 			const scalesY = scales?.y;
@@ -289,8 +346,23 @@ export class ParticleRuntime implements Disposable {
 				owner.angle = angle;
 				owner.scale = Math.max(Math.abs(sx), Math.abs(sy));
 				owner.mask = masks?.[i] ?? ALL_LAYERS;
-				owner.setTint(tintsR?.[i] ?? 1, tintsG?.[i] ?? 1, tintsB?.[i] ?? 1, tintsA?.[i] ?? 1);
-				this.#emit(owner, !!emitting[i], rateScale[i]);
+				owner.setTint(
+					tintsR?.[i] ?? 1,
+					tintsG?.[i] ?? 1,
+					tintsB?.[i] ?? 1,
+					tintsA?.[i] ?? 1
+				);
+				if (
+					owner.advance(
+						!!emitting[i],
+						seed[i],
+						motionRevision[i],
+						this.delta,
+						this.#paused
+					)
+				) {
+					this.#emit(owner, rateScale[i]);
+				}
 			}
 		}
 	}
@@ -314,48 +386,25 @@ export class ParticleRuntime implements Disposable {
 		}
 	}
 
-	#events(
-		bursts2: ReturnType<typeof ParticleBurst2.resolve>,
-		bursts3: ReturnType<typeof ParticleBurst3.resolve>
-	): void {
-		if (bursts2.count) {
-			for (const [count, events] of bursts2) {
-				const { effect, x, y } = events;
-				for (let i = 0; i < count; i++) {
-					if (this.count >= this.#limit) {
-						return;
-					}
-					this.#burst(Number(effect[i]), true, Number(x[i]), Number(y[i]), 0);
-				}
-			}
-		}
-		if (bursts3.count) {
-			for (const [count, events] of bursts3) {
-				const { effect, x, y, z } = events;
-				for (let i = 0; i < count; i++) {
-					if (this.count >= this.#limit) {
-						return;
-					}
-					this.#burst(Number(effect[i]), false, Number(x[i]), Number(y[i]), Number(z[i]));
-				}
-			}
-		}
-	}
-
 	#retire(): void {
 		for (const [program, groups] of this.#batches) {
 			for (const batch of groups.values()) {
 				let occupied = 0;
+				if (batch.ribbons) {
+					this.count -= batch.ribbons.retire(this.now);
+					occupied = batch.ribbons.count;
+				}
 				for (const page of batch.pages) {
 					this.count -= page.retire(this.now);
 					occupied += page.end - page.first;
 				}
-				if (!batch.effect.released && (occupied || (batch.idle += this.delta) < IDLE_SECONDS)) {
+				if (
+					!batch.effect.released &&
+					(occupied || (batch.idle += this.delta) < IDLE_SECONDS)
+				) {
 					continue;
 				}
-				for (const page of batch.pages) {
-					page.storage?.[Symbol.dispose]();
-				}
+				batch[Symbol.dispose]();
 				this.count -= occupied;
 				groups.delete(batch.key);
 			}
@@ -376,46 +425,31 @@ export class ParticleRuntime implements Disposable {
 			this.#emitters.set(id, owner);
 		}
 		owner.seen = this.#tick;
-		owner.hidden = false;
 		return owner;
 	}
 
-	#emit(owner: Emitter, active: boolean, rate: number): void {
-		if (active) {
-			const programs = owner.effect.programs;
-			for (let i = 0, length = programs.length; i < length; i++) {
-				const program = programs[i];
-				const { layer } = program;
-				const n = layer.rate
-					? owner.carry[i] + layer.rate * this.delta * Math.max(0, rate) * this.#scale
-					: owner.active
-						? 0
-						: Math.round(layer.count * this.#scale);
-				const births = Math.floor(n);
-				owner.carry[i] = n - births;
-				if (births > 0) {
-					this.#append(owner.effect, program, owner.flat, births, owner);
-				}
-			}
-		}
-		owner.active = active;
-	}
-
-	#burst(asset: number, flat: boolean, x: number, y: number, z: number): void {
-		const effect = this.#effects.get(asset);
-		if (!effect || effect.released) {
-			return;
-		}
-		const origin = this.#origin;
-		origin.matrix[12] = x;
-		origin.matrix[13] = y;
-		origin.matrix[14] = z;
-		const programs = effect.programs;
+	#emit(owner: Emitter, rate: number): void {
+		const programs = owner.effect.programs;
 		for (let i = 0, length = programs.length; i < length; i++) {
-			const program = programs[i];
-			const count = Math.round(program.layer.count * this.#scale);
-			if (count > 0) {
-				this.#append(effect, program, flat, count, origin);
+			const spacing = programs[i].layer.minDistance;
+			if (spacing) {
+				const density = rate * this.#scale;
+				if (density > 0 && Number.isFinite(density) && owner.connected) {
+					const batch = this.#batch(owner.effect, programs[i], owner.flat, owner);
+					this.count += batch.ribbons!.trace(
+						owner,
+						this.now,
+						this.delta,
+						spacing / density,
+						this.#limit - this.count
+					);
+					batch.idle = 0;
+				}
+				continue;
+			}
+			const births = owner.schedule(i, Math.max(0, rate), this.#scale);
+			if (births > 0) {
+				this.#append(owner.effect, programs[i], owner.flat, births, owner);
 			}
 		}
 	}
@@ -431,6 +465,11 @@ export class ParticleRuntime implements Disposable {
 		if (!(count > 0)) {
 			return;
 		}
+		this.#batch(effect, program, flat, origin).append(this.now, count, origin);
+		this.count += count;
+	}
+
+	#batch(effect: ParticleEffect, program: ParticleProgram, flat: boolean, origin: Origin): Batch {
 		let groups = this.#batches.get(program);
 		if (!groups) {
 			groups = new Map();
@@ -445,7 +484,6 @@ export class ParticleRuntime implements Disposable {
 			batch = new Batch(effect, program, flat, key);
 			groups.set(key, batch);
 		}
-		batch.append(this.now, count, origin);
-		this.count += count;
+		return batch;
 	}
 }

@@ -1,3 +1,6 @@
+/** @internal Visibility flags used by render pipeline bindings. */
+export const ShaderStage = { Vertex: 1, Fragment: 2, Compute: 4 } as const;
+
 // Browser TypeScript libraries can omit WebGPU. These interfaces describe the
 // portion the backend uses without imposing an ambient type on consumers.
 export type GpuBuffer = {
@@ -49,7 +52,11 @@ export type GpuBundleEncoder = GpuDrawEncoder & { finish(): object };
 export type GpuDevice = {
 	lost: Promise<unknown>;
 	features: ReadonlySet<string>;
-	limits: { readonly maxBufferSize: number; readonly maxTextureDimension2D: number };
+	limits: {
+		readonly maxBufferSize: number;
+		readonly maxTextureDimension2D: number;
+		readonly maxStorageBufferBindingSize: number;
+	};
 	queue: {
 		writeBuffer(
 			buffer: GpuBuffer,

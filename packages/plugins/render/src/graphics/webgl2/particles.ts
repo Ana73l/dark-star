@@ -1,14 +1,19 @@
 import { assert } from '@dark-star/ecs';
-import { ParticleBlend } from '@dark-star/graphics';
 
+import { ParticleFeature as Feature, particleFeatures } from '../../particles/features';
+import { advanceOrdered, ParticleOrder } from '../../particles/order';
 import { PARTICLE_BYTES, PARTICLE_FLOATS, type ParticlePage } from '../../particles/page';
 import { PageStorage, ParticlePass, type ParticleGeometry } from '../../particles/pass';
 import type { ParticleRuntime } from '../../particles/runtime';
 import { PARTICLE_VERTEX_FLOATS, type ParticleSurface } from '../../particles/visual';
+import type { ViewFrame } from '../frame';
 import { SpriteTextures, type TextureStorage } from '../texture-storage';
 
 import { discardFragment, particleFragment, particleMotion, particleVertex } from './particle-shaders';
+import { SHADOW_BINDING, SHADOW_UNIT } from './shadow-map';
 
+// Material slots, the shadow array and the bone texture occupy units 0 through 6.
+const DEPTH_UNIT = 7;
 const MESH_BYTES = PARTICLE_VERTEX_FLOATS * Float32Array.BYTES_PER_ELEMENT;
 const INSTANCE_ATTRIBUTES = 4;
 const MESH_ATTRIBUTES = 3;
@@ -25,7 +30,7 @@ type Link = (
 	outputs?: string[]
 ) => WebGLProgram;
 
-/** WebGL2 retains all particle records on the device. Only layers with stateful forces need two buffers. */
+/** WebGL2 streams births to device buffers. Ordered 3D layers replace their visible interval for each view. */
 export class GlParticles extends ParticlePass<WebGLBuffer, WebGL2RenderingContext> implements Disposable {
 	public simulated = false;
 	public readonly textures: SpriteTextures<WebGLTexture>;
@@ -37,8 +42,13 @@ export class GlParticles extends ParticlePass<WebGLBuffer, WebGL2RenderingContex
 	readonly #mesh: WebGLVertexArrayObject;
 	readonly #sampler: WebGLSampler;
 	readonly #back = new WeakMap<ParticlePage, WebGLBuffer>();
+	#depth?: WebGLTexture;
+	#target?: WebGLFramebuffer;
+	#width = 0;
+	#height = 0;
 	#motion?: Program;
 	#feedback?: WebGLVertexArrayObject;
+	#order?: ParticleOrder;
 
 	public constructor(
 		gl: WebGL2RenderingContext,
@@ -66,7 +76,7 @@ export class GlParticles extends ParticlePass<WebGLBuffer, WebGL2RenderingContex
 	public prepare(runtime?: ParticleRuntime): void {
 		this.simulated = false;
 		this.runtime = runtime;
-		this.hasFlat = this.hasSpatial = false;
+		this.hasFlat = this.hasSpatial = this.hasSoft = false;
 		if (!runtime) {
 			return;
 		}
@@ -74,9 +84,10 @@ export class GlParticles extends ParticlePass<WebGLBuffer, WebGL2RenderingContex
 		for (const page of runtime.pages) {
 			this.hasFlat ||= page.flat;
 			this.hasSpatial ||= !page.flat;
+			this.hasSoft ||= !page.flat && !!page.program.layer.softDistance;
 			if (!page.storage) {
 				const instances = this.#buffer(page.capacity);
-				if (page.program.stateful) {
+				if (page.program.stateful && !page.sorted) {
 					this.#back.set(page, this.#buffer(page.capacity));
 				}
 				page.storage = new PageStorage(instances, this.geometry, page.program.surfaces, (buffer) => {
@@ -87,10 +98,13 @@ export class GlParticles extends ParticlePass<WebGLBuffer, WebGL2RenderingContex
 					}
 				});
 			}
-			const storage = page.storage as PageStorage<WebGLBuffer>;
-			if (page.program.stateful && page.uploaded > page.first && runtime.delta > 0) {
-				this.#advance(page, storage, runtime);
+			if (page.sorted) {
+				if (page.program.stateful && runtime.delta > 0) {
+					advanceOrdered(page, runtime);
+				}
+				continue;
 			}
+			const storage = page.storage as PageStorage<WebGLBuffer>;
 			if (page.uploaded < page.end) {
 				gl.bindBuffer(gl.ARRAY_BUFFER, storage.instances);
 				gl.bufferSubData(
@@ -102,11 +116,48 @@ export class GlParticles extends ParticlePass<WebGLBuffer, WebGL2RenderingContex
 				);
 				page.uploaded = page.end;
 			}
+			if (page.program.stateful && page.uploaded > page.first && runtime.delta > 0) {
+				this.#advance(page, storage, runtime);
+			}
 		}
 		if (this.simulated) {
 			gl.disable(gl.RASTERIZER_DISCARD);
 			gl.bindVertexArray(null);
 		}
+	}
+
+	/** Snapshot the current viewport so soft fragments can sample depth without a framebuffer feedback loop. */
+	public captureDepth(source: WebGLFramebuffer, width: number, height: number): void {
+		const gl = this.#gl;
+		this.#depth ??= gl.createTexture();
+		this.#target ??= gl.createFramebuffer();
+		assert(this.#depth && this.#target, 'Could not allocate particle depth storage');
+		gl.activeTexture(gl.TEXTURE0 + DEPTH_UNIT);
+		gl.bindTexture(gl.TEXTURE_2D, this.#depth);
+		gl.bindSampler(DEPTH_UNIT, null);
+		gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, this.#target);
+		if (width !== this.#width || height !== this.#height) {
+			this.#width = width;
+			this.#height = height;
+			gl.texImage2D(
+				gl.TEXTURE_2D,
+				0,
+				gl.DEPTH_COMPONENT24,
+				width,
+				height,
+				0,
+				gl.DEPTH_COMPONENT,
+				gl.UNSIGNED_INT,
+				null
+			);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+			gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+			gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.#depth, 0);
+			gl.drawBuffers([gl.NONE]);
+		}
+		gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+		gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, source);
+		gl.activeTexture(gl.TEXTURE0);
 	}
 
 	public [Symbol.dispose](): void {
@@ -123,7 +174,33 @@ export class GlParticles extends ParticlePass<WebGLBuffer, WebGL2RenderingContex
 		gl.deleteVertexArray(this.#quad);
 		gl.deleteVertexArray(this.#mesh);
 		gl.deleteSampler(this.#sampler);
+		gl.deleteTexture(this.#depth ?? null);
+		gl.deleteFramebuffer(this.#target ?? null);
 		this.textures[Symbol.dispose]();
+	}
+
+	protected drawOrdered(
+		gl: WebGL2RenderingContext,
+		view: ViewFrame,
+		runtime: ParticleRuntime,
+		start: number,
+		end: number
+	): void {
+		const order = (this.#order ??= new ParticleOrder());
+		const pages = runtime.pages;
+		const total = order.sort(pages, start, end, view, runtime.now);
+		let base = 0;
+		for (let i = start; base < total; i++) {
+			const page = pages[i];
+			const count = Math.min(page.capacity, total - base);
+			const records = order.gather(pages, base, count, runtime.now);
+			const storage = page.storage as PageStorage<WebGLBuffer>;
+			gl.bindBuffer(gl.ARRAY_BUFFER, storage.instances);
+			gl.bufferSubData(gl.ARRAY_BUFFER, 0, records, 0, count * PARTICLE_FLOATS);
+			this.uniforms.layer(page, runtime);
+			this.submitPage(gl, page, storage.instances, 0, count);
+			base += count;
+		}
 	}
 
 	protected createGeometry(
@@ -161,6 +238,8 @@ export class GlParticles extends ParticlePass<WebGLBuffer, WebGL2RenderingContex
 		gl: WebGL2RenderingContext,
 		page: ParticlePage,
 		instances: WebGLBuffer,
+		first: number,
+		count: number,
 		surface: ParticleSurface,
 		mesh?: ParticleGeometry<WebGLBuffer>
 	): void {
@@ -168,20 +247,28 @@ export class GlParticles extends ParticlePass<WebGLBuffer, WebGL2RenderingContex
 		if (surface.texture && !texture) {
 			return;
 		}
-		const key = Number(!!mesh) * 2 + Number(!!texture);
+		const key = particleFeatures(page, this.camera, !!mesh, !!texture);
 		let slot = this.#programs[key];
 		if (!slot) {
-			const program = this.#link(gl, particleVertex(!!mesh), particleFragment(!!texture));
+			const program = this.#link(gl, particleVertex(key), particleFragment(key));
+			gl.useProgram(program);
+			if (key & Feature.Shadow) {
+				gl.uniformBlockBinding(program, gl.getUniformBlockIndex(program, 'Shadows'), SHADOW_BINDING);
+				gl.uniform1i(gl.getUniformLocation(program, 'shadowMaps'), SHADOW_UNIT);
+			}
+			if (key & Feature.Soft) {
+				gl.uniform1i(gl.getUniformLocation(program, 'sceneDepth'), DEPTH_UNIT);
+			}
 			slot = this.#programs[key] = { program, uniforms: gl.getUniformLocation(program, 'u[0]') };
 		}
 		gl.useProgram(slot.program);
-		gl.uniform4fv(slot.uniforms, this.uniforms.data);
+		gl.uniform4fv(slot.uniforms, key & Feature.Gradient ? this.uniforms.data : this.uniforms.base);
 		if (texture) {
 			gl.activeTexture(gl.TEXTURE0);
 			gl.bindTexture(gl.TEXTURE_2D, texture);
 			gl.bindSampler(0, this.#sampler);
 		}
-		const additive = page.program.layer.blend === ParticleBlend.Additive;
+		const additive = key & Feature.Additive;
 		gl.blendFuncSeparate(
 			gl.SRC_ALPHA,
 			additive ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA,
@@ -190,12 +277,11 @@ export class GlParticles extends ParticlePass<WebGLBuffer, WebGL2RenderingContex
 		);
 		gl.bindVertexArray(mesh ? this.#mesh : this.#quad);
 		gl.bindBuffer(gl.ARRAY_BUFFER, instances);
-		const offset = page.first * PARTICLE_BYTES;
+		const offset = first * PARTICLE_BYTES;
 		gl.vertexAttribPointer(0, 4, gl.FLOAT, false, PARTICLE_BYTES, offset);
 		gl.vertexAttribPointer(1, 4, gl.FLOAT, false, PARTICLE_BYTES, offset + 16);
 		gl.vertexAttribPointer(2, 3, gl.FLOAT, false, PARTICLE_BYTES, offset + 32);
 		gl.vertexAttribPointer(3, 4, gl.UNSIGNED_BYTE, true, PARTICLE_BYTES, offset + 44);
-		const count = page.end - page.first;
 		if (!mesh) {
 			gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
 			return;
@@ -249,7 +335,7 @@ export class GlParticles extends ParticlePass<WebGLBuffer, WebGL2RenderingContex
 		const output = this.#back.get(page)!;
 		const count = page.uploaded - page.first;
 		this.uniforms.motion(page, runtime);
-		gl.uniform4fv(this.#motion.uniforms, this.uniforms.data);
+		gl.uniform4fv(this.#motion.uniforms, this.uniforms.simulation);
 		gl.bindBuffer(gl.ARRAY_BUFFER, storage.instances);
 		gl.vertexAttribPointer(0, 4, gl.FLOAT, false, PARTICLE_BYTES, 0);
 		gl.vertexAttribPointer(1, 4, gl.FLOAT, false, PARTICLE_BYTES, 16);

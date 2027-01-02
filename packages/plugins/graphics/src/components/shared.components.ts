@@ -52,13 +52,24 @@ export const Tint = component({ r: f32, g: f32, b: f32, a: f32 }).meta({
  * @remarks
  * The `effect` field references a particle effect in the renderer's asset registry.
  * The effect defines the particle appearance, lifetime, and base emission rate.
- * The `rateScale` field multiplies the base rate. Use `1` for the authored rate and `0` for
- * zero continuous emission. The `emitting` field controls the creation of new particles.
+ * The `rateScale` field multiplies time and distance rates and the density of ribbon samples.
+ * Use `1` for the authored rate and `0` to suppress sampling while still allowing bursts.
+ * The `emitting` field controls the creation of new particles and trail segments.
  * Existing particles continue through their lifetime after emission stops.
- * Starting emission also fires the effect's burst layers once. Attach Position2
- * or Position3 to choose the camera space and set rateScale to one for normal speed.
+ * Starting emission resets the shared timeline. Each burst fires at its delay
+ * once per cycle. Attach Position2 or Position3 to choose the camera space.
+ *
+ * A nonzero `seed` repeats the sequence of random samples on each activation.
+ * Zero chooses a seed automatically. Increment `motionRevision` when teleporting
+ * to start a new movement segment without changing the timeline or random sequence.
  */
-export const ParticleEmitter = component({ effect: u32, rateScale: f32, emitting: bool }).meta({
+export const ParticleEmitter = component({
+	effect: u32,
+	rateScale: f32,
+	emitting: bool,
+	seed: u32,
+	motionRevision: u32
+}).meta({
 	displayName: 'Particle Emitter',
 	name: '@dark-star/graphics/ParticleEmitter',
 	description: 'References a particle effect and controls its emission rate and active state.'
@@ -76,3 +87,33 @@ export const ParticleBurst2 = event({ effect: u32, x: f32, y: f32 });
  * The renderer consumes the stream once per tick across all cameras.
  */
 export const ParticleBurst3 = event({ effect: u32, x: f32, y: f32, z: f32 });
+
+/**
+ * Plays a 2D burst with the emitter's local +Y axis aligned to a direction.
+ *
+ * The renderer normalizes the vector and rotates the emission shape and
+ * initial velocity. A zero direction preserves the authored orientation.
+ */
+export const DirectionalParticleBurst2 = event({
+	effect: u32,
+	x: f32,
+	y: f32,
+	directionX: f32,
+	directionY: f32
+});
+
+/**
+ * Plays a 3D burst oriented along a surface normal or travel direction.
+ *
+ * The renderer rotates local +Y onto the supplied vector, leaving gravity
+ * and other world-space forces unchanged. A zero direction preserves +Y.
+ */
+export const DirectionalParticleBurst3 = event({
+	effect: u32,
+	x: f32,
+	y: f32,
+	z: f32,
+	directionX: f32,
+	directionY: f32,
+	directionZ: f32
+});

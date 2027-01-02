@@ -38,6 +38,19 @@ const puff = texture(new URL('../../assets/vfx/whitePuff02.png', import.meta.url
 const projectile = unlit({ baseColorTexture: glow, color: [1, 0.32, 0.04, 0.98] });
 const roll = range(0, Math.PI * 2);
 
+/** A short, tapered streak marks the shot's path even after the projectile hits. */
+const projectileTrail = particleEffect()
+	.ribbon({
+		sprite: sprite(puff),
+		lifetime: 0.125,
+		minDistance: 1.5,
+		width: overLifetime(0.7, 0),
+		opacity: overLifetime(0.95, 0),
+		color: [1, 0.32, 0.04],
+		blend: ParticleBlend.Additive
+	})
+	.build();
+
 /** Flash immediately, then let smoke rise while the sparks fall back toward the road. */
 const impact = particleEffect()
 	.burst(1, {
@@ -117,6 +130,7 @@ export const loadBattlefieldMeshes = system(
 			turret: towerModel('cannon-1'),
 			creatures: creatureAssets,
 			projectile: mesh().add(quad({ width: 1.6, height: 1.6 }), projectile).build(),
+			projectileTrail,
 			impact,
 			...(battlefield.pads.length > 0 && { pad: unlitModel(createPadMesh()) }),
 			...(grid.enabled && {

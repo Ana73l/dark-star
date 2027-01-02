@@ -32,7 +32,16 @@ import {
 	Mesh,
 	TransformParent3
 } from './components/render3.components';
-import { Hidden, ParticleBurst2, ParticleBurst3, ParticleEmitter, RenderLayers, Tint } from './components/shared.components';
+import {
+	DirectionalParticleBurst2,
+	DirectionalParticleBurst3,
+	Hidden,
+	ParticleBurst2,
+	ParticleBurst3,
+	ParticleEmitter,
+	RenderLayers,
+	Tint
+} from './components/shared.components';
 
 /**
  * Registers the shared components for 2D and 3D rendering.
@@ -62,6 +71,8 @@ export const Graphics = plugin((builder) => {
 		.registerComponent(ParticleEmitter)
 		.registerEvent(ParticleBurst2)
 		.registerEvent(ParticleBurst3)
+		.registerEvent(DirectionalParticleBurst2)
+		.registerEvent(DirectionalParticleBurst3)
 		.registerComponent(Sprite2)
 		.registerComponent(DrawOrder2)
 		.registerComponent(ActiveCamera)
@@ -99,6 +110,5 @@ export const Graphics = plugin((builder) => {
 }).meta({
 	displayName: 'Graphics',
 	name: '@dark-star/graphics/Graphics',
-	description:
-		'Registers shared 2D and 3D rendering components, including lights and environments.'
+	description: 'Registers shared 2D and 3D rendering components, including lights and environments.'
 });

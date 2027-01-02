@@ -54,6 +54,8 @@ Each wave supplies a repeating `creatures` list. For example, `[Creature.Orc, Cr
 
 ## Cannon impacts
 
+The [projectile prefab](src/prefabs/projectile.prefab.ts) carries a `ParticleEmitter` that draws a short orange ribbon along the shot's path. The renderer keeps the trail alive for an eighth of a second after the projectile disappears.
+
 After combat applies damage, the [effects system](src/scene/effects.system.ts) publishes one `ParticleBurst3` event at each hit position. Even a lethal shot produces a flash because the event carries its own coordinates.
 
 The [impact asset](src/scene/battlefield-assets.ts) combines a flash, two rising puffs of smoke and four sparks. The renderer faces each [sprite](assets/vfx) toward the camera, applies gravity to the sparks and fades the layers over their lifetimes. Only the projectile needs an entity for gameplay.

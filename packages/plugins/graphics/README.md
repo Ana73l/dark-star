@@ -127,7 +127,29 @@ await world.execute([EntityCommands], commands => {
 });
 ```
 
-Attach `Position2` for a 2D camera. Each layer accepts a sprite, a sprite-sheet clip or a mesh. Particles normally stay where they were emitted as the source moves. Set `space: ParticleSpace.Local` to keep them attached. See the [particle guide](https://ana73l.github.io/dark-star/plugins/graphics/#particle-effects) for shapes, forces, lifetime curves and burst events.
+For a trail that stays evenly spaced at different speeds, use `.perDistance(4, options)` to emit four particles per scene unit. Increment `emitter.motionRevision` when teleporting to skip the jump. Set `emitter.seed` to a nonzero value to repeat the random samples each time emission starts.
+
+For a continuous streak, attach a [ribbon effect](https://ana73l.github.io/dark-star/plugins/graphics/#ribbon-trails) to a moving emitter. Each point stays in world space for its lifetime, so the tail fades naturally after the projectile disappears.
+
+```ts
+const tracer = particleEffect()
+	.ribbon({
+		sprite: sprite('/vfx/trail.png'),
+		lifetime: 0.6,
+		width: overLifetime(0.3, 0),
+		minDistance: 0.05,
+		opacity: overLifetime(1, 0)
+	})
+	.build();
+```
+
+Burst, continuous and distance layers accept a `delay` in seconds. Continuous and distance layers also accept a `duration`. Call `.loop(seconds)` before `.build()` to repeat the timeline while the emitter runs. For one-shot effects, use `ParticleBurst2` or `ParticleBurst3`. Their directional counterparts, `DirectionalParticleBurst2` and `DirectionalParticleBurst3`, aim the local +Y axis along an impact normal.
+
+Choose a color at birth with `colorRange(from, to)` or interpolate colors over a lifetime with `gradient(...stops)`. A `sizeScale` range varies the size curve per particle. For sparks, set `alignment: ParticleAlignment.Velocity` and `stretch: 0.05` to extend each sprite by 50 milliseconds of projected travel.
+
+For 3D smoke, set `softDistance: 0.5` to fade over the last half unit before an opaque surface. Enable `fog` and `receiveShadows` independently to use the camera’s fog and directional shadows. Set `sort: ParticleSort.BackToFront` for alpha layers whose colors overlap visibly. WebGPU sorts indices on the GPU, while WebGL2 sorts on the CPU and uploads the ordered particles for each camera. Additive sparks use the default submission order.
+
+Attach `Position2` for a 2D camera. Ribbons use a sprite. Other layers accept a sprite, a sprite-sheet clip or a mesh. Particles normally stay where they were emitted as the source moves. Set `space: ParticleSpace.Local` to keep them attached. See the [particle guide](https://ana73l.github.io/dark-star/plugins/graphics/#particle-effects) for shapes, forces, lifetime curves and burst events.
 
 ## Sky textures
 

@@ -169,7 +169,19 @@ await world.execute([write(ParticleBurst3)], bursts => {
 });
 ```
 
-The renderer batches births across sources and uploads only the new records. Simple motion is evaluated from age in the vertex shader. Layers with drag, turbulence or attractors update persistent state once per tick using WebGPU compute or WebGL2 transform feedback. A second camera reuses that state. 3D particles test scene depth without writing it, while 2D particles composite after sprites. Alpha layers draw in submission order. Particle meshes use unlit rest-pose geometry.
+Emit `DirectionalParticleBurst2` or `DirectionalParticleBurst3` from `@dark-star/graphics` for an oriented impact. Add `directionX`, `directionY` and, in 3D, `directionZ` to the position and effect ID. Each burst layer plays once at its delay, even on a looping effect. Pending bursts keep their launch pose while paused. The renderer discards new requests during a pause.
+
+Persistent emitters support [timed layers, distance trails and seeded replay](https://ana73l.github.io/dark-star/plugins/graphics/#trails-and-timing). Both backends account for the fraction of a tick since birth. The vertex shader samples gradients over normalized age and projects velocity separately for each camera when aligning or stretching a sprite.
+
+[Ribbon trails](https://ana73l.github.io/dark-star/plugins/graphics/#ribbon-trails) share a draw batch across emitters with the same layer, dimension and camera mask. Each camera expands the path into a facing strip. Completed segments stay on the GPU while the renderer updates up to two leading segments per trail. Each segment counts toward `ParticleSettings.maxParticles`. Increase `minDistance` to reduce the number of segments along a long path.
+
+By default the renderer batches births across sources and uploads only the new records. The vertex shader evaluates simple motion from age. Layers with drag, turbulence or attractors update persistent state once per tick using WebGPU compute or WebGL2 transform feedback. A second camera reuses that state. 3D particles test scene depth without writing it, while 2D particles composite after sprites. Particle meshes use unlit rest-pose geometry.
+
+Use `softDistance` to soften intersections with opaque surfaces in world units. WebGPU samples the scene depth in a read-only pass. WebGL2 copies depth for the current viewport. A layer can also use camera fog with `fog: true` or receive directional shadows with `receiveShadows: true`. All three effects are optional.
+
+For overlapping 3D smoke, `sort: ParticleSort.BackToFront` orders centers within an alpha layer for each camera. World-space emitters share the layer’s order, while local-space emitters sort separately. See [Smoke in a 3D scene](https://ana73l.github.io/dark-star/plugins/graphics/#smoke-in-a-3d-scene) for a complete layer.
+
+WebGPU keeps particle records on the GPU and sorts indices for each view. Each sorted layer’s allocated pages must fit in one storage buffer binding, at 48 bytes per particle slot. WebGL2 integrates ordered layers on the CPU and uploads the visible records in camera order. Both backends advance motion once per tick, even in split screen.
 
 Write `ParticleSettings` to pause simulation (`paused`), scale new births (`emissionScale`), cap occupied slots (`maxParticles`) or clear the effect pool (`enabled: false`). `renderer.stats(world).particleCount` reports occupied slots, including shorter-lived particles waiting for their group to expire. Use an ECS entity for any projectile that needs its own gameplay state.
 

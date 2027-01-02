@@ -312,6 +312,78 @@ Use a world with `AssetsPlugin`, `Graphics`, `Render` and an active camera. `Pos
 
 Set `space: ParticleSpace.Local` for particles that should follow their source, such as a glow around a moving shield. Stopping emission lets existing particles finish. Removing the source leaves local particles at their last transform. `Hidden` suppresses new emissions and hides local particles while their clocks continue. World-space particles that already left the source remain visible.
 
+### Trails and timing
+
+For evenly spaced smoke along a moving rocket's path, use `.perDistance()`. With a rate of 4, every scene unit of travel produces four puffs. A stationary rocket produces none. The renderer interpolates the launch positions between ticks and gives each puff the age it would have at the end of the tick.
+
+```js
+import {
+	ParticleAlignment, gradient, overLifetime, particleEffect, range, sprite
+} from '@dark-star/graphics';
+
+const exhaust = particleEffect()
+	.perDistance(4, {
+		sprite: sprite('/smoke.png'),
+		lifetime: 1.5,
+		size: overLifetime(0.1, 0.8),
+		sizeScale: range(0.8, 1.2),
+		opacity: overLifetime(1, 0)
+	})
+	.continuous(30, {
+		sprite: sprite('/spark.png'),
+		delay: 0.1,
+		duration: 0.4,
+		lifetime: 0.5,
+		velocity: { y: -3 },
+		alignment: ParticleAlignment.Velocity,
+		stretch: 0.05,
+		color: gradient(
+			{ at: 0, value: 0xffffff },
+			{ at: 0.4, value: 0xffaa44 },
+			{ at: 1, value: 0x441100 }
+		)
+	})
+	.loop(1)
+	.build();
+```
+
+The sparks start 0.1 seconds into each one-second cycle and run for 0.4 seconds. The smoke layer can emit throughout the cycle. All layers share the same clock, so a cycle boundary closes any open emission window while existing particles finish their lifetimes. Without `.loop()`, a timed window opens once and a layer with no duration keeps emitting.
+
+Increment `emitter.motionRevision` in the same tick as a teleport. This starts the next segment at the destination and leaves the timeline and random sequence intact. A nonzero `emitter.seed` repeats the random choices at each activation. Changing the seed while emitting restarts the timeline. For identical trails, replay the same source movement, tick intervals and emission settings.
+
+### Ribbon trails
+
+A tracer leaves a continuous streak along its flight path. A `.ribbon()` layer joins points along a moving [`ParticleEmitter`](#particleemitter) into a strip that faces each camera. Use `.perDistance()` for separate particles, such as puffs of smoke that drift away from the same tracer.
+
+```js
+import { ParticleBlend, overLifetime, particleEffect, sprite } from '@dark-star/graphics';
+
+const tracer = particleEffect()
+	.ribbon({
+		sprite: sprite('/vfx/trail.png'),
+		lifetime: 0.6,
+		minDistance: 0.05,
+		width: overLifetime(0.3, 0),
+		opacity: overLifetime(1, 0),
+		color: 0xff8833,
+		blend: ParticleBlend.Additive
+	})
+	.build();
+```
+
+Preload `tracer` and assign its ID to `emitter.effect`. Set `emitter.emitting` to `true` and `emitter.rateScale` to `1`. Moving the entity's `Position2` or `Position3` draws a trail through the last 0.6 seconds of movement. A faster projectile leaves a longer streak because each point expires independently.
+
+| Option | How it shapes the trail |
+| --- | --- |
+| `sprite` | The left edge of the image maps to newly emitted points. Its right edge maps to points at the end of their lifetime. The vertical axis spans the strip. |
+| `lifetime` | Seconds each point remains in the world. Stopping emission or destroying the entity lets the existing strip fade in place. |
+| `minDistance` | Spacing between saved points in scene units, defaulting to `0.1`. Smaller values capture tighter bends. The tip follows the emitter between samples. |
+| `width` | Full width in scene units, defaulting to `1`. A curve can taper the strip from head to tail. |
+| `color`, `opacity`, `blend` | Apply a tint or gradient, control opacity over time and choose alpha or additive blending. |
+| `softDistance`, `fog`, `receiveShadows` | Fade against opaque surfaces or apply the camera's fog and directional shadows in 3D. |
+
+Each segment uses one slot in the particle budget. Doubling `rateScale` halves the spacing, while setting it to zero stops sampling. Increment `motionRevision` when teleporting so the next strip starts at the destination. A one-shot event has no path to follow and skips ribbon layers.
+
 ### One-shot bursts
 
 A projectile can disappear as soon as it hits a wall. Publish a [burst event](#particleburst2-and-particleburst3) at the hit position so the effect can finish independently. Each event fires every `.burst()` layer once. Preload the effect before combat so a hit never waits for a texture.
@@ -350,7 +422,22 @@ await world.execute([write(ParticleBurst3)], (bursts) => {
 });
 ```
 
-An emitter can also mix bursts with continuous layers. For example, a rocket can flash once when its engine starts and then leave a continuous trail. Turning `emitting` off and back on across ticks repeats the flash. A burst event only plays burst layers.
+An emitter can also mix bursts with continuous layers. For example, a rocket can flash once when its engine starts and then leave a continuous trail. Turning `emitting` off and back on across ticks repeats the flash. A burst event plays only the burst layers, honoring each delay once even if the effect loops.
+
+Use a [directional burst](#directionalparticleburst2-and-directionalparticleburst3) to point a spray along a surface normal. For a wall facing left, the local +Y axis points along negative X. Gravity still acts in world space.
+
+```js
+import { write } from '@dark-star/ecs';
+import { DirectionalParticleBurst3 } from '@dark-star/graphics';
+
+await world.execute([write(DirectionalParticleBurst3)], (bursts) => {
+	bursts.emit({
+		effect: ids.impact,
+		x: 3, y: 1, z: 0,
+		directionX: -1, directionY: 0, directionZ: 0
+	});
+});
+```
 
 ### Layer options
 
@@ -359,14 +446,52 @@ Choose one visual per layer. A `sprite` uses its original aspect ratio and pivot
 | Option | Meaning |
 | --- | --- |
 | `lifetime` | Positive duration in seconds. Use `range(min, max)` to sample a different value at each birth. |
+| `delay`, `duration` | Delay the layer by a number of seconds. Continuous and distance layers also accept a positive duration in seconds. A burst fires at its delay. |
 | `shape` | Defaults to a point. Use `particleSphere(radius)`, `particleDisk(radius)` in XY, `particleBox(width, height, depth)` or `particleCone(halfAngle)` around +Y in radians. A sphere becomes a disk in 2D. |
 | `speed`, `velocity` | Speed along the sampled direction plus independent velocity components in scene units per second. Each accepts a constant or range, with `velocity` specified per axis. |
 | `rotation`, `angularVelocity` | Initial angle in radians and spin in radians per second. Both accept ranges. |
 | `size`, `opacity` | Sprite width or mesh scale, and an opacity multiplier from 0 to 1. Choose a constant, `overLifetime(start, end)` or `curve(...keys)` with 2 to 16 increasing keys from age 0 to 1. |
-| `color`, `blend` | Multiply by a packed sRGB color or linear RGB(A) tuple. `ParticleBlend.Alpha` composites in submission order. `ParticleBlend.Additive` adds light for fire and sparks. |
+| `sizeScale` | Multiply the whole size curve by a constant or a range sampled at birth. For a fixed size per particle, pass a range directly as `size`. |
+| `alignment`, `stretch` | Sprites and clips face the camera. `ParticleAlignment.Velocity` turns their +Y axis toward motion in the camera plane. Stretch adds projected speed times the supplied seconds to the height. At rest the sprite keeps its authored angle and height. |
+| `color` | Use a packed sRGB color, linear RGB(A) tuple, `colorRange(from, to)` for a single sample at birth, or `gradient(...stops)` for changes over a lifetime. Gradients interpolate 2 to 16 colors in linear space from age 0 to 1. |
+| `blend` | `ParticleBlend.Alpha` uses source-over blending. `ParticleBlend.Additive` adds light for fire and sparks. |
+| `sort` | `ParticleSort.Submission` keeps the default order. Use `ParticleSort.BackToFront` for overlapping 3D alpha particles. Additive layers reject this setting. |
+| `softDistance` | Fade a 3D particle as it approaches opaque scene depth, over a distance in world units along the camera axis. The default of 0 disables fading. |
+| `fog` | Set to `true` to apply the camera’s fog to this 3D layer. Fog dims additive particles without adding the fog color to their light. |
+| `receiveShadows` | Set to `true` to darken particles inside the active directional light’s shadow. Particles do not cast shadows. |
 | `acceleration`, `drag` | Constant acceleration along each axis and a nonnegative damping coefficient per second. |
 | `turbulence` | Vary acceleration with position and time using `{ strength, frequency, speed }`. Frequency is in radians per unit and speed in radians per second. |
 | `attractor` | Pull toward `{ position: [x, y, z], strength, softening }` in simulation space. Negative strength repels. Positive softening limits the force near the center. |
+
+### Smoke in a 3D scene
+
+Where a smoke sprite intersects the ground, the depth test can cut a hard line across the cloud. A `softDistance` of `0.5` fades that edge over half a world unit. At a gap of `0.25`, the fragment keeps half its original opacity. A clear background leaves the smoke unchanged.
+
+```js
+import { ParticleSort, overLifetime, particleEffect, range, sprite } from '@dark-star/graphics';
+
+const smoke = particleEffect()
+	.continuous(24, {
+		sprite: sprite('/vfx/smoke.png'),
+		lifetime: range(1, 2),
+		velocity: { y: 1 },
+		size: overLifetime(0.5, 2),
+		opacity: overLifetime(0.6, 0),
+		softDistance: 0.5,
+		sort: ParticleSort.BackToFront,
+		fog: true,
+		receiveShadows: true
+	})
+	.build();
+```
+
+Each camera orders the particle centers in a layer from far to near. World-space emitters using the same layer share an order across storage pages. Each local-space emitter has its own transform and sorts independently. Separate layers, mesh surfaces and transparent scene geometry still draw in batches, so intersecting surfaces can overlap imperfectly.
+
+In split screen, a smoke puff closest to one camera can be farthest from the other. WebGPU keeps a single copy of the particles on the GPU and sorts a list of indices for each camera. WebGL2 sorts on the CPU and uploads the visible particles in each camera’s order. Both backends advance motion once per tick.
+
+Enable sorting where overlapping colors make the draw order visible. Sparks that use additive blending can keep the default order.
+
+Fog and shadow reception use the camera’s existing environment and directional shadow map when available. They are independent of sorting and soft intersections. All four settings leave 2D rendering unchanged.
 
 ### Particle budget
 
@@ -376,7 +501,7 @@ The native renderer registers `ParticleSettings` from `@dark-star/render` once p
 | --- | --- | --- |
 | `enabled` | `bool` | Defaults to true. Disabling particles releases live batches and discards requests. |
 | `paused` | `bool` | Freezes particle motion and lifetime. Requests received during a pause are consumed without replay. |
-| `maxParticles` | `u32` | Defaults to 1,000,000 slots across all views and layers. Buffers grow on demand. A lower budget suppresses new births while existing particles finish. |
+| `maxParticles` | `u32` | Defaults to 1,000,000 slots across all views and layers. Buffers grow on demand. A lower budget suppresses new births while existing particles finish. The same limit separately caps queued delayed burst layers. |
 | `emissionScale` | `f32` | Multiplies rates and burst sizes. The default is 1. Each burst rounds to the nearest whole particle. |
 
 `renderer.stats(world).particleCount` counts occupied slots once across all cameras. A group born together reserves slots until the longest possible lifetime in its layer expires, even when some particles fade earlier. Use ordinary entities for projectiles that need individual collision checks or gameplay queries.
@@ -1079,8 +1204,10 @@ A persistent source for a [particle effect](#particle-effects). The renderer acc
 | Field | Type | Description |
 | --- | --- | --- |
 | `effect` | `u32` | Loaded effect ID in the current world. Changing the ID starts the new effect independently. |
-| `rateScale` | `f32` | Multiplier for continuous layers. Set to 1 for the authored rate. Zero stops continuous emission. |
-| `emitting` | `bool` | Starts emission and fires the burst layers on activation. Set to false to stop new births. |
+| `rateScale` | `f32` | Multiplier for continuous emission, distance emission and ribbon sample density. Set to 1 for the authored rate or 0 to suspend sampling. |
+| `emitting` | `bool` | Starts the effect timeline. Set to false to stop new births. |
+| `seed` | `u32` | Zero selects a fresh random seed on activation. A nonzero value repeats the layer samples. |
+| `motionRevision` | `u32` | Increment when teleporting to skip interpolation across the jump. |
 
 ## Events
 
@@ -1093,6 +1220,18 @@ Publish a burst from a gameplay system with `write(ParticleBurst2)` or `write(Pa
 | `effect` | `u32` | Effect ID returned by the world's asset manager. |
 | `x`, `y` | `f32` | Scene coordinates of the burst. |
 | `z` | `f32` | Third coordinate for `ParticleBurst3` only. |
+
+### `DirectionalParticleBurst2` and `DirectionalParticleBurst3`
+
+These events rotate a burst's launch shape and initial velocity so the local +Y axis points along the supplied vector. Its magnitude has no effect on speed. A zero vector keeps the authored orientation. Delayed layers retain the position and direction recorded at impact.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `effect` | `u32` | Loaded effect ID in the current world. |
+| `x`, `y` | `f32` | Scene coordinates of the burst. |
+| `z` | `f32` | Depth in 3D only. |
+| `directionX`, `directionY` | `f32` | Horizontal and vertical components of the launch vector. |
+| `directionZ` | `f32` | Third component of the launch vector in 3D only. |
 
 ## API reference
 

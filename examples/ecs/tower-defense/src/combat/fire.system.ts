@@ -83,7 +83,7 @@ export const fire = query()
 					commands.spawn(
 						ProjectilePrefab,
 						projectileFields,
-						(position, velocity, damage, lifetime, mesh) => {
+						(position, velocity, damage, lifetime, mesh, emitter) => {
 							position.x = positions.x[row] + dx * MUZZLE_LENGTH;
 							position.y = positions.y[row] + dy * MUZZLE_LENGTH;
 							position.z = positions.z[row] + dz * MUZZLE_LENGTH;
@@ -93,6 +93,7 @@ export const fire = query()
 							damage.value = damages.value[row];
 							lifetime.seconds = aim.travel[row] + 0.13;
 							mesh.asset = meshes.projectile;
+							emitter.effect = meshes.projectileTrail;
 						}
 					);
 					cooldown.remaining[row] = 1 / rates.shotsPerSecond[row];

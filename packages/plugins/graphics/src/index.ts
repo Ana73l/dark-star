@@ -25,6 +25,20 @@ export { resolveLods, type AutoLodLevel, type LodLevel, type LodThreshold } from
 export * from './assets/material';
 export * from './assets/mesh';
 export * from './assets/particles';
+export {
+	colorRange,
+	curve,
+	gradient,
+	MAX_PARTICLE_KEYS,
+	overLifetime,
+	range,
+	type ParticleColorKey,
+	type ParticleColorRange,
+	type ParticleCurve,
+	type ParticleGradient,
+	type ParticleKey,
+	type ParticleRange
+} from './assets/particle-values';
 export * from './assets/sky';
 export * from './assets/sprite';
 

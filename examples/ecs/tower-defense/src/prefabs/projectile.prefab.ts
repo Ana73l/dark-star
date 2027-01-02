@@ -1,5 +1,5 @@
 import { prefab } from '@dark-star/ecs';
-import { Mesh } from '@dark-star/graphics';
+import { Mesh, ParticleEmitter } from '@dark-star/graphics';
 import { Velocity3 } from '@dark-star/kinematics3';
 import { Position3, Rotation3 } from '@dark-star/transforms3';
 
@@ -15,6 +15,7 @@ export const ProjectilePrefab = prefab()
 	.with(Damage)
 	.with(Lifetime)
 	.with(Mesh)
+	.with(ParticleEmitter, { emitting: true, rateScale: 1 })
 	.with(Rotation3);
 
-export const projectileFields = [Position3, Velocity3, Damage, Lifetime, Mesh] as const;
+export const projectileFields = [Position3, Velocity3, Damage, Lifetime, Mesh, ParticleEmitter] as const;

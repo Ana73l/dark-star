@@ -49,6 +49,7 @@ import { TextureStorage, type SharedTexture, type TextureCreation } from '../tex
 import { ViewProfiles, type ViewFeatures } from '../view-features';
 import {
 	BufferUsage,
+	ShaderStage,
 	TextureUsage,
 	type Gpu,
 	type GpuBuffer,
@@ -70,7 +71,6 @@ import { GpuParticles } from './particles';
 import { GpuSprites } from './sprites';
 import { GpuTimer } from './timer';
 
-const ShaderStage = { Vertex: 1, Fragment: 2 } as const;
 const DRAW_TEXTURE_COUNT = 5;
 const GPU_BUFFER_ALIGNMENT = 4;
 const OPAQUE_BATCHES_PER_BUNDLE = 128;
@@ -303,6 +303,7 @@ class WebGpuBackend implements GraphicsBackend {
 	#sprites?: GpuSprites;
 	#particles?: GpuParticles;
 	#depthView?: object;
+	#sampleDepth = false;
 	#width = 0;
 	#height = 0;
 	#lost = false;
@@ -543,24 +544,30 @@ class WebGpuBackend implements GraphicsBackend {
 			return false;
 		}
 
+		const commands = this.device.createCommandEncoder();
+		if (frame.particles?.pages.length) {
+			this.#particles ??= new GpuParticles(
+				this.device, this.#textureStorage, this.viewFormat, DEPTH_FORMAT, this.viewLayout
+			);
+		}
+		this.#particles?.prepare(commands, frame.views, frame.particles);
+
+		// Upgrade once on demand. A short-lived burst must not recreate depth on every start and stop.
+		const sample = !!this.#occlusion || !!this.#particles?.hasSoft;
 		const resized = this.#width !== frame.width || this.#height !== frame.height;
-		if (resized) {
+		if (resized || (sample && !this.#sampleDepth)) {
+			this.#sampleDepth = sample;
 			this.#depth?.destroy();
 			this.#depth = this.device.createTexture({
 				size: [frame.width, frame.height],
 				format: DEPTH_FORMAT,
-				usage: TextureUsage.Attachment | (this.#occlusion ? TextureUsage.Sampled : 0)
+				usage: TextureUsage.Attachment | (sample ? TextureUsage.Sampled : 0)
 			});
 			this.#depthView = this.#depth.createView();
 			this.#width = frame.width;
 			this.#height = frame.height;
 		}
 
-		const commands = this.device.createCommandEncoder();
-		if (frame.particles?.pages.length) {
-			this.#particles ??= new GpuParticles(this.device, this.#textureStorage, this.viewFormat, DEPTH_FORMAT);
-		}
-		this.#particles?.prepare(commands, frame.particles);
 		this.#drawShadows(commands, frame);
 		const color = this.context.getCurrentTexture().createView({ format: this.viewFormat });
 		let occluder: ModelBatch | undefined;
@@ -809,15 +816,13 @@ class WebGpuBackend implements GraphicsBackend {
 			this.#cullOccluded(commands, view, occluder);
 		}
 
-		const pass = this.#beginPass(commands, color, refreshDepth);
+		let pass = this.#beginPass(commands, color, refreshDepth);
 		if (occluder && !refreshDepth) {
 			// The cached tiles are used only for culling. Draw the occluder into the new frame.
 			this.#drawOccluder(pass, view, occluder);
 		}
 		this.#drawView(pass, frame, view);
-		if (this.#particles?.hasSpatial) {
-			this.#particles.draw(pass, frame);
-		}
+		pass = this.#drawParticles(commands, color, pass, frame, true);
 		this.#drawSprites(pass, sprites);
 		pass.end();
 		return occluder;
@@ -834,8 +839,14 @@ class WebGpuBackend implements GraphicsBackend {
 			this.#prepareView(frame, this.#getView(frame), false);
 		}
 
-		const pass = this.#beginPass(commands, color, false);
-		for (const frame of frames) {
+		const split = !!this.#particles?.hasSoft && frames.length > 0;
+		let pass = this.#beginPass(commands, color, false, split);
+		for (let i = 0, count = frames.length; i < count; i++) {
+			if (split && i > 0) {
+				pass.end();
+				pass = this.#beginPass(commands, color, true, true, true);
+			}
+			const frame = frames[i];
 			const { x, y, width, height } = frame;
 			pass.setViewport(x, y, width, height, 0, 1);
 			pass.setScissorRect(x, y, width, height);
@@ -843,9 +854,7 @@ class WebGpuBackend implements GraphicsBackend {
 				this.#clearViewport(pass);
 			}
 			this.#drawView(pass, frame, this.#views.get(frame)!);
-			if (this.#particles?.hasSpatial) {
-				this.#particles.draw(pass, frame);
-			}
+			pass = this.#drawParticles(commands, color, pass, frame, i === count - 1);
 		}
 		this.#drawSprites(pass, sprites);
 		pass.end();
@@ -865,10 +874,55 @@ class WebGpuBackend implements GraphicsBackend {
 		}
 	}
 
-	#beginPass(commands: GpuCommandEncoder, color: object, load: boolean): GpuPass {
+	/** Reuse the scene depth attachment for both hardware testing and sampling in a read-only pass. */
+	#drawParticles(
+		commands: GpuCommandEncoder,
+		color: object,
+		pass: GpuPass,
+		frame: ViewFrame,
+		last: boolean
+	): GpuPass {
+		const particles = this.#particles;
+		if (!particles?.hasSpatial) {
+			return pass;
+		}
+
+		if (particles.hasSoft) {
+			pass.end();
+			const writes = last && this.#timer?.writes;
+			pass = commands.beginRenderPass({
+				timestampWrites: writes
+					? { querySet: writes.querySet, endOfPassWriteIndex: writes.endOfPassWriteIndex }
+					: undefined,
+				colorAttachments: [{ view: color, loadOp: 'load', storeOp: 'store' }],
+				depthStencilAttachment: { view: this.#depthView, depthReadOnly: true }
+			});
+			pass.setViewport(frame.x, frame.y, frame.width, frame.height, 0, 1);
+			pass.setScissorRect(frame.x, frame.y, frame.width, frame.height);
+			particles.depth = this.#depthView;
+		}
+
+		const view = this.#views.get(frame)!;
+		particles.viewBindings = view.bindings;
+		particles.shadowBindings = view.shadows?.bindings;
+		particles.shadowLayout = this.#shadowLayout;
+		particles.draw(pass, frame);
+		return pass;
+	}
+
+	#beginPass(
+		commands: GpuCommandEncoder,
+		color: object,
+		load: boolean,
+		split = !!this.#particles?.hasSoft,
+		resume = false
+	): GpuPass {
 		const loadOp = load ? 'load' : 'clear';
+		const writes = resume ? undefined : this.#timer?.writes;
 		return commands.beginRenderPass({
-			timestampWrites: this.#timer?.writes,
+			timestampWrites: split && writes
+				? { querySet: writes.querySet, beginningOfPassWriteIndex: writes.beginningOfPassWriteIndex }
+				: writes,
 			colorAttachments: [
 				{ view: color, clearValue: this.#clearColor, loadOp, storeOp: 'store' }
 			],
@@ -876,7 +930,7 @@ class WebGpuBackend implements GraphicsBackend {
 				view: this.#depthView,
 				depthClearValue: 1,
 				depthLoadOp: loadOp,
-				depthStoreOp: 'discard'
+				depthStoreOp: split ? 'store' : 'discard'
 			}
 		});
 	}
